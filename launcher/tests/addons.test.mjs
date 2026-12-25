@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { afterEach, test } from "node:test";
 import { followSwitches, mods } from "../src/areas/addons/catalog.ts";
+import { preview } from "../src/areas/addons/preview.ts";
 import { withMenuKey } from "../src/areas/addons/rules.ts";
 import { adjust, hint, helpParagraphs, setLanguage, t } from "../src/state/i18n.ts";
 import { rows, schema } from "../src/state/schema.ts";
@@ -81,4 +82,38 @@ test("a mod that is there but stays out of the game says why when it is turned o
   await later();
   stop.abort();
   assert.deepEqual(asked, ["VI Emotes stays out of the game for now: it needs Mod menu (VISE) on."]);
+});
+
+test("in the preview a mod and a file go after a yes only", async () => {
+  const facts = {};
+  const ended = [];
+  let answer;
+  const stage = {
+    ask: async ({ kind, buttons }) => (assert.deepEqual([kind, ...buttons.map(({ key }) => key)], ["warning", "ui.btn.No", "ui.btn.Yes"]), answer),
+    cancel: () => {
+      throw new Error("cancelled");
+    },
+  };
+  const world = {
+    values: { AddProne: "On" },
+    change: (changes) => (Object.assign(world.values, changes), preview.refresh(world)),
+    fact: (name, value) => (facts[name] = value),
+    job: (name, work) => ended.push(work(stage)),
+  };
+  const prone = () => facts.addons.mods.find(({ key }) => key === "AddProne");
+  const act = async (name, input) => (preview.actions[name](input, world), ended.pop());
+  preview.refresh(world);
+  assert.equal(prone().there, true);
+  const files = [...preview.actions.files()];
+  for (answer of [0, null]) {
+    await assert.rejects(act("delete", { key: "AddProne" }), /cancelled/);
+    await assert.rejects(act("deleteFile", { id: 1 }), /cancelled/);
+  }
+  assert.deepEqual([prone().there, world.values.AddProne, preview.actions.files()], [true, "On", files]);
+  answer = 1;
+  await act("delete", { key: "AddProne" });
+  await act("deleteFile", { id: 1 });
+  assert.deepEqual([prone().there, prone().version, world.values.AddProne], [false, "", "Off"]);
+  assert.deepEqual(preview.actions.files(), files.toSpliced(1, 1));
+  assert.throws(() => preview.actions.deleteFile({ id: files.length }, world));
 });

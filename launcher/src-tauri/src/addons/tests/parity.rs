@@ -7,11 +7,15 @@ use std::sync::Arc;
 use serde_json::{Value, json};
 
 use super::super::base::Base;
-use super::super::{catalog, kerosene, old, order, place, radio, sixm, vise_files, vise_menu};
+use super::super::{
+    catalog, delete, kerosene, old, order, place, radio, sixm, vise_files, vise_menu,
+};
 use super::{Files, Pages, Place, age, content, settings, tree};
 use crate::pairs::Pairs;
 use crate::testing;
-use crate::ui::Script;
+use crate::text;
+use crate::text::Text;
+use crate::ui::{Done, Kind, Script, Stop, Ui};
 
 const API: &str = "https://api.github.com/repos";
 
@@ -27,6 +31,8 @@ struct Case {
     /// To a question: Yes, No, or Cancel for one that is closed without an answer.
     answer: &'static str,
     app: bool,
+    /// A link and the file it leads to, where the system has them for everyone.
+    link: Option<(&'static str, &'static str)>,
 }
 
 impl Case {
@@ -41,6 +47,7 @@ impl Case {
             args: json!({ "on": true, "vise": true }),
             answer: "Yes",
             app: true,
+            link: None,
         }
     }
 
@@ -50,6 +57,10 @@ impl Case {
         for file in &self.fresh {
             age(&root.join(file), 0);
         }
+        #[cfg(unix)]
+        if let Some((link, to)) = self.link {
+            std::os::unix::fs::symlink(root.join(to), root.join(link)).unwrap();
+        }
     }
 
     /// The same call of this launcher: its answer, and what the player was told.
@@ -57,6 +68,9 @@ impl Case {
         let mut base = Base::testing(root, Arc::new(self.pages.clone()));
         if !self.app {
             base.has_app = |_| false;
+        }
+        if self.args["game"] == true {
+            base.game_open = || true;
         }
         let button = match self.answer {
             "Yes" => Some(1),
@@ -112,6 +126,31 @@ impl Case {
                 closing = catalog::update(&base, &ui, m, &s).unwrap();
                 Value::Null
             }
+            "delete" => {
+                let m = catalog::find(self.args["key"].as_str().unwrap()).unwrap();
+                let turn_off = || {
+                    ui.told.lock().unwrap().push(format!("{}=Off", m.key));
+                    Ok(())
+                };
+                closing = stopped(delete::delete_mod(&base, &ui, m, turn_off));
+                Value::Null
+            }
+            "deleteFile" => {
+                let files = delete::list(&base).unwrap();
+                let file = delete::listed(&base, self.args["pick"].as_u64().unwrap() as usize);
+                let Some(file) = file else {
+                    (&ui as &dyn Ui).say(Kind::Info, vec![text!("msg.noModFiles")]);
+                    return (json!([false]), ui.told(), base);
+                };
+                let done = delete::delete_file(&base, &ui, &file);
+                let closed = done.is_ok();
+                closing = stopped(done);
+                let files = files.iter().map(|file| json!(file));
+                // The script has one button for all files, which can only be pressed once one is picked.
+                files
+                    .chain([closed, false, true].map(Value::from))
+                    .collect()
+            }
             "order" => match order::list(&base) {
                 Ok(rules) => rules
                     .iter()
@@ -143,6 +182,14 @@ impl Case {
     }
 }
 
+/// What a job's end says about work that failed.
+fn stopped(done: Done) -> Option<Text> {
+    match done {
+        Err(Stop::Failed(lines)) => lines.into_iter().next(),
+        _ => None,
+    }
+}
+
 /// Without line breaks and with the paths of this system. PowerShell puts words of its own around the error of the
 /// script that stands in for the network.
 fn plain(text: &str) -> String {
@@ -163,6 +210,7 @@ fn the_same_folders_and_the_same_network_give_the_same_files_and_answers() {
     mods::packages(&mut cases, &place.pages);
     mods::mods(&mut cases, &place.pages);
     mods::orders(&mut cases, &place.pages);
+    mods::deletions(&mut cases, &place.pages);
 
     let list: Vec<_> = cases
         .iter()
@@ -200,17 +248,25 @@ fn the_same_folders_and_the_same_network_give_the_same_files_and_answers() {
                 ));
             }
         };
-        let both = |value: &Value| match value {
+        // Paths start where the install is, which is another folder for each.
+        let plain_in = |launcher: &str, text: &str| {
+            let root = dir.join(launcher).join(name);
+            plain(text).replace(&plain(&root.to_string_lossy()), "")
+        };
+        let both = |launcher: &str, value: &Value| match value {
             Value::Array(list) => list
                 .iter()
-                .map(|v| v.as_str().map_or(v.clone(), |t| json!(plain(t))))
+                .map(|v| {
+                    v.as_str()
+                        .map_or(v.clone(), |t| json!(plain_in(launcher, t)))
+                })
                 .collect(),
             value => value.clone(),
         };
-        compare("result", both(&result), both(&theirs["result"]));
+        compare("result", both("rs", &result), both("ps", &theirs["result"]));
         let said = theirs["said"].as_array().unwrap().iter();
-        let said: Vec<_> = said.map(|s| plain(s.as_str().unwrap())).collect();
-        let told: Vec<_> = told.iter().map(|t| plain(t)).collect();
+        let said: Vec<_> = said.map(|s| plain_in("ps", s.as_str().unwrap())).collect();
+        let told: Vec<_> = told.iter().map(|t| plain_in("rs", t)).collect();
         compare("told", json!(told), json!(said));
         if case.call == "vise" {
             let session = base.session();

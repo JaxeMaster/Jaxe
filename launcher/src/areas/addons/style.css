@@ -76,6 +76,14 @@
   }
 }
 
+/* Delete Mod */
+.addons-files {
+  /* Room for the outline of a focused button. */
+  margin-right: -6px;
+  padding-right: 6px;
+  overflow: hidden auto;
+}
+
 /* Mod Order */
 .addons-order-body {
   display: flex;

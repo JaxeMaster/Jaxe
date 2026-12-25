@@ -1,6 +1,7 @@
-//! `parity` compares with the PowerShell launcher's own functions; `faults` has what goes wrong half way, and what this
-//! launcher does otherwise on purpose.
+//! `parity` compares with the PowerShell launcher's own functions; `faults` and `delete` have what goes wrong half way,
+//! and what this launcher does otherwise on purpose.
 
+mod delete;
 mod faults;
 mod parity;
 mod together;

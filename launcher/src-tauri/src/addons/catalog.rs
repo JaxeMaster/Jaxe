@@ -25,7 +25,7 @@ pub fn find(key: &str) -> Option<&'static Mod> {
     pins().mods.iter().find(|m| m.key == key)
 }
 
-fn dir(base: &Base, m: &Mod) -> PathBuf {
+pub fn dir(base: &Base, m: &Mod) -> PathBuf {
     base.root.join("addons").join(&m.key)
 }
 
@@ -74,6 +74,11 @@ pub fn version(base: &Base, m: &Mod) -> String {
         Copy::Whole(tag) => tag,
         _ => String::new(),
     }
+}
+
+/// Whether there is anything to delete, also of a copy that misses some of its files.
+pub fn is_there(base: &Base, m: &Mod) -> bool {
+    !matches!(installed(base, m), Copy::None)
 }
 
 /// `Test-AddonIn`: whether any file of the mod is where the game loads it.

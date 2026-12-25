@@ -30,12 +30,16 @@ function Convert-Paths($ast) {
         $at = $t.Extent.StartOffset - $ast.Extent.StartOffset
         $text = $text.Substring(0, $at) + $t.Extent.Text.Replace('\', '/') + $text.Substring($at + $t.Extent.Text.Length)
     }
-    $text.Replace('[Net.WebRequest]::Create(', 'New-WebPage(').Replace('New-Object Net.WebClient', 'New-WebClient').Replace('earnedit_(icons|sounds)\\', 'earnedit_(icons|sounds)/').Replace('lib\\earnedit', 'lib/earnedit')
+    $text.Replace('[Net.WebRequest]::Create(', 'New-WebPage(').Replace('New-Object Net.WebClient', 'New-WebClient').Replace('earnedit_(icons|sounds)\\', 'earnedit_(icons|sounds)/').Replace('lib\\earnedit', 'lib/earnedit').
+        Replace('[Microsoft.VisualBasic.FileIO.FileSystem]::DeleteDirectory(', 'Move-ToBin(').Replace('[Microsoft.VisualBasic.FileIO.FileSystem]::DeleteFile(', 'Move-ToBin(').
+        Replace('New-Object Windows.Controls.ListBox', 'New-ListBox').Replace('[Windows.Window]::GetWindow($this).Close()', '$script:closed = $true').
+        Replace('$env:LOCALAPPDATA/jaxe', '$Root/shared')
 }
 $functions = 'Get-Sha256', 'Remove-OldMods', 'Remove-BundledScripts', 'Test-ViseTree', 'Restore-ViseTree', 'Install-ViseTree', 'Update-Vise', 'Get-Vise', 'Read-ViseMenuProfile',
     'Get-ViseMenuKey', 'Initialize-ViseMenuKey', 'Set-StoryQuicksave', 'Test-ViseLoader', 'Remove-ViseLoaders', 'Set-Vise', 'Get-ViseInfo', 'Get-Sixm', 'Set-Sixm', 'Remove-OldSixm',
     'Install-PackageFiles', 'Test-KeroseneTree', 'Get-Kerosene', 'Set-Kerosene', 'Install-Radio', 'Get-AddonVersion', 'Test-SameAddonFile', 'Set-Addon', 'Install-Addon', 'Test-AddonIn',
-    'Get-AddonBlock', 'Set-Addons', 'Update-Addon', 'Get-ModRules', 'Write-ProfileRecord'
+    'Get-AddonBlock', 'Set-Addons', 'Update-Addon', 'Get-ModRules', 'Write-ProfileRecord',
+    'Remove-Addon', 'Show-DeleteMod'
 $values = 'ViseUrl', 'ViseSha', 'ViseRepo', 'ViseHeldBack', 'ViseHoldUrl', 'ViseHoldSha', 'ViseNeed', 'ViseCheckHours', 'PinnedFetch', 'ViseFetch', 'SixmRepo', 'SixmNeed', 'KeroseneTag',
     'KeroseneUrl', 'KeroseneSha', 'RadioUrl', 'RadioSha', 'ModCatalog', 'AddonCheckHours', 'AddonCheck', 'AddonFetch'
 # One look through the source for all of them: each takes a second.
@@ -97,9 +101,31 @@ function Show-Msg($text, $buttons = 'OK') {
     $answer, $script:answers = $script:answers
     $answer
 }
-function Test-AddonGameOpen { $false }
+function Test-AddonGameOpen { [bool]$script:case.args.game }
 function Test-AddonApp { [bool]$script:case.app }
 function Update-AddonButton { }
+function TL($key, $english) { $english }
+function Set-FixSetting($key, $value) { [void]$script:said.Add("$key=$value") }
+# As this launcher does it in src-tauri/src/shaders/inventory.rs outside Windows. The arguments come as one list.
+function Move-ToBin($call) {
+    if ([IO.Path]::DirectorySeparatorChar -eq '/') { [IO.Directory]::Move($call[0], "$($call[0]).recycled") }
+    elseif ([IO.Directory]::Exists($call[0])) { [IO.Directory]::Delete($call[0], $true) } else { [IO.File]::Delete($call[0]) }
+}
+# The parts of the window that Show-DeleteMod uses. When it opens, the case's file is picked and the button pressed.
+function New-ListBox {
+    $script:listBox = [pscustomobject]@{ Items = New-Object Collections.ArrayList; Height = 0; Tag = $null; SelectedIndex = -1; SelectedItem = $null }
+    $listBox | Add-Member ScriptMethod Add_SelectionChanged { param($do) $this | Add-Member ScriptMethod Changed $do } -PassThru
+}
+function Add-DialogButton($dlg, $text, $style, $do) { ($script:dialogButton = [pscustomobject]@{ Tag = $null; IsEnabled = $true }) | Add-Member ScriptMethod Click $do -PassThru }
+function New-UiDialog($title, $width) {
+    $window = New-Object psobject | Add-Member ScriptMethod ShowDialog {
+        $script:enabled = @($dialogButton.IsEnabled)
+        $listBox.SelectedIndex = $script:case.args.pick; $listBox.SelectedItem = $listBox.Items[$script:case.args.pick]
+        $listBox.Changed(); $script:enabled += $dialogButton.IsEnabled
+        $dialogButton.Click()
+    } -PassThru
+    @{ Win = $window; Body = @{ Children = New-Object Collections.ArrayList } }
+}
 function Invoke-Background([scriptblock]$work, [object[]]$workArgs) { try { & $work @workArgs | Select-Object -Last 1 } catch { $null } }
 function Get-Page([string]$url) {
     $page = $script:case.web.$url
@@ -171,6 +197,8 @@ foreach ($case in (Get-Content -LiteralPath "$Dir/cases.json" -Raw | ConvertFrom
         'radio' { [bool](Install-Radio $RadioUrl $RadioSha $Bin) }
         'mods' { Set-Addons $s $a.vise }
         'update' { Update-Addon $a.key; $null }
+        'delete' { Remove-Addon $a.key; $null }
+        'deleteFile' { $closed = $false; $enabled = @(); Show-DeleteMod; , @(@($listBox.Items) + $closed + $enabled) }
         'order' { $ordered = try { $rules = Get-ModRules "$Root/mods/order.ini" @("$Root/mods", "$Bin/mods", "$Root/shared/mods"); @(foreach ($k in $rules.Keys) { , @($k, $rules[$k][0], $rules[$k][1]) }) } catch { 'invalid' }; if ($ordered -is [string]) { $ordered } else { , @($ordered) } }
         'quicksave' { @(foreach ($e in $a.envs) {
             $vars = @{}; foreach ($p in $e.PSObject.Properties) { $vars[$p.Name] = $p.Value }

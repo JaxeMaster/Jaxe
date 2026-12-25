@@ -88,7 +88,7 @@ fn giving_up_a_download_changes_nothing_and_starts_nothing() {
 
 /// Makes a folder whose files cannot be removed or renamed, as when another program has them open.
 #[cfg(unix)]
-fn hold(folder: &Path, on: bool) {
+pub fn hold(folder: &Path, on: bool) {
     use std::os::unix::fs::PermissionsExt;
     let mode = if on { 0o555 } else { 0o755 };
     fs::set_permissions(folder, fs::Permissions::from_mode(mode)).unwrap();
@@ -241,7 +241,7 @@ fn multiplayer_without_any_checksum_is_not_used() {
 }
 
 /// The catalogue's ViceNet in version 1.0, in the game.
-fn mod_in_game(root: &Path) {
+pub fn mod_in_game(root: &Path) {
     tree(
         root,
         &[
@@ -522,8 +522,10 @@ fn the_order_of_mods_is_saved_by_their_places_in_the_list() {
 fn the_window_can_only_name_mods_of_the_catalogue() {
     let test = testing::ctx("addons-actions");
     for key in ["", "ModMenu", "addviceNet", "../AddViceNet"] {
-        let result = action(&test.ctx, "update", json!({ "key": key }));
-        assert_eq!(result, Err(Refusal::Unknown), "{key}");
+        for name in ["update", "delete"] {
+            let result = action(&test.ctx, name, json!({ "key": key }));
+            assert_eq!(result, Err(Refusal::Unknown), "{name} {key}");
+        }
     }
     assert_eq!(
         action(&test.ctx, "update", json!("AddViceNet")),
@@ -558,11 +560,11 @@ fn the_window_hears_of_versions_reasons_and_the_menu_key() {
         keys,
         pins().mods.iter().map(|m| &*m.key).collect::<Vec<_>>()
     );
-    let net = json!({ "key": "AddViceNet", "version": "1.0", "out": { "key": "addons.out.vise", "args": [] } });
+    let net = json!({ "key": "AddViceNet", "version": "1.0", "there": true, "out": { "key": "addons.out.vise", "args": [] } });
     assert_eq!(mods.last(), Some(&net));
     assert_eq!(
         mods[2],
-        json!({ "key": "AddEmotes", "version": "", "out": null })
+        json!({ "key": "AddEmotes", "version": "", "there": false, "out": null })
     );
     // Asked right after the switch was turned, without waiting for the fact.
     test.store

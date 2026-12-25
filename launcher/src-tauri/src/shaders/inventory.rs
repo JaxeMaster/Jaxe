@@ -135,16 +135,17 @@ fn checked(cache: &Path, group: &str) -> Done<PathBuf> {
     Ok(std::path::absolute(path(cache, group))?)
 }
 
-/// `DeleteDirectory` with `SendToRecycleBin`. Windows asks before it deletes for good what the Recycle Bin cannot take.
+/// `DeleteDirectory` and `DeleteFile` with `SendToRecycleBin`. Windows asks before it deletes for good what the Recycle
+/// Bin cannot take.
 #[cfg(windows)]
-fn to_recycle_bin(folder: &Path) -> Done {
+pub(crate) fn to_recycle_bin(path: &Path) -> Done {
     use std::os::windows::ffi::OsStrExt;
     use windows_sys::Win32::UI::Shell::{
         FO_DELETE, FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_WANTNUKEWARNING, SHFILEOPSTRUCTW,
         SHFileOperationW,
     };
     // A list with one path: a zero ends it, another one the list.
-    let mut list: Vec<u16> = folder.as_os_str().encode_wide().collect();
+    let mut list: Vec<u16> = path.as_os_str().encode_wide().collect();
     list.extend([0, 0]);
     // SAFETY: the structure is plain data for which zero is a value, and the list outlives the call.
     let (code, aborted) = unsafe {
@@ -157,15 +158,15 @@ fn to_recycle_bin(folder: &Path) -> Done {
     };
     match code {
         _ if aborted => Err(Stop::Cancelled),
-        0 if !folder.exists() => Ok(()),
+        0 if !path.exists() => Ok(()),
         _ => Err(text!("shaders.notRecycled").into()),
     }
 }
 
-/// There is no Recycle Bin of Windows here: the folder is renamed, so nothing is lost while testing.
+/// There is no Recycle Bin of Windows here: the file or folder is renamed, so nothing is lost while testing.
 #[cfg(not(windows))]
-fn to_recycle_bin(folder: &Path) -> Done {
-    Ok(fs::rename(folder, folder.with_extension("recycled"))?)
+pub(crate) fn to_recycle_bin(path: &Path) -> Done {
+    Ok(fs::rename(path, path.with_added_extension("recycled"))?)
 }
 
 #[cfg(test)]

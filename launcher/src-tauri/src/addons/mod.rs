@@ -4,6 +4,7 @@
 mod agility;
 mod base;
 mod catalog;
+mod delete;
 mod kerosene;
 mod mod_files;
 mod old;
@@ -32,6 +33,7 @@ use crate::launch::Menus;
 use crate::pairs::Pairs;
 use crate::settings::Settings;
 use crate::text::Text;
+use crate::transfer::saved;
 use crate::ui::{Done, Kind, Ui};
 use crate::{job, open, text};
 use base::Base;
@@ -185,6 +187,8 @@ struct KnownMod {
     key: &'static str,
     /// Empty when it is not installed.
     version: String,
+    /// There is something of it to delete, also when that is not all of it.
+    there: bool,
     /// Why it stays out of the game although it is on.
     out: Option<Text>,
 }
@@ -204,9 +208,11 @@ pub fn refresh(ctx: &Arc<Ctx>) {
 
 fn known_mod(base: &Base, m: &'static pins::Mod, settings: &Settings) -> KnownMod {
     let out = catalog::stays_out(base, m, start_now(settings));
+    let version = catalog::version(base, m);
     KnownMod {
         key: &m.key,
-        version: catalog::version(base, m),
+        there: !version.is_empty() || catalog::is_there(base, m),
+        version,
         out: out.filter(|out| *out != Out::Off).map(Out::text),
     }
 }
@@ -225,25 +231,50 @@ struct Key {
     key: String,
 }
 
+fn named(value: Value) -> Result<&'static pins::Mod, Refusal> {
+    catalog::find(&input::<Key>(value)?.key).ok_or(Refusal::Unknown)
+}
+
+/// The place of a file in the list of Delete Mod.
+#[derive(Deserialize)]
+struct Id {
+    id: usize,
+}
+
 pub fn action(ctx: &Arc<Ctx>, name: &str, value: Value) -> Reply {
     let base = Base::of(ctx);
     match name {
         "update" => {
-            let m = catalog::find(&input::<Key>(value)?.key).ok_or(Refusal::Unknown)?;
+            let m = named(value)?;
             let work = move |ctx: &Arc<Ctx>, ui: &dyn Ui| {
                 catalog::update(&Base::of(ctx), ui, m, &ctx.settings())
             };
             Ok(job::start(ctx, "addons.update", work)?.into())
         }
+        "delete" => {
+            let m = named(value)?;
+            let work = move |ctx: &Arc<Ctx>, ui: &dyn Ui| {
+                delete::delete_mod(&Base::of(ctx), ui, m, || turn_off(ctx, m)).map(|()| None)
+            };
+            Ok(job::start(ctx, "addons.delete", work)?.into())
+        }
         // What a mod that was just turned on needs: `refresh` may not have seen the switch yet.
         "mod" => {
-            let m = catalog::find(&input::<Key>(value)?.key).ok_or(Refusal::Unknown)?;
+            let m = named(value)?;
             reply(known_mod(&base, m, &ctx.settings()))
         }
         "order" => reply(order::list(&base)?),
         "saveOrder" => {
             order::save(&base, &input::<Vec<order::Pick>>(value)?)?;
             Ok(Value::Null)
+        }
+        "files" => reply(delete::list(&base)?),
+        "deleteFile" => {
+            let file = delete::listed(&base, input::<Id>(value)?.id).ok_or(Refusal::Unknown)?;
+            let work = move |ctx: &Arc<Ctx>, ui: &dyn Ui| {
+                delete::delete_file(&Base::of(ctx), ui, &file).map(|()| None)
+            };
+            Ok(job::start(ctx, "addons.deleteFile", work)?.into())
         }
         "openMods" => open_folder(&base.mods()),
         "openScripts" => open_folder(&base.bin().join("scripts")),
@@ -261,6 +292,11 @@ pub fn action(ctx: &Arc<Ctx>, name: &str, value: Value) -> Reply {
         "openAmd" => reply(open_amd_software()?),
         _ => Err(Refusal::Unknown),
     }
+}
+
+/// `Set-FixSetting $key 'Off'`
+fn turn_off(ctx: &Ctx, m: &pins::Mod) -> Done {
+    saved(ctx.change(&[(&m.key, "Off")]))
 }
 
 type Work = fn(&Base, &dyn Ui, &Settings) -> Done<Option<Text>>;

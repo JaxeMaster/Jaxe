@@ -5,6 +5,8 @@ export interface KnownMod {
   key: string;
   /** Empty when it is not installed. */
   version: string;
+  /** There is something of it to delete, also when that is not all of it. */
+  there: boolean;
   /** Why it stays out of the game although it is on. */
   out: Text | null;
 }

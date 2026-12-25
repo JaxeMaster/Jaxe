@@ -13,7 +13,7 @@ const glyphs: Record<string, string> = {
   E728: "star_line_horizontal_3", E7B8: "box", E8E5: "document_arrow_right", E72C: "arrow_clockwise", EC4A: "top_speed",
   E71B: "link", E8C8: "copy", E943: "code", E896: "arrow_download", EC05: "live", E716: "people", E7F8: "laptop",
   E74E: "save", E8A5: "document", ED15: "person_feedback", E8D7: "key", E81D: "target", E767: "speaker_2",
-  E91F: "circle_small",
+  E91F: "circle_small", E74D: "delete",
   // Fluxer's own logo in its own colours, see FLUXER.txt.
   fluxer: "fluxer",
 };

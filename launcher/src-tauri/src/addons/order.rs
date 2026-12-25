@@ -56,12 +56,7 @@ fn rules(base: &Base) -> Done<Vec<Rule>> {
             needs: rule.get(3).map_or("", |m| m.as_str()).to_owned(),
         });
     }
-    // The folders the engine loads mods from.
-    for dir in [
-        base.mods(),
-        base.bin().join("mods"),
-        base.shared.join("mods"),
-    ] {
+    for dir in base.mod_folders() {
         for name in loaded_from(&dir)? {
             if name.contains(['=', ',']) || name.starts_with(['#', ';']) {
                 return Err(text!("addons.orderName", &name).into());

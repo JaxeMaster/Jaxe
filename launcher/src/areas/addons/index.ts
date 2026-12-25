@@ -4,6 +4,7 @@ import { showQuestion } from "../../shell/jobs.ts";
 import { adjust } from "../../state/i18n.ts";
 import type { Area, Tool } from "../area.ts";
 import { followSwitches } from "./catalog.ts";
+import { openDeleteMod } from "./delete.ts";
 import type {} from "./facts.ts";
 import { under } from "./mods.ts";
 import { openModOrder } from "./order.ts";
@@ -15,6 +16,7 @@ async function openAmdSoftware(app: App): Promise<void> {
 }
 
 const tools: Record<string, Tool> = {
+  "Delete Mod": { run: openDeleteMod },
   "Mod Order": { run: openModOrder },
   "Open Mods Folder": { run: (app) => app.run("addons.openMods") },
   "Open VISE Scripts Folder": { run: (app) => app.run("addons.openScripts") },

@@ -150,6 +150,26 @@ pub fn packages(cases: &mut Vec<Case>, offline: &Pages) {
     add("the radio stays without a network", None, MINE);
 }
 
+const GARAGE: Files = &[
+    (
+        "addons/AddGarage/files/bin/plugins/ViceGarage.asi",
+        "garage 1",
+    ),
+    ("addons/AddGarage/version.txt", "v1"),
+    ("bin/plugins/ViceGarage.asi", "garage 1"),
+];
+const NET: Files = &[
+    ("addons/AddViceNet/files/bin/plugins/ViceNet.asi", "net 1"),
+    ("addons/AddViceNet/files/bin/plugins/net.ini", "theirs"),
+    ("addons/AddViceNet/files/bin/scripts/gone.luau", "gone"),
+    ("addons/AddViceNet/version.txt", "1.0"),
+    ("addons/AddViceNet/checked.txt", ""),
+    ("bin/plugins/ViceNet.asi", "net 1"),
+    ("bin/scripts/gone.luau", "gone"),
+    ("bin/plugins/net.ini", "mine"),
+    ("bin/scripts/vicenet_ui.luau", "made in play"),
+];
+
 pub fn mods(cases: &mut Vec<Case>, offline: &Pages) {
     let find = |key: &str| catalog::find(key).unwrap();
     let mut online = offline.clone();
@@ -199,25 +219,6 @@ pub fn mods(cases: &mut Vec<Case>, offline: &Pages) {
         "prone-1.zip",
     );
 
-    const GARAGE: Files = &[
-        (
-            "addons/AddGarage/files/bin/plugins/ViceGarage.asi",
-            "garage 1",
-        ),
-        ("addons/AddGarage/version.txt", "v1"),
-        ("bin/plugins/ViceGarage.asi", "garage 1"),
-    ];
-    const NET: Files = &[
-        ("addons/AddViceNet/files/bin/plugins/ViceNet.asi", "net 1"),
-        ("addons/AddViceNet/files/bin/plugins/net.ini", "theirs"),
-        ("addons/AddViceNet/files/bin/scripts/gone.luau", "gone"),
-        ("addons/AddViceNet/version.txt", "1.0"),
-        ("addons/AddViceNet/checked.txt", ""),
-        ("bin/plugins/ViceNet.asi", "net 1"),
-        ("bin/scripts/gone.luau", "gone"),
-        ("bin/plugins/net.ini", "mine"),
-        ("bin/scripts/vicenet_ui.luau", "made in play"),
-    ];
     let mut add = |name, call, pages: &Pages, files, on: &[&'static str]| {
         let mut case = Case::new(name, call, pages, files);
         case.on = [&["ModMenu", "Mods"], on].concat();
@@ -493,4 +494,61 @@ pub fn orders(cases: &mut Vec<Case>, pages: &Pages) {
     );
     add("order: another ending", &[("mods/order.ini", "a.exe=on\n")]);
     add("order: a separator in a name", &[("mods/a,b.dll", "")]);
+}
+
+pub fn deletions(cases: &mut Vec<Case>, pages: &Pages) {
+    let mut add = |name, key: &str, files| {
+        let mut case = Case::new(name, "delete", pages, files);
+        case.args = json!({ "key": key });
+        cases.push(case);
+        cases.len() - 1
+    };
+    const KEPT: Files = &[
+        ("addons/AddViceNet/yours/bin/plugins/ViceNet.asi", "by hand"),
+        ("preinstalled/AddViceNet.zip", "packed"),
+        ("addons/AddProne/files/x", "another mod"),
+    ];
+    let net = &*Vec::leak([NET, KEPT].concat());
+    add("delete, only what was installed goes", "AddViceNet", net);
+    let no = add("delete, a no changes nothing", "AddViceNet", net);
+    let closed = add("delete, a closed question is a no", "AddViceNet", net);
+    let open = add("delete, not while the game runs", "AddViceNet", net);
+    add("delete, what a save loses is named", "AddGarage", GARAGE);
+    add("delete, nothing is installed", "AddGarage", net);
+    add(
+        "delete, a mod without some of its files",
+        "AddViceNet",
+        &NET[1..],
+    );
+    cases[no].answer = "No";
+    cases[closed].answer = "Cancel";
+    cases[open].args["game"] = json!(true);
+
+    let mut add = |name, pick: usize, files| {
+        let mut case = Case::new(name, "deleteFile", pages, files);
+        case.args = json!({ "pick": pick });
+        cases.push(case);
+        cases.len() - 1
+    };
+    const FILES: Files = &[
+        ("mods/order.ini", "b.asi=on"),
+        ("mods/b.asi", "b"),
+        ("mods/A.DLL", "a"),
+        ("mods/ViceHook.dll", "host"),
+        ("mods/readme.txt", ""),
+        ("mods/c.dll.bak", ""),
+        ("mods/sub/d.dll", ""),
+        ("bin/mods/e.dll", "e"),
+        ("bin/f.dll", ""),
+        ("shared/mods/a.dll", "shared"),
+    ];
+    let first = add("delete a file, the first one", 0, FILES);
+    add("delete a file, a file of another folder", 4, FILES);
+    let no = add("delete a file, a no changes nothing", 1, FILES);
+    let open = add("delete a file, not while the game runs", 1, FILES);
+    add("delete a file, no mods", 0, &FILES[4..7]);
+    add("delete a file, no folders", 0, &[]);
+    cases[first].link = Some(("mods/link.dll", "bin/f.dll"));
+    cases[no].answer = "No";
+    cases[open].args["game"] = json!(true);
 }

@@ -76,6 +76,8 @@ pub struct Session {
     pub sixm_why: Option<Text>,
     /// The mods of the open Mod Order dialog, which names them by their place in here.
     pub order: Vec<String>,
+    /// The files of the open Delete Mod dialog, which names them in the same way.
+    pub files: Vec<PathBuf>,
 }
 
 #[derive(Clone)]
@@ -138,6 +140,15 @@ impl Base {
 
     pub fn mods(&self) -> PathBuf {
         self.root.join("mods")
+    }
+
+    /// The folders the engine loads mods from.
+    pub fn mod_folders(&self) -> [PathBuf; 3] {
+        [
+            self.mods(),
+            self.bin().join("mods"),
+            self.shared.join("mods"),
+        ]
     }
 
     pub fn note(&self, more: &str) {

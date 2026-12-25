@@ -21,7 +21,7 @@ yet. **Open**: not started.
 | Neural | 10909–11220, visibility `Test-NeuralRow` 12395, `Update-NeuralView` 12404, `Show-AmdNrSetup` 11017 | `neural` | – | **Done**, 26 settings |
 | Frame warp | 11222 | `src/pages` | – | **Done**, 9 settings |
 | Controls | 11235 | `src/pages` | `inputs.ts` | **Done**, 3 settings |
-| Mods | 11255, `Get-Vise` 2750, `Get-Sixm` 3031 and `launcher/mod-catalog.ps1` | `addons` | `addons`, `mods`, `modstatus.ts` | **Done**, 17 settings |
+| Mods | 11255, `Get-Vise` 2750, `Get-Sixm` 3031 and `launcher/mod-catalog.ps1` with `Remove-Addon` 246 | `addons` | `addons`, `mods`, `modstatus.ts` | **Done**, 17 settings |
 | System | 11277, `Reset-Tab` 11314 | `src/pages` | – | **Done**, 17 settings |
 | Tools | 11347–12033 | see below | see below | **Done** |
 | Changelog | 12035, `Get-ReleaseNotes` 7917 | `updates` | `update` | **Done** |
@@ -101,6 +101,7 @@ In the order of the page. All of them run.
 | Shaders | Repair Pipelines | `Repair-Pipelines` 5313 | `shaders` | `shaders` |
 | Shaders | Fix Shaders | `Reset-Shaders` 5347 | `shaders` | `shaders` |
 | Shaders | Shader Cache Folder | in its `Add-Tool` call, `Merge-Tree` 466 | `shaders` | `tools` |
+| Mods and add-ons | Delete Mod | `Show-DeleteMod` 11806 | `addons` | – |
 | Mods and add-ons | Mod Order | `Show-ModOrder` 11838, `Get-ModRules` 11785 | `addons` | `mods` |
 | Mods and add-ons | Open Mods Folder | in its `Add-Tool` call | `addons` | `mods` |
 | Mods and add-ons | Open VISE Scripts Folder | in its `Add-Tool` call | `addons` | `mods` |

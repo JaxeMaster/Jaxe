@@ -25,7 +25,19 @@ function out(world: World, key: string): Text | null {
   return isOn(world, "Mods") ? null : text("addons.out.mods");
 }
 
-const mod = (world: World, key: string): KnownMod => ({ key, version: versions[key] ?? "", out: out(world, key) });
+const mod = (world: World, key: string): KnownMod => ({ key, version: versions[key] ?? "", there: key in versions, out: out(world, key) });
+
+let files = [
+  "C:\\Games\\jaxe\\mods\\night-traffic.asi",
+  "C:\\Games\\jaxe\\mods\\vehicle-names.dll",
+  "C:\\Games\\jaxe\\bin\\mods\\a-mod-with-a-name-that-is-much-longer-than-the-names-of-most-other-mods.dll",
+  "C:\\Users\\Player\\AppData\\Local\\jaxe\\mods\\prone-firing.asi",
+];
+
+/** Asks as the backend does: Enter takes the No. */
+async function sure(stage: Stage, ...lines: Text[]): Promise<void> {
+  if ((await stage.ask({ kind: "warning", lines, buttons: [text("ui.btn.No"), text("ui.btn.Yes")] })) !== 1) stage.cancel();
+}
 
 async function download(stage: Stage, step: Text): Promise<void> {
   for (let part = 0; part <= 1; part += 0.1) {
@@ -60,6 +72,24 @@ export const preview: PreviewArea = {
         const installed = text("addons.modInstalled", known.name, versions[key]);
         if (!isOn(world, key)) return text("addons.sentences", installed, text("addons.turnOn"));
         return why ? text("addons.sentences", installed, text("addons.outForNow", why)) : installed;
+      });
+    },
+    delete: ({ key }: { key: string }, world) => {
+      const known = catalog.mods.find((one) => one.key === key);
+      if (!known) throw { kind: "unknown" } satisfies Refusal;
+      return world.job("addons.delete", async (stage) => {
+        await sure(stage, text("msg.deleteAddon", known.name), ...(known.loses ? [text("addons.losesForGood", known.loses)] : []));
+        delete versions[key];
+        world.change({ [key]: "Off" });
+      });
+    },
+    files: () => files,
+    deleteFile: ({ id }: { id: number }, world) => {
+      const file = files[id];
+      if (file === undefined) throw { kind: "unknown" } satisfies Refusal;
+      return world.job("addons.deleteFile", async (stage) => {
+        await sure(stage, text("msg.deleteMod"), text("addons.file", file));
+        files = files.filter((one) => one !== file);
       });
     },
     order: () => order,
