@@ -246,6 +246,8 @@ mod tests {
     #[test]
     fn nothing_is_shown_while_the_setting_is_off() {
         let test = testing::ctx("play-presence-off");
+        // Not the stand-in of another test.
+        test.fact("game", &serde_json::json!({ "running": false }));
         let wanted = || {
             sync(&test);
             let activity = test.play.presence.wanted();
