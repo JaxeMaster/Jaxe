@@ -321,20 +321,19 @@ fn scans(test: &Test) -> Vec<Value> {
         test.file(&format!("scan/{name}"), vec![0; length]);
     }
     let root = test.dir().join("scan");
-    // Parts of the cache, a mod and a script that lie elsewhere. No folder of scripts: Windows PowerShell goes into
-    // linked ones, newer versions do not.
-    #[cfg(unix)]
+    // Parts of the cache, mods and scripts that lie elsewhere.
     for (to, at) in [
         ("moved", "scan/cache/pipelines/moved"),
         ("moved", "scan/cache/linked"),
         ("moved/six.dll", "scan/mods/linked.dll"),
         ("moved", "scan/mods/folder.dll"),
         ("moved/six.luau", "scan/bin/scripts/linked.luau"),
+        ("moved", "scan/bin/scripts/more"),
     ] {
         test.file("moved/deep/five.bin", vec![0; 50_000]);
         test.file("moved/six.dll", "123456");
         test.file("moved/six.luau", "123456");
-        std::os::unix::fs::symlink(test.dir().join(to), test.dir().join(at)).unwrap();
+        testing::link(&test.dir().join(to), &test.dir().join(at));
     }
     let case = |cache: &str| json!({ "cache": text(&root.join(cache)), "root": text(&root), "bin": text(&root.join("bin")) });
     vec![case("cache"), case("not-there")]

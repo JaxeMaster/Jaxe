@@ -153,9 +153,12 @@ pub fn find(cache: &Path, root: &Path, bin: &Path) -> Found {
     };
     let mods = files(&root.join("mods"));
     let mut luau = 0;
+    let mut add = |path: &Path, _| luau += usize::from(ends(path, &["luau"]));
+    let mut scripts = Walk::new(&mut add);
+    // Get-ChildItem -Recurse passes linked folders by, in Windows PowerShell too.
+    scripts.follows = false;
     // A folder that cannot be read counts as empty here, as with -ErrorAction SilentlyContinue.
-    Walk::new(&mut |path, _| luau += usize::from(ends(path, &["luau"])))
-        .folder(&bin.join("scripts"));
+    scripts.folder(&bin.join("scripts"));
     Found {
         cache: sizes(cache),
         dll: mods.iter().filter(|p| ends(p, &["dll", "asi"])).count(),
@@ -169,10 +172,12 @@ fn files(dir: &Path) -> Vec<PathBuf> {
     entries.map(|e| e.path()).filter(|p| p.is_file()).collect()
 }
 
-/// Every file under a folder with its length. Links and junctions are followed, as .NET and Windows PowerShell do: a
-/// player can have moved a part of the cache to another drive.
+/// Every file under a folder with its length. Links and junctions are followed, as .NET does: a player can have moved a
+/// part of the cache to another drive.
 struct Walk<'a> {
     each: &'a mut dyn FnMut(&Path, u64),
+    /// Goes into linked folders.
+    follows: bool,
     /// Where the links lie that led to the folder at hand.
     links: Vec<PathBuf>,
     /// Everything could be read.
@@ -183,6 +188,7 @@ impl<'a> Walk<'a> {
     fn new(each: &'a mut dyn FnMut(&Path, u64)) -> Self {
         Self {
             each,
+            follows: true,
             links: vec![],
             whole: true,
         }
@@ -206,7 +212,9 @@ impl<'a> Walk<'a> {
         if about.is_dir() {
             self.folder(path);
         } else if links_folder(path, about) {
-            self.link(path);
+            if self.follows {
+                self.link(path);
+            }
         } else {
             (self.each)(path, about.len());
         }
@@ -326,10 +334,8 @@ mod tests {
         wait(&test, |t| t["cache"]["other"] == 5);
     }
 
-    #[cfg(unix)]
     #[test]
     fn linked_folders_count_but_never_go_round_in_circles() {
-        use std::os::unix::fs::symlink;
         let test = testing::ctx("play-status-links");
         let dir = test.dir().to_owned();
         let cache = dir.join("local/jaxe/cache");
@@ -337,7 +343,7 @@ mod tests {
         test.file("elsewhere/deep/b.bin", "22");
         test.file("other/c.bin", "4444");
         test.file("other/c.luau", "");
-        let link = |to: &str, at: &str| symlink(dir.join(to), dir.join(at)).unwrap();
+        let link = |to: &str, at: &str| testing::link(&dir.join(to), &dir.join(at));
         // A part of the cache on another drive, and a folder further down.
         link("elsewhere", "local/jaxe/cache/shaders");
         link("other", "local/jaxe/cache/pipelines/more");
@@ -349,9 +355,9 @@ mod tests {
                 ..Sizes::default()
             }
         );
-        std::fs::create_dir(dir.join("scripts")).unwrap();
+        test.file("scripts/own/a.luau", "");
         link("other", "scripts/more");
-        assert_eq!(find(&cache, &dir, &dir).luau, 1);
+        assert_eq!(find(&cache, &dir, &dir).luau, 1, "only the own one");
         // To itself, to the cache from outside it, and two that lead to each other.
         link(
             "local/jaxe/cache/pipelines",
