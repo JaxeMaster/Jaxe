@@ -1398,6 +1398,51 @@ pub(crate) fn parse(file: &str) -> Result<Bindings, String> {
     Ok(b)
 }
 
+/// Reads the player's own file: a line [`parse`] refuses costs only itself. Its control keeps the
+/// keys that can be read, else its default. Returns the numbers of those lines too. A profile
+/// import stays strict ([`portable_profile`]).
+fn parse_player(file: &str) -> (Bindings, Vec<usize>) {
+    let entry = |line: &str| {
+        let (name, value) = line.split('#').next()?.split_once('=')?;
+        let control = CONTROLS.iter().find(|c| c.key.eq_ignore_ascii_case(name.trim()))?;
+        Some((control.key, value.to_owned()))
+    };
+    let mut refused = Vec::new();
+    let mut misnamed = false;
+    let mut good = String::new();
+    for (i, line) in file.trim_start_matches('\u{feff}').lines().enumerate() {
+        if parse(line).is_ok() {
+            good.push_str(line);
+        } else {
+            refused.push(i + 1);
+            if let Some((name, value)) = entry(line) {
+                let mut keys: Vec<_> = value.split(',').filter_map(key).collect();
+                let named = file.lines().filter_map(entry).filter(|e| e.0 == name).count();
+                if keys.is_empty() && named == 1 {
+                    keys = Bindings::default().keys_for(name);
+                }
+                // The name alone keeps the defaults for old files (a missing `Camera`) out.
+                let keys: Vec<_> = keys.into_iter().map(vk_name).collect();
+                good.push_str(&format!("{name} = {}", keys.join(", ")));
+            } else {
+                misnamed |= line.contains('=');
+            }
+        }
+        good.push('\n');
+    }
+    // A misspelt name may have been any control without a line. `parse` leaves these unbound.
+    if misnamed {
+        let named: Vec<_> = good.lines().filter_map(entry).map(|e| e.0).collect();
+        let names = BUTTONS.iter().map(|b| b.0).chain(AXES[..6].iter().copied());
+        for name in names.filter(|name| !named.contains(name)) {
+            let keys = Bindings::default().keys_for(name).into_iter().map(vk_name);
+            good.push_str(&format!("{name} = {}\n", keys.collect::<Vec<_>>().join(", ")));
+        }
+    }
+    let bindings = parse(&good).expect("every line was read or replaced");
+    (bindings, refused)
+}
+
 /// Resolves the `bindings.ini` file path for reading and writing:
 /// `JAXE_MNK_BINDINGS` > `<exe_dir>\bindings.ini` (if present) > `%LOCALAPPDATA%\jaxe\bindings.ini`.
 pub(crate) fn bindings_path() -> PathBuf {
@@ -1460,6 +1505,21 @@ fn portable_profile(path: &Path) -> Result<String, String> {
     Ok(parsed.to_ini())
 }
 
+/// Copies `active` to a new file beside it, never over an earlier copy.
+fn keep_copy(active: &Path, what: &str) -> Result<PathBuf, String> {
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let copy = active.with_extension(format!("{what}-{stamp}.ini"));
+    let mut source = std::fs::File::open(active).map_err(|e| e.to_string())?;
+    let mut out = std::fs::File::create_new(&copy).map_err(|e| e.to_string())?;
+    std::io::copy(&mut source, &mut out)
+        .and_then(|_| out.sync_all())
+        .map_err(|e| e.to_string())?;
+    Ok(copy)
+}
+
 fn transfer(active: &Path, file: &Path, import: bool) -> Result<Option<PathBuf>, String> {
     if file
         .extension()
@@ -1482,17 +1542,7 @@ fn transfer(active: &Path, file: &Path, import: bool) -> Result<Option<PathBuf>,
     }
     let text = portable_profile(file)?;
     let backup = if active.try_exists().map_err(|e| e.to_string())? {
-        let stamp = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_nanos();
-        let backup = active.with_extension(format!("backup-{stamp}.ini"));
-        let mut out = std::fs::File::create_new(&backup).map_err(|e| e.to_string())?;
-        let mut source = std::fs::File::open(active).map_err(|e| e.to_string())?;
-        std::io::copy(&mut source, &mut out)
-            .and_then(|_| out.sync_all())
-            .map_err(|e| e.to_string())?;
-        Some(backup)
+        Some(keep_copy(active, "backup")?)
     } else {
         None
     };
@@ -1502,6 +1552,106 @@ fn transfer(active: &Path, file: &Path, import: bool) -> Result<Option<PathBuf>,
 
 pub fn transfer_profile(file: &Path, import: bool) -> Result<Option<PathBuf>, String> {
     transfer(&bindings_path(), file, import)
+}
+
+/// Runs the calling test alone in a child process, with `file` as its `bindings.ini` and no other
+/// `JAXE_*` variable than `env`: the live bindings and the input state are process-wide. Returns
+/// the file's path in the child, `None` in the parent once the child passed.
+#[cfg(test)]
+pub(crate) fn alone(name: &str, file: Option<&[u8]>, env: &[(&str, &str)]) -> Option<PathBuf> {
+    const CHILD: &str = "JAXE_TEST_BINDINGS_CHILD";
+    if std::env::var_os(CHILD).is_some() {
+        return Some(bindings_path());
+    }
+    static RUN: AtomicU32 = AtomicU32::new(0);
+    let run = RUN.fetch_add(1, Ordering::Relaxed);
+    let dir = std::env::temp_dir().join(format!("jaxe-alone-{}-{run}", std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    let path = dir.join("bindings.ini");
+    if let Some(file) = file {
+        std::fs::write(&path, file).unwrap();
+    }
+    let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+    for (key, _) in std::env::vars_os() {
+        if key.to_string_lossy().starts_with("JAXE_") {
+            child.env_remove(key);
+        }
+    }
+    let out = child
+        .args(["--exact", name])
+        .env(CHILD, "1")
+        .env("JAXE_MNK_BINDINGS", &path)
+        .envs(env.iter().copied())
+        .output()
+        .unwrap();
+    std::fs::remove_dir_all(dir).unwrap();
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        out.status.success() && text.contains("1 passed"),
+        "{text}{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    None
+}
+
+#[test]
+fn a_file_with_bad_lines_keeps_the_good_ones_and_a_copy_before_the_first_save() {
+    const FILE: &[u8] = b"\xef\xbb\xbf# mine \xe4\nEnabled = on\nMouseSensitivity = fast\n\
+        MoveUp = P\nY = Entr\nLB = Z, Tabb\nCamera = Vv\nView = V\nFromTheFuture = K\n";
+    let Some(path) = alone(
+        "modules::gameinput::mnk::a_file_with_bad_lines_keeps_the_good_ones_and_a_copy_before_the_first_save",
+        Some(FILE),
+        &[],
+    ) else {
+        return;
+    };
+    jaxe_core::i18n::set_language(Some("en"));
+    let b = current();
+    assert_eq!(b.keys_for("MoveUp"), [b'P'], "a good line counts");
+    assert_eq!(b.keys_for("LB"), [b'Z'], "the readable key of a bad line counts");
+    assert_eq!(b.keys_for("Y"), [b'F'], "no readable key: the default");
+    // A bad `Camera` line is not a file from before the camera key, whose View moves to M.
+    assert_eq!(b.keys_for("MoveDown"), [b'S'], "a control without a line, after a wrong name");
+    assert_eq!((b.keys_for("Camera"), b.keys_for("View")), (vec![b'V'], vec![b'V']));
+    assert!(file_notice().unwrap().contains("3, 5, 6, 7, ..."));
+    assert_eq!(std::fs::read(&path).unwrap(), FILE, "loading writes nothing");
+
+    let copies = || {
+        std::fs::read_dir(path.parent().unwrap())
+            .unwrap()
+            .map(|f| f.unwrap().path())
+            .filter(|p| p.to_string_lossy().contains("refused"))
+            .collect::<Vec<_>>()
+    };
+    update(|b| b.invert_y = true).unwrap();
+    assert_eq!(copies().len(), 1);
+    assert_eq!(std::fs::read(&copies()[0]).unwrap(), FILE);
+    let name = copies()[0].file_name().unwrap().to_string_lossy().into_owned();
+    assert!(file_notice().unwrap().contains(&name));
+    let saved = parse(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    assert_eq!((saved.keys_for("MoveUp"), saved.invert_y), (vec![b'P'], true));
+    update(|b| b.invert_y = false).unwrap();
+    assert_eq!(copies().len(), 1, "one copy of the player's file, not one a save");
+}
+
+#[test]
+fn a_valid_or_missing_file_is_loaded_without_a_notice_or_a_copy() {
+    const NAME: &str =
+        "modules::gameinput::mnk::a_valid_or_missing_file_is_loaded_without_a_notice_or_a_copy";
+    for file in [Some(&b"\xef\xbb\xbfMoveUp = P\n"[..]), None] {
+        let Some(path) = alone(NAME, file, &[]) else {
+            continue;
+        };
+        let had_file = path.exists();
+        let up = if had_file { b'P' } else { b'W' };
+        assert_eq!(current().keys_for("MoveUp"), [up]);
+        assert!(path.exists(), "a missing file is created");
+        assert!(file_notice().is_none());
+        update(|b| b.invert_y = true).unwrap();
+        assert!(file_notice().is_none());
+        assert_eq!(std::fs::read_dir(path.parent().unwrap()).unwrap().count(), 1);
+        return;
+    }
 }
 
 #[test]
@@ -1550,6 +1700,38 @@ fn reset_one_action_preserves_neighbor_and_ignores_aircraft_overlaps() {
 struct LiveStore {
     path: PathBuf,
     bindings: Arc<Bindings>,
+    refused: Option<Refused>,
+}
+
+/// What of the player's file did not count, for the F10 menu.
+#[derive(Clone, Debug)]
+enum Refused {
+    /// These lines were skipped. The file is still as the player left it.
+    Lines(Vec<usize>),
+    /// The file could not be read at all.
+    File,
+    /// Saved since. The player's version is in this copy.
+    Kept(PathBuf),
+}
+
+/// What to tell the player about a `bindings.ini` that did not count in full.
+pub(crate) fn file_notice() -> Option<String> {
+    use jaxe_core::i18n;
+    let refused = store().lock().unwrap_or_else(|e| e.into_inner()).refused.clone()?;
+    Some(match refused {
+        Refused::Lines(lines) => {
+            let mut text: Vec<_> = lines.iter().take(4).map(usize::to_string).collect();
+            if lines.len() > text.len() {
+                text.push("...".to_owned());
+            }
+            i18n::format("menu.binding.file.skipped", &[&text.join(", ")])
+        }
+        Refused::File => i18n::text("menu.binding.file.unreadable").to_owned(),
+        Refused::Kept(copy) => i18n::format(
+            "menu.binding.file.kept",
+            &[&copy.file_name().unwrap_or_default().to_string_lossy()],
+        ),
+    })
 }
 
 fn sync_fast_cache(b: &Bindings) {
@@ -1571,32 +1753,38 @@ fn store() -> &'static Mutex<LiveStore> {
     static STORE: OnceLock<Mutex<LiveStore>> = OnceLock::new();
     STORE.get_or_init(|| {
         let path = bindings_path();
-        let mut bindings = if path.is_file() {
-            match std::fs::read_to_string(&path)
-                .map_err(|e| e.to_string())
-                .and_then(|s| parse(&s))
-            {
-                Ok(b) => {
-                    println!("mnk            bindings loaded from {}", path.display());
-                    b
-                }
-                Err(e) => {
+        let mut refused = None;
+        let mut bindings = match std::fs::read(&path) {
+            Ok(bytes) => {
+                println!("mnk            bindings loaded from {}", path.display());
+                let (b, lines) = parse_player(&String::from_utf8_lossy(&bytes));
+                if !lines.is_empty() {
                     eprintln!(
-                        "mnk            failed to parse {}: {e}; using built-in defaults",
+                        "mnk            {}: skipped lines {lines:?}, the rest counts",
                         path.display()
                     );
-                    Bindings::default()
+                    refused = Some(Refused::Lines(lines));
                 }
+                b
             }
-        } else {
-            let b = Bindings::default();
-            if save_file(&path, &b.to_ini()).is_ok() {
-                println!(
-                    "mnk            wrote default bindings to {} (customize live via F10 -> Controls)",
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                let b = Bindings::default();
+                if save_file(&path, &b.to_ini()).is_ok() {
+                    println!(
+                        "mnk            wrote default bindings to {} (customize live via F10 -> Controls)",
+                        path.display()
+                    );
+                }
+                b
+            }
+            Err(e) => {
+                eprintln!(
+                    "mnk            failed to read {}: {e}; using built-in defaults",
                     path.display()
                 );
+                refused = Some(Refused::File);
+                Bindings::default()
             }
-            b
         };
         // Explicit environment variables override the file on startup.
         if let Some(v) = std::env::var_os("JAXE_MNK") {
@@ -1633,6 +1821,7 @@ fn store() -> &'static Mutex<LiveStore> {
         Mutex::new(LiveStore {
             path,
             bindings: Arc::new(bindings),
+            refused,
         })
     })
 }
@@ -1668,6 +1857,14 @@ pub(crate) fn update(f: impl FnOnce(&mut Bindings)) -> Result<PathBuf, String> {
     let text = next.to_ini();
     guard.bindings = Arc::new(next);
     let path = guard.path.clone();
+    // The save drops what was skipped, so the player's version is copied first, or stays.
+    if matches!(guard.refused, Some(Refused::Lines(_) | Refused::File)) {
+        guard.refused = if path.try_exists().map_err(|e| e.to_string())? {
+            Some(Refused::Kept(keep_copy(&path, "refused")?))
+        } else {
+            None
+        };
+    }
     drop(guard);
     save_file(&path, &text)
         .map(|()| path)

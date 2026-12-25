@@ -1713,8 +1713,9 @@ fn show_controls(s: &State) {
         .menu
         .note
         .clone()
+        .or_else(mnk::file_notice)
         .unwrap_or_else(|| format!("File: {}", mnk::bindings_path().display()));
-    if status.len() > max_status {
+    if jaxe_core::i18n::display_width(&status) > max_status {
         let keep = max_status.saturating_sub(3);
         let tail: String = status
             .chars()
