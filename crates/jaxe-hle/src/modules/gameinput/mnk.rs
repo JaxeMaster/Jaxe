@@ -1412,10 +1412,30 @@ pub(crate) fn bindings_path() -> PathBuf {
             return beside;
         }
     }
-    if let Some(local) = std::env::var_os("LOCALAPPDATA").filter(|v| !v.is_empty()) {
-        return PathBuf::from(local).join("jaxe").join("bindings.ini");
+    if let Some(dir) = data_dir() {
+        return dir.join("jaxe").join("bindings.ini");
     }
     PathBuf::from("bindings.ini")
+}
+
+#[cfg(not(test))]
+fn data_dir() -> Option<PathBuf> {
+    std::env::var_os("LOCALAPPDATA")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+}
+
+/// Loading writes a missing file: unit tests must not create one in the player's folder.
+#[cfg(test)]
+fn data_dir() -> Option<PathBuf> {
+    Some(std::env::temp_dir().join(format!("jaxe-test-data-{}", std::process::id())))
+}
+
+#[test]
+fn unit_tests_keep_out_of_the_players_data_folder() {
+    let player = std::env::var_os("LOCALAPPDATA").map(PathBuf::from);
+    assert!(data_dir().is_some());
+    assert_ne!(data_dir(), player);
 }
 
 /// Read a complete portable profile through the game's binding parser.
