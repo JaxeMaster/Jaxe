@@ -444,3 +444,8 @@
     gap: var(--s12);
   }
 }
+
+/* What the run decided, said above its report. */
+.tune-report-body > .note {
+  margin-bottom: var(--s8);
+}

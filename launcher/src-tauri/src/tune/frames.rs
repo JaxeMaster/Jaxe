@@ -27,8 +27,11 @@ pub struct Row {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Lap {
     pub rows: Vec<Row>,
-    /// Whether the log has the frames at all. Older engines wrote only the second's averages.
-    pub has_frames: bool,
+    /// Milliseconds from the measurement's beginning to the lap's end. `None` for a lap that never ended.
+    pub span: Option<i64>,
+    /// Whether a measured row has a time between presents that is no number or none, or frames that do not add up
+    /// to the time it covers. `compare.py` refuses such a log.
+    pub damaged: bool,
     /// Shaders that were not in the cache, and the most pipelines in the making at once, in every row that touches
     /// the measurement. `None` when the log does not say.
     pub shader_misses: Option<u64>,
@@ -44,6 +47,9 @@ impl Lap {
         }
     }
 }
+
+/// How far the frames of a row may be from the time it covers, as in `compare.py`. A row without frames is further.
+const MISMATCH_MS: f64 = 125.0;
 
 const COLUMNS: [&str; 9] = [
     "unix_ms",
@@ -76,7 +82,7 @@ pub fn read(csv: &Path, from: f64, to: f64) -> Lap {
         (to * 1000.0).round() as i64
     };
     let mut lap = Lap {
-        has_frames: us.is_some(),
+        span: (end != i64::MAX).then(|| end.saturating_sub(begin)),
         ..Lap::default()
     };
     let mut before: Option<(i64, Option<u64>)> = None;
@@ -109,14 +115,21 @@ pub fn read(csv: &Path, from: f64, to: f64) -> Lap {
             continue;
         }
         let intervals = cell(us).unwrap_or_default().split_ascii_whitespace();
+        let read: Vec<Option<u32>> = intervals
+            .map(|us| us.parse().ok().filter(|us| *us > 0))
+            .collect();
+        let frames: Vec<u32> = read.iter().copied().flatten().collect();
+        let sum = frames.iter().map(|us| f64::from(*us)).sum::<f64>() / 1000.0;
+        if us.is_some()
+            && (frames.len() != read.len() || (sum - (now - previous) as f64).abs() > MISMATCH_MS)
+        {
+            lap.damaged = true;
+        }
         let positive = |mb: f64| mb > 0.0;
         lap.rows.push(Row {
             from: previous - begin,
             to: now - begin,
-            us: intervals
-                .filter_map(|us| us.parse().ok())
-                .filter(|us| *us > 0)
-                .collect(),
+            us: frames,
             thread: cell(thread)
                 .zip(number(share))
                 .map(|(name, share)| (name.to_owned(), share)),
@@ -155,7 +168,9 @@ mod tests {
             "14500,1,a,1,1,1,1,5,0,9,1000000",
         ];
         let lap = lap("frames-window", &rows, 10.0, 13.0);
-        assert!(lap.has_frames);
+        // A time of 0 between two presents is no frame.
+        assert!(lap.damaged);
+        assert_eq!(lap.span, Some(3000));
         let got: Vec<_> = lap
             .rows
             .iter()
@@ -175,6 +190,31 @@ mod tests {
         // The row after the lap's end does not touch it.
         assert_eq!((lap.shader_misses, lap.pipelines), (Some(0), Some(0)));
         assert_eq!(lap.compiled(), Some(false));
+    }
+
+    #[test]
+    fn a_row_whose_frames_do_not_add_up_to_its_time_damages_the_lap() {
+        let whole = [
+            "9000,1,a,1,1,1,1,0,0,7,1000000",
+            "10000,1,a,1,1,1,1,0,0,7,1000000",
+            // An eighth of a second is within what the clocks differ by.
+            "11000,1,a,1,1,1,1,0,0,7,500000 375000",
+            "12000,1,a,1,1,1,1,0,0,7,1000000",
+        ];
+        assert!(!lap("frames-whole", &whole, 10.0, 12.0).damaged);
+        for (name, row) in [
+            // A row is missing: three seconds went by and one of them has frames.
+            ("frames-gap", "14000,1,a,1,1,1,1,0,0,7,1000000"),
+            ("frames-less", "11000,1,a,1,1,1,1,0,0,7,500000 374000"),
+            ("frames-word", "11000,1,a,1,1,1,1,0,0,7,500000 x 500000"),
+            ("frames-none", "11000,1,a,1,1,1,1,0,0,7,"),
+        ] {
+            let rows = [whole[0], whole[1], row];
+            assert!(lap(name, &rows, 10.0, 20.0).damaged, "{name}");
+        }
+        // Outside the measurement it does not matter.
+        let rows = [whole[0], "9500,1,a,1,1,1,1,0,0,7,1", whole[1], whole[2]];
+        assert!(!lap("frames-before", &rows, 10.0, 12.0).damaged);
     }
 
     #[test]
@@ -203,10 +243,10 @@ mod tests {
         let csv = dir.path().join("perf.csv");
         fs::write(&csv, "unix_ms,fps\n9000,60\n11000,60\n12000,60\n").unwrap();
         let lap = read(&csv, 10.0, 13.0);
-        assert!(!lap.has_frames);
+        assert!(!lap.damaged);
         assert_eq!(lap.compiled(), None);
         assert_eq!(lap.rows.len(), 1);
         assert!(lap.rows[0].us.is_empty() && lap.rows[0].thread.is_none());
-        assert_eq!(read(&dir.path().join("none.csv"), 0.0, 1.0), Lap::default());
+        assert!(read(&dir.path().join("none.csv"), 0.0, 1.0).rows.is_empty());
     }
 }

@@ -95,8 +95,8 @@ export function step({ lines }: Plot, t: number | undefined, by: number): Frame 
 
 /** The runs that `run` may stand beside: clean laps of the same route at the same speed. */
 export function rivals(run: Run, all: readonly Run[]): Run[] {
-  if (run.state !== "comparable" || !run.route) return [];
-  return all.filter((other) => other.state === "comparable" && other.id !== run.id && other.route === run.route && other.course === run.course);
+  if (run.state !== "comparable" || !run.route || !run.figures) return [];
+  return all.filter((other) => other.state === "comparable" && other.figures && other.id !== run.id && other.route === run.route && other.course === run.course);
 }
 
 /** `a` less `b`, of the figures as they are shown, with one place. */

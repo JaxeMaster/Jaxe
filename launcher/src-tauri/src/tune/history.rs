@@ -191,7 +191,7 @@ mod tests {
             "avg 58.7 fps | 1% low 49.1 | 5% low 53.6 | seconds at 58+ fps 91% | worst p99 frame 24.5 ms | 178 s | deaths 0\r\n",
             "host: preparing 4.2 ms, waiting for card 9.8 ms, process CPU 61%\r\n",
             "\r\n",
-            "perf log: C:\\Users\\Mara\\Games\\jaxe\\logs\\perf-20261101-200000.csv\r\n",
+            "perf log: C:\\Users\\Mara Smith\\My Games\\jaxe\\logs\\perf-20261101-200000.csv\r\n",
         );
         fs::write(old.join("result.txt"), result).unwrap();
         // A report of a format this launcher does not know is not read, and its folder falls back to the summary.
@@ -214,17 +214,14 @@ mod tests {
             (State::Rejected, &vec!["unscored".to_owned()])
         );
         assert_eq!(newer.state, State::Summary);
-        assert_eq!(
-            newer.summary,
-            ["The fly never started (see <folder> and the run log)."]
-        );
+        assert_eq!(newer.summary, ["The fly never started (see <folder>"]);
         assert_eq!(old.state, State::Summary);
         assert_eq!(old.figures, None);
         assert_eq!(old.summary.len(), 4);
         assert!(old.summary[1].starts_with("avg 58.7 fps | 1% low 49.1 |"));
         assert_eq!(old.summary[3], "perf log: <folder>");
         let sent = serde_json::to_string(&history.runs).unwrap().to_lowercase();
-        for private in ["mara", "tower-7", "users", "c:\\\\"] {
+        for private in ["mara", "tower-7", "users", "c:\\\\", "smith", "games"] {
             assert!(!sent.contains(private), "{private}: {sent}");
         }
         // Its text to copy says what it is.

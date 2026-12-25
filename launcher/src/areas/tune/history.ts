@@ -157,20 +157,24 @@ export async function showHistory(app: App): Promise<void> {
   const { runs } = history;
   let picked = runs[0]!;
   let base: Run | undefined;
-  /** What was asked for last. An answer to something older is too late. */
-  let asked = 0;
-  const frames = new Map<string, Second[]>();
+  /** `null` for a run whose frames could not be read. */
+  const frames = new Map<string, Second[] | null>();
   const texts = new Map<string, string>();
   const detail = h("div", { class: "tune-history-detail", attrs: { tabindex: -1 } });
   const list = h("div", { class: "tune-history-list", attrs: { role: "group", "aria-label": t("tune.history.runs") } });
 
+  /** The chart of a run, or the place its chart comes to, or why it has none. */
+  const chartOf = (run: Run): HTMLElement | false => {
+    if (!run.hasFrames) return run.state !== "summary" && note(t("tune.history.noFrames"));
+    const rows = frames.get(run.id);
+    if (rows === null) return note(t("tune.history.framesFailed"), "warn");
+    return rows ? frameChart(rows) : h("div", { class: "tune-chart-wait" });
+  };
   const draw = () => {
     const others = rivals(picked, runs);
     if (base && !others.includes(base)) base = undefined;
-    const rows = frames.get(picked.id);
-    const chart = !picked.hasFrames ? picked.state !== "summary" && note(t("tune.history.noFrames")) : rows ? frameChart(rows) : h("div", { class: "tune-chart-wait" });
     const why = alone(picked, others);
-    detail.replaceChildren(reportView(picked, base ? compareView(picked, base) : why !== undefined && note(why), chart));
+    detail.replaceChildren(reportView(picked, base ? compareView(picked, base) : why !== undefined && note(why), chartOf(picked)));
     list.replaceChildren(
       ...runs.map((run) => {
         const pick = h(
@@ -192,6 +196,8 @@ export async function showHistory(app: App): Promise<void> {
   };
   const choose = (run: Run) => {
     picked = run;
+    // One that could not be read is asked for again.
+    if (frames.get(run.id) === null) frames.delete(run.id);
     draw();
     list.querySelector<HTMLElement>('[aria-pressed="true"].tune-history-run')?.focus();
     detail.scrollTop = 0;
@@ -199,11 +205,12 @@ export async function showHistory(app: App): Promise<void> {
   };
   const load = async (run: Run) => {
     if (!run.hasFrames || frames.has(run.id)) return;
-    const mine = ++asked;
-    const rows = await app.run<Second[]>("tune.frames", { id: run.id });
-    if (!rows) return;
+    // Without an answer the backend said why.
+    const rows = (await app.run<Second[]>("tune.frames", { id: run.id })) ?? null;
     frames.set(run.id, rows);
-    if (mine === asked && picked === run) draw();
+    // Only the chart: the list keeps its focus, and what was opened and scrolled to stays.
+    const chart = chartOf(run);
+    if (picked === run && chart) detail.querySelector(".tune-chart-wait")?.replaceWith(chart);
   };
   const copy = async () => {
     const { id } = picked;

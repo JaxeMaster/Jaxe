@@ -139,8 +139,11 @@ pub fn run(ctx: &Arc<Ctx>, ui: &dyn Ui) -> Done {
     lines.insert(0, text!("tune.bench.title"));
     let written = write_report(ctx, &settings, &started.log, &dir, &scored, end);
     match written {
-        // The window shows the report, which says more.
-        Ok(id) if !ctx.options.no_gui => ctx.fact(FACT, &json!({ "id": id })),
+        // The window shows the report, which says more, with what was decided and what could not be written.
+        Ok(id) if !ctx.options.no_gui => {
+            let notes: Vec<_> = lines.iter().filter(|line| is_note(line)).collect();
+            ctx.fact(FACT, &json!({ "id": id, "notes": notes }));
+        }
         Ok(_) => ui.say(Kind::Info, lines),
         Err(error) => {
             lines.push(text!("app.fileError", &error));
@@ -191,7 +194,14 @@ fn scored(logs: &Path, dir: &Path) -> (Scored, Vec<Text>) {
     (scored, lines)
 }
 
-/// The fact that names the run this launcher scored last: `{ id }`.
+/// Whether the window shows this line of the result with the report: what was decided about CPU balancing, and a
+/// file that could not be written. The figures are in the report.
+fn is_note(line: &Text) -> bool {
+    line.key.starts_with("tune.bench.trial")
+        || matches!(line.key.as_str(), "tune.bench.compiled" | "app.fileError")
+}
+
+/// The fact that names the run this launcher scored last: `{ id, notes }`.
 const FACT: &str = "benchmark";
 /// How much of the end of the game's log is looked at for a crash.
 const LOG_END: u64 = 256 * 1024;
@@ -304,6 +314,20 @@ pub fn action(ctx: &Ctx, name: &str, value: serde_json::Value) -> Reply {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_window_is_told_what_was_decided_and_what_could_not_be_written() {
+        let shown = |line: Text| is_note(&line);
+        assert!(shown(text!("tune.bench.trialFirst")));
+        assert!(shown(text!("tune.bench.trialSet", "on", "1.0")));
+        assert!(shown(text!("tune.bench.trialFailed")));
+        assert!(shown(text!("tune.bench.compiled")));
+        assert!(shown(text!("app.fileError", "no")));
+        // The report has these.
+        assert!(!shown(text!("tune.bench.title")));
+        assert!(!shown(text!("tune.bench.log", "perf.csv")));
+        assert!(!shown(text!("tune.line", "viewport check pass")));
+    }
     use crate::testing;
     use crate::ui::Script;
     use std::path::PathBuf;

@@ -72,7 +72,9 @@ export const preview: PreviewArea = {
         stage.step(text("tune.bench.runs"));
         await stage.pause(3000);
         // A new one each time, as each run has a folder of its own.
-        world.fact("benchmark", { id: samples[benchmarks++ % samples.length]!.id });
+        const { id, state } = samples[benchmarks++ % samples.length]!;
+        // A clean lap is the first of the two that decide about CPU balancing.
+        world.fact("benchmark", { id, notes: state === "comparable" ? [text("tune.bench.trialFirst")] : [] });
       }),
     report: ({ id }: { id: string }) => report(sample(id)),
     history: () => ({ runs: samples, total: samples.length }),

@@ -67,6 +67,7 @@ const reasons: Record<string, string> = {
   unfinished: "tune.report.reason.unfinished",
   noLog: "tune.report.reason.noLog",
   noFrames: "tune.report.reason.noFrames",
+  partial: "tune.report.reason.partial",
   short: "tune.report.reason.short",
   shaders: "tune.report.reason.shaders",
   noRoute: "tune.report.reason.noRoute",

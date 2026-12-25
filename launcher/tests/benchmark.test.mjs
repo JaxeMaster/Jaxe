@@ -48,6 +48,7 @@ test("a report leaves out what the log did not have, and names a build without a
 
 test("a reason this launcher does not know is shown as it came", () => {
   assert.equal(reasonText("shaders"), "Shaders were still compiled during the lap, which slows it down. Run the benchmark again.");
+  assert.equal(reasonText("partial"), "The performance log does not cover the whole lap, or a row of it is damaged.");
   assert.equal(reasonText("somethingNew"), "somethingNew");
 });
 
@@ -148,6 +149,9 @@ test("only clean runs of the same route stand beside each other", () => {
   assert.deepEqual(rivals(good, [good, elsewhere]), []);
   assert.deepEqual(rivals(good, [good, { ...older, course: "route: 12 points, 3120.5 m a lap, 1 laps, speed=80, up 30 m" }]), []);
   assert.deepEqual(rivals({ ...good, route: null }, [{ ...older, route: null }]), []);
+  // Nor one whose file calls it comparable without figures.
+  assert.deepEqual(rivals(good, [good, { ...older, figures: null }]), []);
+  assert.deepEqual(rivals({ ...good, figures: null }, samples), []);
 });
 
 test("a comparison names the build, the driver and the settings that differ", () => {

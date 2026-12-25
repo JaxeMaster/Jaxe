@@ -28,6 +28,8 @@ pub const TEXT: &str = "report.txt";
 /// What the tails of a lap need to mean something: the protocol's 60 seconds and 1000 frames.
 const SHORTEST_SECONDS: f64 = 60.0;
 const FEWEST_FRAMES: usize = 1000;
+/// How much of the lap the frames may miss, as in `compare.py`.
+const MOST_MISSING_SECONDS: f64 = 2.5;
 /// Microseconds: a hitch, a longer one, a freeze.
 const SLOW: [u32; 3] = [50_000, 100_000, 500_000];
 /// How much of a text stays.
@@ -241,12 +243,13 @@ fn signs(log: &str) -> (bool, bool) {
 
 /// A text that a report may have: without secrets, names, addresses and folders, on one line and not too long.
 pub fn clean(shield: &Shield, text: &str) -> String {
-    // A drive or a share with what follows it up to a space or a quote, and a person's folder on other systems.
+    // A drive or a share with what follows it, and a person's folder on other systems. A folder's name can have
+    // spaces, so it goes up to a quote, a bar or the end of the line: rather too much is left out than a name stays.
     static DRIVE: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r#"(?i)(?:\b[a-z]:[\\/]|\\\\[^\s\\"']+\\)[^\s"'|<>]*"#).expect("a valid pattern")
+        Regex::new(r#"(?i)(?:\b[a-z]:[\\/]|\\\\[^\s\\"']+\\)[^"'|<>]*"#).expect("a valid pattern")
     });
     static HOME: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r#"(?i)(^|[\s="'(])(?:/home/|/Users/|~/)[^\s"'|<>]*"#).expect("a valid pattern")
+        Regex::new(r#"(?i)(^|[\s="'(])(?:/home/|/Users/|~/)[^"'|<>]*"#).expect("a valid pattern")
     });
     let line: String = text
         .chars()
@@ -315,6 +318,9 @@ impl Notes {
     }
 }
 
+static VERSION: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^[0-9]{1,5}(?:\.[0-9]{1,5}){1,4}$").expect("a valid pattern"));
+
 /// The report of a lap that was scored.
 pub fn build(scored: &Scored, run: &Run, shield: &Shield) -> Report {
     let clean = |text: &str| clean(shield, text);
@@ -349,6 +355,13 @@ pub fn build(scored: &Scored, run: &Run, shield: &Shield) -> Report {
     add("noFrames", scored.log.is_some() && figures.is_none());
     let short = |f: &Figures| f.seconds < SHORTEST_SECONDS || f.frames < FEWEST_FRAMES;
     add("short", figures.as_ref().is_some_and(short));
+    // As `compare.py` asks: the frames cover the lap, and no row of it is damaged.
+    let whole = |f: &Figures| {
+        let span = lap.and_then(|lap| lap.span);
+        span.is_none_or(|ms| (f.seconds - ms as f64 / 1000.0).abs() <= MOST_MISSING_SECONDS)
+    };
+    let partial = lap.is_some_and(|lap| lap.damaged) || !figures.as_ref().is_none_or(whole);
+    add("partial", partial);
     add("shaders", lap.and_then(frames::Lap::compiled) == Some(true));
     add("noRoute", scored.route.is_none());
 
@@ -370,7 +383,8 @@ pub fn build(scored: &Scored, run: &Run, shield: &Shield) -> Report {
         },
         reasons,
         exit: code.map(|code| format!("0x{:08X}", code as u32)),
-        route: scored.route.as_deref().map(clean),
+        // A hash of the way, which has nobody's name however it reads.
+        route: scored.route.clone(),
         course: scored.course.as_deref().map(clean),
         view: scored.view.as_deref().map(clean),
         deaths: scored.deaths,
@@ -380,16 +394,27 @@ pub fn build(scored: &Scored, run: &Run, shield: &Shield) -> Report {
         release: notes.release,
         engine: notes.engine,
         pc: notes.pc.as_deref().map(clean),
-        driver: Some(clean(run.driver)).filter(|driver| !driver.is_empty()),
+        // A version of four numbers is no address.
+        driver: Some(match VERSION.is_match(run.driver.trim()) {
+            true => run.driver.trim().to_owned(),
+            false => clean(run.driver),
+        })
+        .filter(|driver| !driver.is_empty()),
+        // The names are the launcher's own.
         settings: run
             .settings
             .iter()
-            .map(|(key, value)| (clean(key), clean(value)))
+            .map(|(key, value)| (key.clone(), clean(value)))
             .collect(),
+        // Not one under a name that sounds like a secret, whatever its value: the shield judges it by its name.
         switches: notes
             .switches
             .iter()
-            .map(|(key, value)| (clean(key), clean(value)))
+            .filter(|(key, value)| {
+                let whole = format!("{key}={value}");
+                clean(&whole) == whole
+            })
+            .map(|(key, value)| (key.clone(), value.clone()))
             .collect(),
         shader_misses: lap.and_then(|lap| lap.shader_misses),
         pipelines: lap.and_then(|lap| lap.pipelines),
@@ -416,6 +441,7 @@ fn reason(code: &str) -> &str {
         "view" => "the camera check failed or is missing",
         "deaths" => "the player died or respawned during the lap",
         "unfinished" => "the lap did not start or did not finish",
+        "partial" => "the performance log does not cover the whole lap, or a row of it is damaged",
         "noLog" => "there is no performance log (an engine without the bench feature)",
         "noFrames" => "the performance log has no frame of the lap",
         "short" => "under 60 seconds or 1000 frames were measured",
@@ -558,7 +584,18 @@ pub fn load(dir: &Path) -> Option<Report> {
     }
     let text = std::fs::read_to_string(&path).ok()?;
     let report: Report = serde_json::from_str(text.trim_start_matches('\u{feff}')).ok()?;
-    (report.format == FORMAT).then_some(report)
+    if report.format != FORMAT {
+        return None;
+    }
+    // Nothing stands beside a run without figures, whatever a damaged file says.
+    Some(match (report.state, &report.figures) {
+        (State::Comparable, None) => Report {
+            state: State::Rejected,
+            reasons: vec!["noFrames".to_owned()],
+            ..report
+        },
+        _ => report,
+    })
 }
 
 /// Writes both files into the benchmark's folder.
@@ -598,9 +635,9 @@ mod tests {
         };
         frames::Lap {
             rows: vec![row],
-            has_frames: true,
             shader_misses: Some(0),
             pipelines: Some(0),
+            ..frames::Lap::default()
         }
     }
 
@@ -670,7 +707,6 @@ mod tests {
                     ..frames::Row::default()
                 },
             ],
-            has_frames: true,
             ..frames::Lap::default()
         };
         let f = figures(&lap).unwrap();
@@ -883,14 +919,23 @@ mod tests {
             "Console".to_owned(),
             "/home/mara/jaxe and ~/jaxe".to_owned(),
         ));
+        // A folder with a space in its name, which has the rest of the player's name.
+        lap.lines.push(text!(
+            "tune.line",
+            r"see D:\My Games\Mara Smith\jaxe\logs\run.log.err and \\NAS\my share\Smith\x"
+        ));
+        run.notes = "CPU | 8 threads\nJAXE_FAST=1\nJAXE_COOP_PASS=1234\nJAXE_X_TOKEN=987654\nJAXE_COOP_NAME=7\n";
         let report = build(&lap, &run, &shield());
+        // A switch under a name that sounds like a secret stays out, whatever its value.
+        assert_eq!(report.switches.keys().collect::<Vec<_>>(), ["JAXE_FAST"]);
+        assert!(report.summary.contains(&"see <folder>".to_owned()));
         let json = serde_json::to_string(&report).unwrap();
         let text = text(&report);
         for all in [&json, &text] {
             let lower = all.to_lowercase();
             for private in [
                 "mara", "tower-7", "office", "c:\\", "users", "d:/", "spiele", "\\\\", "jxt_",
-                "appdata", "/home",
+                "appdata", "/home", "smith", "games", "share", "1234", "987654", "coop",
             ] {
                 assert!(!lower.contains(private), "{private}: {all}");
             }
@@ -898,8 +943,49 @@ mod tests {
         assert!(text.contains("The fly never started (see tp-log.txt and the run log)."));
         assert_eq!(
             report.view.as_deref(),
-            Some("viewport check pass tracked=1 at <folder> and <folder>")
+            Some("viewport check pass tracked=1 at <folder>")
         );
+    }
+
+    #[test]
+    fn a_name_that_is_part_of_a_setting_a_route_or_a_driver_leaves_them_whole() {
+        let shield = Shield::new(&Names {
+            user: "Ray".to_owned(),
+            pc: "ab".to_owned(),
+            folder: "ray".to_owned(),
+            domain: String::new(),
+        });
+        let mut run = run(End::Done, "");
+        run.settings = vec![("RayTracing".to_owned(), "On".to_owned())];
+        run.driver = "31.0.24.27";
+        let report = build(&scored(known()), &run, &shield);
+        assert_eq!(report.settings.keys().collect::<Vec<_>>(), ["RayTracing"]);
+        assert_eq!(report.route.as_deref(), Some("ab".repeat(32).as_str()));
+        assert_eq!(report.driver.as_deref(), Some("31.0.24.27"));
+        // Anything else that calls itself a driver is cleaned.
+        run.driver = r"31.0 from C:\Users\Ray\x";
+        let report = build(&scored(known()), &run, &shield);
+        assert_eq!(report.driver.as_deref(), Some("31.0 from <folder>"));
+    }
+
+    #[test]
+    fn a_lap_that_the_log_does_not_cover_or_with_a_damaged_row_is_not_compared() {
+        let reasons = |change: fn(&mut frames::Lap)| {
+            // 61.3 s of frames.
+            let mut lap = scored(known());
+            change(lap.frames.as_mut().unwrap());
+            build(&lap, &run(End::Done, ""), &shield()).reasons
+        };
+        assert_eq!(reasons(|lap| lap.span = Some(63_800)), [""; 0]);
+        assert_eq!(reasons(|lap| lap.span = Some(63_900)), ["partial"]);
+        assert_eq!(reasons(|lap| lap.span = Some(58_700)), ["partial"]);
+        assert_eq!(reasons(|lap| lap.damaged = true), ["partial"]);
+        // A lap that never ended has no length to cover.
+        assert_eq!(reasons(|lap| lap.span = None), [""; 0]);
+        let mut lap = scored(known());
+        lap.frames.as_mut().unwrap().damaged = true;
+        let report = build(&lap, &run(End::Done, ""), &shield());
+        assert!(text(&report).contains("does not cover the whole lap"));
     }
 
     #[test]
@@ -920,5 +1006,18 @@ mod tests {
         assert_eq!(load(dir.path()), None);
         std::fs::write(dir.path().join(JSON), "{").unwrap();
         assert_eq!(load(dir.path()), None);
+
+        // A file that calls a run without figures comparable is not believed.
+        let bare = Report {
+            format: FORMAT.to_owned(),
+            state: State::Comparable,
+            ..Report::default()
+        };
+        write(dir.path(), &bare).unwrap();
+        let read = load(dir.path()).unwrap();
+        assert_eq!(
+            (read.state, read.reasons),
+            (State::Rejected, vec!["noFrames".to_owned()])
+        );
     }
 }
