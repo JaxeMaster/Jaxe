@@ -1,14 +1,35 @@
 //! What a launch uses: `Get-Launch` and the rules before it.
 
+pub mod engine;
+pub mod intel;
+pub mod links;
+pub mod policy;
+pub mod profile;
+
+mod cpu;
+mod facts;
+mod picture;
+mod plan;
+mod preview;
+mod summary;
+mod switches;
+
+use std::hash::{BuildHasher, RandomState};
+use std::path::PathBuf;
 use std::sync::Arc;
+use std::{fs, io};
 
-use serde_json::Value;
+use serde_json::{Value, json};
 
-use crate::actions::{Refusal, Reply};
+use crate::actions::{Refusal, Reply, reply};
 use crate::ctx::Ctx;
-use crate::hardware::Hardware;
+use crate::files;
+use crate::hardware::{Hardware, Screen};
 use crate::pairs::Pairs;
 use crate::settings::Settings;
+
+pub use links::set_frame_gen_key;
+pub use preview::{dry_run_in, dry_run_lines, preview_lines};
 
 /// What the plan is for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -47,6 +68,45 @@ pub struct Opti {
     pub fsr31: bool,
 }
 
+/// What a benchmark run finds out about the CPU balancing.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CpuTrial {
+    /// The engine, the PC and the policy it is about.
+    pub key: String,
+    /// The average and the lows of the run with balancing, for the second run to compare with.
+    pub first: Option<(f64, f64)>,
+}
+
+/// Where a benchmark run writes to, and what `bench-watch.ps1` has to do.
+#[derive(Clone, Debug, PartialEq)]
+pub struct BenchRun {
+    /// `$benchDir`.
+    pub dir: PathBuf,
+    /// Not the standard lap, also because of a route of the tester's own (`next-route.txt`).
+    pub custom: bool,
+    pub trial: Option<CpuTrial>,
+}
+
+impl BenchRun {
+    /// Makes the folder, with `cpu-trial.json` when the run decides about the CPU balancing. `Get-Launch` does this
+    /// itself; here a plan changes nothing, so whoever starts the benchmark does it first.
+    pub fn prepare(&self) -> io::Result<()> {
+        fs::create_dir_all(&self.dir)?;
+        let Some(trial) = &self.trial else {
+            return Ok(());
+        };
+        let mut text = json!({ "Key": trial.key });
+        if let Some((fps, low)) = trial.first {
+            text["Fps"] = json!(fps);
+            text["Low"] = json!(low);
+        }
+        files::write_whole(
+            &self.dir.join("cpu-trial.json"),
+            format!("\u{feff}{text:#}\r\n").as_bytes(),
+        )
+    }
+}
+
 /// `$l`, what `Get-Launch` returns.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Plan {
@@ -71,11 +131,61 @@ pub struct Plan {
     pub lighting_available: bool,
     pub lighting_default: bool,
     pub lighting_conflicts: Vec<String>,
+    /// For a benchmark. Call its `prepare` before the start.
+    pub bench: Option<BenchRun>,
+}
+
+/// What a plan reads of the PC beside its hardware.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Surroundings {
+    /// The primary monitor's size.
+    pub screen: Screen,
+    /// `Test-WindowsHdr`: HDR is on in Windows.
+    pub hdr: bool,
+    /// `RUST_LOG` is set: logging was asked for.
+    pub rust_log: bool,
+    /// `$updatedHardware`: with the adapter the engine named, while the plan is for the one the Classic rules use.
+    pub adapter: Option<Hardware>,
+}
+
+fn surroundings(ctx: &Ctx, settings: &Settings) -> Surroundings {
+    let classic = settings.is("ProfileRules", "Classic");
+    Surroundings {
+        screen: ctx.machine.screen(),
+        hdr: ctx.machine.hdr(),
+        rust_log: std::env::var_os("RUST_LOG").is_some_and(|filter| !filter.is_empty()),
+        adapter: classic.then(|| (*ctx.machine.get()).clone()),
+    }
 }
 
 /// `Get-Launch`. Reads files of the install, changes nothing.
-pub fn plan(_: &Ctx, _: &Hardware, _: &Settings, _: Run, _: Option<Menus>) -> Plan {
-    Plan::default()
+pub fn plan(
+    ctx: &Ctx,
+    hardware: &Hardware,
+    settings: &Settings,
+    run: Run,
+    menus: Option<Menus>,
+) -> Plan {
+    plan_in(
+        ctx,
+        hardware,
+        settings,
+        run,
+        menus,
+        &surroundings(ctx, settings),
+    )
+}
+
+/// `plan` for a PC whose monitor and Windows are as given.
+pub fn plan_in(
+    ctx: &Ctx,
+    hardware: &Hardware,
+    settings: &Settings,
+    run: Run,
+    menus: Option<Menus>,
+    around: &Surroundings,
+) -> Plan {
+    plan::plan(ctx, hardware, settings, run, menus, around)
 }
 
 /// The plan for the settings as they are, to show.
@@ -90,25 +200,112 @@ pub fn preview(ctx: &Ctx) -> Plan {
     )
 }
 
-/// `Set-FrameGenKey`: the game's own setting for the frame generation the plan ended up with.
-pub fn set_frame_gen_key(_: &mut Plan) {}
+/// A truth value as PowerShell writes it.
+fn boolean(value: bool) -> &'static str {
+    if value { "True" } else { "False" }
+}
 
-/// `Get-LaunchPreview` for what is about to start: `plan` with its environment complete, and the engine's arguments.
-pub fn preview_lines(
-    _: &Ctx,
-    _: &Hardware,
-    _: &Settings,
-    _: &Plan,
-    _engine: &std::path::Path,
-    _arguments: &[String],
-) -> Vec<String> {
-    vec![]
+/// 32 random hexadecimal digits, for the name of a new folder: `[guid]::NewGuid().ToString('N')`.
+fn new_id() -> String {
+    let [a, b] = [(); 2].map(|()| RandomState::new().hash_one(std::process::id()));
+    format!("{a:016x}{b:016x}")
 }
 
 pub fn begin(_: &Arc<Ctx>) {}
 
-pub fn refresh(_: &Arc<Ctx>) {}
+pub fn refresh(ctx: &Arc<Ctx>) {
+    ctx.fact("launch", &facts::read(ctx));
+}
 
-pub fn action(_: &Arc<Ctx>, _: &str, _: Value) -> Reply {
-    Err(Refusal::Unknown)
+pub fn action(ctx: &Arc<Ctx>, name: &str, _: Value) -> Reply {
+    match name {
+        // `Copy Launch Info`: the window puts it on the clipboard.
+        "info" => reply(preview::launch_info(ctx)),
+        _ => Err(Refusal::Unknown),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::testing;
+
+    fn trial(first: Option<(f64, f64)>) -> Option<CpuTrial> {
+        let key = "cpu-v4|Ryzen".to_owned();
+        Some(CpuTrial { key, first })
+    }
+
+    #[test]
+    fn a_benchmark_gets_its_folder_and_what_it_compares() {
+        let test = testing::ctx("launch-bench");
+        let run = |name: &str, trial| BenchRun {
+            dir: test.dir().join("jaxe/bench").join(name),
+            custom: false,
+            trial,
+        };
+        let read = |bench: &BenchRun| -> Value {
+            let text = fs::read_to_string(bench.dir.join("cpu-trial.json")).unwrap();
+            serde_json::from_str(text.strip_prefix('\u{feff}').unwrap()).unwrap()
+        };
+        let first = run("a", trial(None));
+        first.prepare().unwrap();
+        assert_eq!(read(&first), json!({ "Key": "cpu-v4|Ryzen" }));
+        let second = run("b", trial(Some((61.5, 44.0))));
+        second.prepare().unwrap();
+        assert_eq!(
+            read(&second),
+            json!({ "Key": "cpu-v4|Ryzen", "Fps": 61.5, "Low": 44.0 })
+        );
+        let plain = run("c", None);
+        plain.prepare().unwrap();
+        assert!(plain.dir.is_dir() && !plain.dir.join("cpu-trial.json").exists());
+    }
+
+    #[test]
+    fn a_benchmark_whose_folder_cannot_be_made_says_so() {
+        let test = testing::ctx("launch-bench-blocked");
+        test.file("jaxe/bench", "a file where the folder should be");
+        let dir = test.dir().join("jaxe/bench/run");
+        let bench = BenchRun {
+            dir,
+            custom: false,
+            trial: trial(None),
+        };
+        assert!(bench.prepare().is_err());
+    }
+
+    #[test]
+    fn only_the_known_action_answers() {
+        let test = testing::ctx("launch-action");
+        let text = action(&test.ctx, "info", Value::Null).unwrap();
+        assert!(text.as_str().unwrap().starts_with("jaxe launch info"));
+        assert!(matches!(
+            action(&test.ctx, "stock", Value::Null),
+            Err(Refusal::Unknown)
+        ));
+    }
+
+    #[test]
+    fn a_change_of_the_settings_changes_the_dock_at_once() {
+        let test = testing::ctx("launch-dock");
+        refresh(&test.ctx);
+        let summary = |test: &testing::Test| {
+            test.facts()["launch"]["summary"]
+                .as_str()
+                .unwrap()
+                .to_owned()
+        };
+        assert!(summary(&test).contains("60 fps"), "{}", summary(&test));
+        test.ctx.change(&[("FrameRate", "Uncapped")]).unwrap();
+        let started = std::time::Instant::now();
+        refresh(&test.ctx);
+        let took = started.elapsed();
+        assert!(
+            summary(&test).contains("Uncapped fps"),
+            "{}",
+            summary(&test)
+        );
+        // Milliseconds in truth; this only notices something slow that slipped in.
+        assert!(took.as_millis() < 500, "{took:?}");
+    }
 }

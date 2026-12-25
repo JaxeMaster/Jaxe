@@ -1,1 +1,4 @@
-{}
+{
+  "launch.notSet": "(not set)",
+  "launch.copyFailed": "Could not copy launch info: {0}"
+}

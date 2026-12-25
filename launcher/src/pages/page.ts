@@ -8,7 +8,6 @@ import { h } from "../dom.ts";
 import { icon } from "../icons/index.ts";
 import { allCards, type Card } from "../state/entries.ts";
 import { t } from "../state/i18n.ts";
-import { visible } from "../state/rules.ts";
 import type { Page } from "../state/schema.ts";
 import { resetChanges } from "../state/values.ts";
 import { openKeybindsGuide, openSwitchesGuide } from "./guides.ts";
@@ -78,7 +77,8 @@ export function toolGrid(app: App, cards: readonly Card[]): View {
 
 async function resetPage(app: App, page: Page): Promise<void> {
   if (!(await ask(t("msg.resetTab")))) return;
-  app.edit(resetChanges(page.sections.flatMap((s) => s.rows).filter((row) => visible(row, app.world()))));
+  // Also the rows that are not there now: they come back with what the reset changes.
+  app.edit(resetChanges(page.sections.flatMap((s) => s.rows)));
   app.toast(t("ui.tabReset", pageName(page)), "E777");
 }
 

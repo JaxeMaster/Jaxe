@@ -47,12 +47,38 @@ export function shown(row: Row, values: Values): string {
 /** The keys to save when the player picks `choice`. */
 export function changesFor(row: Row, choice: string): Changes {
   if (row.key === "Resolution") {
-    return isUltrawide(choice) ? { Ultrawide: choice } : { Resolution: choice, Ultrawide: "Off" };
+    // An earlier size must not stay behind as a height limit nobody sees.
+    return isUltrawide(choice) ? { Resolution: "Profile", Ultrawide: choice } : { Resolution: choice, Ultrawide: "Off" };
   }
   if (row.key === "Language") {
     return { Language: schema.languages.find((l) => l.label === choice)?.name ?? "English" };
   }
   return { [row.key]: choice };
+}
+
+/** Get-LinkedFrameGen: what the other of the two rows for frame generation has to be. */
+function linkedFrameGen(key: string, choice: string): string {
+  if (key === "FrameGen") {
+    const count = /^XeSS (?:([34])x \(OptiScaler\)|([56])x \(AMD-NR\))$/i.exec(choice);
+    return count ? `XeFG ${count[1] ?? count[2]}x` : "Off";
+  }
+  const count = /^XeFG ([2-6])x$/i.exec(choice)?.[1];
+  if (count) return `XeSS ${count}x${{ 3: " (OptiScaler)", 4: " (OptiScaler)", 5: " (AMD-NR)", 6: " (AMD-NR)" }[count] ?? ""}`;
+  return same(choice, "FSR-FG 2x") ? "FSR 2x" : "Off";
+}
+
+/**
+ * The keys to save when the player picks `choice` in the row itself: Invoke-RowChanged also moves the settings that go
+ * with it. Going back to the default changes only the row's own.
+ */
+export function picked(row: Row, choice: string): Changes {
+  const own = changesFor(row, choice);
+  if (row.key === "FrameGen") return { ...own, AmdNrFgMode: linkedFrameGen(row.key, choice) };
+  if (row.key === "AmdNrFgMode") return { ...own, FrameGen: linkedFrameGen(row.key, choice) };
+  // A runtime picked by hand would go on without the quick selector.
+  if (row.key === "AmdNrQuickNr" && same(choice, "Off")) return { ...own, AmdNrRuntime: "Off" };
+  if (row.key === "AmdNrOtterRR" && same(choice, "On")) return { ...own, AmdNrEnabled: "On" };
+  return own;
 }
 
 /** Theme and Language are taste, not tweaks: they are never counted, marked or reset. */
@@ -76,11 +102,11 @@ export interface Availability {
 /** Whether the row does anything with the other settings as they are. `rx6000`: that older engine is installed. */
 export function availability(row: Row, values: Values, rx6000: boolean): Availability {
   if (row.key === "UpscaleQuality") {
-    return { enabled: !["off", "game"].includes((values.Upscaler ?? "").toLowerCase()) };
+    return { enabled: !["off", "game"].includes((values.Upscaler ?? "").toLowerCase()), resets: true };
   }
   if (row.key === "ShaderOptimizer") {
-    if (rx6000 && same(values.Engine ?? "", "RX 6000 build")) return { enabled: false, why: "probe.newest" };
-    if (/(^|;)\s*JAXE_PROBE_OPT=/i.test(values.Extra ?? "")) return { enabled: false, why: "probe.override" };
+    if (rx6000 && same(values.Engine ?? "", "RX 6000 build")) return { enabled: false, why: "probe.newest", resets: true };
+    if (/(^|;)\s*JAXE_PROBE_OPT=/i.test(values.Extra ?? "")) return { enabled: false, why: "probe.override", resets: true };
   }
   return { enabled: true };
 }
@@ -92,13 +118,4 @@ export function withSwitch(list: string, name: string, value: string): string {
     .map((entry) => entry.trim())
     .filter((entry) => entry && !same(entry.slice(0, name.length + 1), `${name}=`));
   return [...kept, `${name}=${value}`].join(";");
-}
-
-/** The value a switch has in the list. The last entry wins, as when the launcher applies them. */
-export function switchValue(list: string, name: string): string | undefined {
-  const entry = list
-    .split(";")
-    .map((e) => e.trim())
-    .findLast((e) => same(e.slice(0, name.length + 1), `${name}=`));
-  return entry?.slice(name.length + 1);
 }

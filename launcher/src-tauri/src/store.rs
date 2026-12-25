@@ -140,15 +140,18 @@ impl Store {
         Settings::read(&bytes.as_deref().map(Document::decode).unwrap_or_default())
     }
 
-    /// The settings, `None` without a file. For work that must not take defaults for the player's own choices when the
-    /// file cannot be read just now.
-    pub fn known(&self) -> io::Result<Option<Settings>> {
-        let bytes = read(&self.path)?;
-        Ok(bytes.map(|bytes| Settings::read(&Document::decode(&bytes))))
-    }
-
     pub fn exists(&self) -> bool {
         self.path.is_file()
+    }
+
+    /// As `settings`, or why the file cannot be read: for those who must not take the defaults for the player's.
+    pub fn current(&self) -> Result<Settings, SaveError> {
+        match read(&self.path) {
+            Ok(Some(bytes)) => Ok(Settings::read(&Document::decode(&bytes))),
+            Ok(None) => Err(SaveError::Missing),
+            Err(error) if is_busy(&error) => Err(SaveError::Busy),
+            Err(_) => Err(SaveError::Failed),
+        }
     }
 
     fn look(&self, seen: &mut Seen) -> Snapshot {

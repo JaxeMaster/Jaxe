@@ -26,6 +26,8 @@ export interface Area {
   under?: Record<string, Extra>;
   /** Tools, by their names in schema/settings.json. */
   tools?: Record<string, Tool>;
+  /** The number at a page's name in the sidebar with what it counts, by the page's key. Settings pages have their own. */
+  badges?: Record<string, (app: App) => { count: number; text: string }>;
   /** Runs once the window is built, again for another language. What it starts ends with `signal`. */
   start?(app: App, signal: AbortSignal): void;
 }

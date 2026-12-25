@@ -1,7 +1,7 @@
 // The texts, from src/locales/*.json. English is complete; the other languages fall back to it.
 import english from "../locales/en.json" with { type: "json" };
 import { strings } from "../strings/index.ts";
-import { schema } from "./schema.ts";
+import { rows, schema } from "./schema.ts";
 import { withoutStar } from "./values.ts";
 
 type Texts = Record<string, string>;
@@ -62,13 +62,25 @@ export const upper = (text: string) => text.toLocaleUpperCase(languageTag());
 export function choiceText(key: string, value: string): string {
   if (key === "Extra") return value || t("ui.empty");
   if (key === "Theme" || key === "Language") return value;
+  if (key === "FlickerProtection") return t(`shadow.${value}`);
   if (key === "AmdNrQuickNr" && value === "On") return "AMD-NR";
   if (key === "AmdNrQuickNr" && value === "Native Mochi") return t("nr.native");
-  if (key === "CameraFov" && value !== "Default") return `${value}×`;
+  if (rows.get(key)?.row.kind === "slider" && value !== "Default") return sliderText(key, value);
   if (code === "en") return value;
   const plain = withoutStar(value);
   const text = find(`opt.${plain}`) ?? plain;
   return plain === value ? text : `★ ${text}`;
+}
+
+/** Get-SliderText: the values are the engine's own numbers. */
+function sliderText(key: string, value: string): string {
+  if (key === "CameraFov") return `${value}×`;
+  if (value === "Profile") return key === "D_lens_flare_intensity" ? "100%" : t("opt.Profile");
+  if (value === "off") return t("ui.sliderOff");
+  const number = Number(value);
+  if (!value || Number.isNaN(number)) return value;
+  if (key === "D_exposure") return `${number > 0 ? "+" : ""}${number.toFixed(2)} EV`;
+  return `${Math.round(number * 100)}%`;
 }
 
 /** The line under a setting's name: the first sentence of its help. */

@@ -66,7 +66,7 @@ function Add-Tool([string]$group, [string]$glyph, [string]$caption, [string]$des
 $hw = @{ IsAMD = $true; Gen = 'RDNA4' }
 $s = @{ Language = 'English'; AmdNrQuickNr = 'Off' }
 $script:uiCtlW = 380
-$data = 'Defaults', 'Star', 'LinkedUw', 'LinkedFov', 'LinkedSharpening', 'FlareChoices', 'gainSteps', 'LangShow', 'i18n', 'help', 'uiThemes', 'FixList', 'FluxerUrl'
+$data = 'Defaults', 'Star', 'LinkedUw', 'LinkedFov', 'LinkedSharpening', 'FlareChoices', 'gainSteps', 'LangShow', 'i18n', 'help', 'uiThemes', 'FixList', 'FixListKeys', 'FluxerUrl', 'logMods'
 $builders = 'New-UiPage', 'New-UiSection', 'New-UiRow'
 $adders = 'Add-Choice', 'Add-Slider', 'Add-Tool'
 . (New-Piece (Find-Function 'Get-NeuralChoices').Extent.Text)
@@ -92,6 +92,8 @@ foreach ($fix in $FixList) {
     Set-English "fix.$($fix.K).title" $fix.T
     Set-English "fix.$($fix.K).desc" $fix.D
 }
+# The Changelog's text about the launcher itself.
+Set-English 'log.mods' ($script:logMods -replace "`r`n", "`n")
 
 # ---- which control a row gets: the conditions of New-ChoiceControl itself ----
 $build = Find-Function 'New-ChoiceControl'
@@ -207,7 +209,14 @@ $result = [ordered]@{
         $o
     })
     tools = [object[]]@($tools | ForEach-Object { [ordered]@{ group = $_.group; icon = $_.icon; name = $_.name } })
-    fixes = [object[]]@($FixList | ForEach-Object { [ordered]@{ key = $_.K; icon = $_.G } })
+    # A fix sets switches (name, value) or settings (key, value for on, value for off).
+    fixes = [object[]]@(foreach ($fix in $FixList) {
+        [ordered]@{ key = $fix.K; icon = $fix.G
+            switches = [object[]]@(if ($fix.ContainsKey('Sw')) { foreach ($k in $fix.Sw.Keys) { , [string[]]@($k, $fix.Sw[$k]) } })
+            settings = [object[]]@(if ($fix.ContainsKey('Set')) { foreach ($k in $fix.Set.Keys) { , [string[]]@($k, $fix.Set[$k][0], $fix.Set[$k][1]) } })
+        }
+    })
+    switchLists = [string[]]$FixListKeys
     keybinds = [object[]]@($keybinds | ForEach-Object { [ordered]@{ title = $_.title; keyWidth = $_.keyWidth; keys = $_.keys } })
     switches = [object[]]@($switches | ForEach-Object { [ordered]@{ name = $_.name; example = $_.example; unset = $_.unset } })
     community = $FluxerUrl

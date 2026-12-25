@@ -17,7 +17,8 @@ export interface Boot {
 export type Item = "community" | "bindings";
 
 export interface Question {
-  kind: "info" | "question" | "warning" | "error";
+  /** A listing has a title and one text of many lines, to read and agree to. */
+  kind: "info" | "question" | "warning" | "error" | "listing";
   /** Paragraphs. */
   lines: Text[];
   /** The first is the one Enter presses. */

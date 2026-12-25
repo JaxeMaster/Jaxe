@@ -14,6 +14,8 @@ function since(start: number): string {
   return minutes < 60 ? t("ui.runMin", minutes) : t("ui.runHour", Math.floor(minutes / 60), minutes % 60);
 }
 
+const started = (time: number | null) => (time === null ? "" : new Date(time).toTimeString().slice(0, 5));
+
 /** The bar at the bottom: what Play will start, and Play itself. A running job shows in place of the text. */
 export function dock(app: App, job: HTMLElement, signal: AbortSignal) {
   let first: string | undefined;
@@ -66,7 +68,8 @@ export function dock(app: App, job: HTMLElement, signal: AbortSignal) {
     if (running) title.textContent = `${t("ui.runTitle")}  ·  ${since(game!.since ?? Date.now())}`;
     else title.textContent = start.trim() || t(ready ? "ui.ready" : "ui.setup");
     summary.textContent = running ? all : rest.trim();
-    setTip(text, all);
+    // What is set here counts for the next start.
+    setTip(text, running ? `${t("ui.runSub", started(game!.since))}\n\n${all}`.trim() : all);
 
     play.classList.toggle("live", running);
     playText.textContent = upper(running ? t("ui.runChip") : t("btn.play").replace(/\s*-\s*F5$/, ""));

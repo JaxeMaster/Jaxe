@@ -11,11 +11,23 @@ pub struct Schema {
     pub defaults: Vec<(String, String)>,
     /// The choices of the Resolution row that are saved under `Ultrawide`.
     pub ultrawide: Vec<String>,
+    /// `$FixList`.
+    pub fixes: Vec<Fix>,
+    /// `$FixListKeys`: switches with a comma list, of which a fix only sets its own entry.
+    #[serde(rename = "switchLists")]
+    pub switch_lists: Vec<String>,
     pub themes: Vec<Theme>,
     pub languages: Vec<Language>,
     pages: Vec<Page>,
     /// The community server's address.
     pub community: String,
+    /// The engine's switches the guide lists.
+    pub switches: Vec<Switch>,
+}
+
+#[derive(Deserialize)]
+pub struct Switch {
+    pub name: String,
 }
 
 #[derive(Deserialize)]
@@ -28,6 +40,16 @@ pub struct Theme {
 #[serde(rename_all = "PascalCase")]
 pub struct Colors {
     pub bg: String,
+}
+
+/// A fix sets switches or settings.
+#[derive(Deserialize)]
+pub struct Fix {
+    pub key: String,
+    /// Name and value.
+    pub switches: Vec<(String, String)>,
+    /// Key, the value with the fix and the one without.
+    pub settings: Vec<(String, String, String)>,
 }
 
 #[derive(Deserialize)]

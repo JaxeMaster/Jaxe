@@ -1,5 +1,7 @@
 //! Starting the game and following it: `Start-Game` and what belongs to it.
 
+mod engine;
+
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -7,12 +9,12 @@ use serde_json::Value;
 
 use crate::actions::{Refusal, Reply};
 use crate::ctx::Ctx;
-use crate::hardware::Hardware;
-use crate::install::Install;
 use crate::launch::Run;
 use crate::process;
 use crate::settings::Settings;
 use crate::ui::{Done, Ui};
+
+pub use engine::{runs_old_engine, select_engine, wants_package};
 
 /// The game this launcher started or found running.
 #[derive(Default)]
@@ -65,22 +67,6 @@ pub fn start(_: &Arc<Ctx>, _: &dyn Ui, _: &Settings, _: &How) -> Done<Option<Sta
 /// `Test-Ready`: the engine and the game are there, and nothing runs or the player agreed to end it.
 pub fn ready(_: &Ctx, _: &dyn Ui, _: &Settings) -> Done<bool> {
     Ok(false)
-}
-
-/// `Select-PlayEngine`. `run`: a benchmark always takes the newest.
-pub fn select_engine(install: &Install, _: &Hardware, _: &Settings, _: Run) -> PathBuf {
-    install.engine()
-}
-
-/// `Use-Engine`: downloads the RX 6000 engine when these settings need it, and says which one to run.
-pub fn use_engine(
-    ctx: &Ctx,
-    _: &dyn Ui,
-    hardware: &Hardware,
-    settings: &Settings,
-    run: Run,
-) -> Done<PathBuf> {
-    Ok(select_engine(&ctx.install, hardware, settings, run))
 }
 
 /// `Sync-FromGame`: takes over what was changed in the game's own menu.

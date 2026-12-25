@@ -16,6 +16,8 @@ pub enum Kind {
     Question,
     Warning,
     Error,
+    /// To read and agree to: a title, and one text of many lines.
+    Listing,
 }
 
 /// A message with buttons. The first button is the one Enter presses.
@@ -57,6 +59,10 @@ pub trait Ui: Send + Sync {
     fn pick(&self, pick: Pick) -> Option<PathBuf>;
     /// The player gave up, or the launcher closes. Loops and downloads look at it and stop.
     fn cancelled(&self) -> bool;
+    /// Whether there is nobody to answer: `$NoGui`.
+    fn is_console(&self) -> bool {
+        false
+    }
 }
 
 impl dyn Ui + '_ {
@@ -124,7 +130,7 @@ impl Ui for Console {
         for line in &question.lines {
             eprintln!("{}", line.english());
         }
-        (question.kind != Kind::Question).then_some(0)
+        (!matches!(question.kind, Kind::Question | Kind::Listing)).then_some(0)
     }
 
     fn toast(&self, _: &'static str, text: Text) {
@@ -137,6 +143,10 @@ impl Ui for Console {
 
     fn cancelled(&self) -> bool {
         false
+    }
+
+    fn is_console(&self) -> bool {
+        true
     }
 }
 

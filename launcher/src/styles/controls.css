@@ -20,7 +20,7 @@
 }
 
 /* On a card, which has nearly the same colour. */
-.card .button.normal:not(:hover) {
+.card .button.normal:not(:hover, [aria-pressed="true"]) {
   background: color-mix(in srgb, var(--surface2), var(--surface3));
 }
 
@@ -314,6 +314,21 @@
   align-items: center;
 }
 
+.button.slider-profile {
+  min-height: 30px;
+  flex: none;
+  margin-right: 10px;
+  padding: 0 11px;
+  color: var(--muted);
+  font-size: 12.5px;
+}
+
+.slider-profile[aria-pressed="true"],
+.slider-profile[aria-pressed="true"]:hover:enabled {
+  background: var(--accent);
+  color: var(--accentfg);
+}
+
 .slider {
   height: 30px;
   min-width: 0;
@@ -348,6 +363,15 @@
 
 .slider:enabled::-webkit-slider-thumb:hover {
   border-width: 5px;
+}
+
+/* The thumb keeps its last place for when the setting stops following the profile. */
+.follows > .slider:not(:hover, :focus-visible) {
+  opacity: 0.4;
+}
+
+.follows > .slider-value {
+  color: var(--muted);
 }
 
 .slider-value {

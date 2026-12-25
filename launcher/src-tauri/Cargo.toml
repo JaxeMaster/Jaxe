@@ -37,7 +37,11 @@ windows = { version = "0.62", features = [
     "Win32_System_Variant",
     "Win32_System_Wmi",
 ] }
+# Message boxes and file pickers without the launcher's window. The dialog plugin uses the same.
+rfd = { version = "0.18", default-features = false, features = ["common-controls-v6"] }
 windows-sys = { version = "0.61", features = [
+    "Wdk_System_Threading",
+    "Win32_Devices_DeviceAndDriverInstallation",
     "Win32_Devices_Display",
     "Win32_Foundation",
     "Win32_Globalization",

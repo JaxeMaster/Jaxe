@@ -96,6 +96,19 @@
   line-height: 21px;
 }
 
+/* A long text to read, such as what a start uses */
+.listing {
+  min-height: 0;
+  flex: 1;
+  padding: 14px 16px;
+  border: 0;
+  border-radius: var(--r2);
+  background: var(--surface);
+  color: var(--text);
+  font: 12.5px / 19px var(--mono);
+  resize: none;
+}
+
 /* Keys */
 .guide {
   overflow: auto;
@@ -183,7 +196,11 @@
 }
 
 .switch-table th:nth-child(2) {
-  width: 150px;
+  width: 130px;
+}
+
+.switch-table th:nth-child(3) {
+  width: 160px;
 }
 
 .switch-table td {
@@ -206,9 +223,20 @@
   color: var(--muted);
 }
 
-.switch-table td.own {
-  color: var(--accent);
+.switch-table td:nth-child(3):not(.none) {
+  color: var(--text);
   font-weight: 600;
+}
+
+.switch-table td:nth-child(3).own,
+.switch-table .mine td:first-child {
+  color: var(--accent);
+}
+
+/* Beside the colour, for those who do not see it. */
+.switch-mark {
+  margin-left: 6px;
+  vertical-align: -2px;
 }
 
 .switch-table tbody tr {
@@ -269,6 +297,13 @@
   min-width: 200px;
   flex: 1;
   margin-left: 6px;
+  color: var(--muted);
+  font-size: 12.5px;
+}
+
+.switch-card {
+  flex: none;
+  margin-top: 12px;
   color: var(--muted);
   font-size: 12.5px;
 }

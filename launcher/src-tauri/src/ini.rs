@@ -77,7 +77,7 @@ impl Document {
 
 /// UTF-8 or UTF-16 with a byte-order mark. Without one Windows PowerShell reads the system's ANSI code page, which an
 /// editor may have saved: that is used for anything that is not valid UTF-8.
-fn decode_text(bytes: &[u8]) -> String {
+pub fn decode_text(bytes: &[u8]) -> String {
     let utf16 = |rest: &[u8], unit: fn([u8; 2]) -> u16| {
         let units: Vec<u16> = rest
             .as_chunks::<2>()

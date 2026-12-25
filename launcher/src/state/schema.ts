@@ -38,7 +38,8 @@ interface Schema {
   languages: { name: string; label: string; code: string }[];
   pages: Page[];
   tools: { group: string; icon: string; name: string }[];
-  fixes: { key: string; icon: string }[];
+  /** A fix sets switches (name, value) or settings (key, value with the fix, value without it). */
+  fixes: { key: string; icon: string; switches: [string, string][]; settings: [string, string, string][] }[];
   keybinds: { title: string; keyWidth: number; keys: [string, string][] }[];
   switches: { name: string; example: string; unset: string }[];
 }

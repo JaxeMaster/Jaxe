@@ -13,7 +13,7 @@ import { h, newId } from "../dom.ts";
 import { helpParagraphs, hint, t } from "../state/i18n.ts";
 import type { Row } from "../state/schema.ts";
 import { availability, isChanged, shown, visible } from "../state/rules.ts";
-import { changesFor, choices, isOn } from "../state/values.ts";
+import { choices, isOn, picked } from "../state/values.ts";
 import { openSwitchesGuide } from "./guides.ts";
 import { helpDetails } from "../shell/inspector.ts";
 
@@ -73,7 +73,7 @@ export function settingRow(app: App, row: Row): View {
     choices: row.choices,
     labelledBy: label,
     describedBy: about,
-    pick: (choice) => app.edit(changesFor(row, choice)),
+    pick: (choice) => app.edit(picked(row, choice)),
   });
   const dot = h("span", { class: "dot", attrs: { role: "img", "aria-label": t("ui.changed") } });
   setTip(dot, t("ui.changed"));

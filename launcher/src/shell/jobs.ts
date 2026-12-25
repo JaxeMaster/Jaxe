@@ -10,13 +10,29 @@ import { say, t, type Text } from "../state/i18n.ts";
 const glyphs = { info: "E946", question: "E9CE", warning: "E7BA", error: "EA39" } as const;
 
 /** A message of the backend's. Resolves with the button, -1 when it was closed without one. */
-export function showQuestion({ kind, lines, buttons }: Question, signal?: AbortSignal): Promise<number> {
+export function showQuestion(question: Question, signal?: AbortSignal): Promise<number> {
+  const { kind, lines, buttons } = question;
+  if (kind === "listing") return showListing(question, signal);
   const text = lines.flatMap((line) => say(line).split("\n")).filter((line) => line.trim());
   return openDialog({
     title: "jaxe",
     width: 560,
     signal,
     body: h("div", { class: `question ${kind}` }, h("span", { class: "question-icon" }, icon(glyphs[kind], 22)), h("div", {}, ...text.map((line) => h("p", {}, line)))),
+    buttons: buttons.map((label, i) => ({ text: say(label), look: i === 0 ? "accent" : "normal", first: i === 0 })),
+  });
+}
+
+function showListing({ lines: [title, ...lines], buttons }: Question, signal?: AbortSignal): Promise<number> {
+  const name = title ? say(title) : "jaxe";
+  const text = h("textarea", { class: "listing", attrs: { readonly: true, wrap: "off", spellcheck: "false", "aria-label": name } });
+  text.value = lines.map(say).join("\n");
+  return openDialog({
+    title: name,
+    width: 790,
+    height: 610,
+    signal,
+    body: text,
     buttons: buttons.map((label, i) => ({ text: say(label), look: i === 0 ? "accent" : "normal", first: i === 0 })),
   });
 }

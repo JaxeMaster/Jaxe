@@ -14,6 +14,7 @@ use crate::ctx::Ctx;
 use crate::files;
 use crate::schema::{schema, user_switches};
 use crate::settings::Settings;
+use crate::store::SaveError;
 use crate::text;
 use crate::text::Text;
 use crate::ui::Kind;
@@ -191,9 +192,9 @@ pub fn shown(settings: &Settings, key: &str) -> String {
 /// `Save-ProfileSlot`. A setup saved over another keeps its name.
 pub fn save(ctx: &Ctx, slot: u8) -> Reply {
     // Not `ctx.settings()`: a setup of defaults would replace the player's when jaxe.ini cannot be read.
-    let settings = match ctx.store.known() {
-        Ok(Some(settings)) => settings,
-        Ok(None) => return told(Kind::Warning, text!("app.missing")),
+    let settings = match ctx.store.current() {
+        Ok(settings) => settings,
+        Err(SaveError::Missing) => return told(Kind::Warning, text!("app.missing")),
         Err(_) => return told(Kind::Warning, text!("app.unreadable")),
     };
     let mut kept = Map::new();

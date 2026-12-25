@@ -1643,69 +1643,136 @@
   "fixes": [
     {
       "key": "reticle9000",
-      "icon": "E81D"
+      "icon": "E81D",
+      "switches": [
+        ["JAXE_ASTRA_RETICLE_RELAY", "1"]
+      ],
+      "settings": []
     },
     {
       "key": "reticleWin10",
-      "icon": "E81D"
+      "icon": "E81D",
+      "switches": [
+        ["JAXE_AMD_LEAVE_OUT", "06a8af4c912176a2,d36148c34da53e8c"]
+      ],
+      "settings": []
     },
     {
       "key": "radeonLighting",
-      "icon": "E81D"
+      "icon": "E81D",
+      "switches": [
+        ["JAXE_RADEON_LIGHTING", "1"]
+      ],
+      "settings": []
     },
     {
       "key": "soundCrackle",
-      "icon": "E767"
+      "icon": "E767",
+      "switches": [
+        ["JAXE_APU_WORKERS", "1"],
+        ["JAXE_DSP_THREAD", "1"],
+        ["JAXE_SOUND_PACERS", "16"]
+      ],
+      "settings": []
     },
     {
       "key": "damageCrash",
-      "icon": "E7BA"
+      "icon": "E7BA",
+      "switches": [
+        ["JAXE_HEAP_NONUNIFORM", "on"]
+      ],
+      "settings": []
     },
     {
       "key": "tearing",
-      "icon": "E7BA"
+      "icon": "E7BA",
+      "switches": [
+        ["JAXE_VSYNC", "1"]
+      ],
+      "settings": []
     },
     {
       "key": "deviceRemoved",
-      "icon": "E7BA"
+      "icon": "E7BA",
+      "switches": [
+        ["JAXE_BARRIER_DEDUP", "0"]
+      ],
+      "settings": []
     },
     {
       "key": "amdCrashAll",
-      "icon": "E7BA"
+      "icon": "E7BA",
+      "switches": [],
+      "settings": [
+        ["CrashFix", "On (all AMD cards)", "Auto"]
+      ]
     },
     {
       "key": "freeze16gb",
-      "icon": "E916"
+      "icon": "E916",
+      "switches": [
+        ["JAXE_LAZY_COMPUTE", "0"]
+      ],
+      "settings": []
     },
     {
       "key": "waterTint",
-      "icon": "E790"
+      "icon": "E790",
+      "switches": [
+        ["JAXE_ALIAS_SHARE", "0"]
+      ],
+      "settings": []
     },
     {
       "key": "waterBlocks",
-      "icon": "E790"
+      "icon": "E790",
+      "switches": [
+        ["JAXE_LEAVE_OUT", "11276d0c8bbe180a"]
+      ],
+      "settings": []
     },
     {
       "key": "nvidiaMesh",
-      "icon": "E945"
+      "icon": "E945",
+      "switches": [
+        ["JAXE_NVIDIA_MESH_GUARD", "1"]
+      ],
+      "settings": []
     },
     {
       "key": "shaderCrash",
-      "icon": "E945"
+      "icon": "E945",
+      "switches": [],
+      "settings": [
+        ["CompileThreads", "Fewer", "Auto"]
+      ]
     },
     {
       "key": "lowTextures8gb",
-      "icon": "E7F4"
+      "icon": "E7F4",
+      "switches": [
+        ["JAXE_STREAM_FLOOR_MB", "3600"]
+      ],
+      "settings": []
     },
     {
       "key": "noMods",
-      "icon": "E943"
+      "icon": "E943",
+      "switches": [
+        ["JAXE_NO_MODS", "1"]
+      ],
+      "settings": []
     },
     {
       "key": "crashData",
-      "icon": "EBE8"
+      "icon": "EBE8",
+      "switches": [],
+      "settings": [
+        ["CrashData", "On", "Off"]
+      ]
     }
   ],
+  "switchLists": ["JAXE_LEAVE_OUT"],
   "keybinds": [
     {
       "title": "On foot",

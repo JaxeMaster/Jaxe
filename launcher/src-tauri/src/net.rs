@@ -65,16 +65,17 @@ pub fn get_json(url: &str, seconds: u64) -> io::Result<Value> {
 
 /// Downloads to `to` with progress. A file that is already there stays until the new one is complete.
 pub fn download(ui: &dyn Ui, name: &str, url: &str, to: &Path, seconds: u64) -> Done {
-    fetch(ui, name, url, to, seconds, |_| Ok(()))
+    fetch(ui, name, url, to, seconds, u64::MAX, |_| Ok(()))
 }
 
-/// `is_right` sees the complete file before it takes the place of `to`.
+/// `is_right` sees the complete file before it takes the place of `to`. One with more than `most` bytes is refused.
 fn fetch(
     ui: &dyn Ui,
     name: &str,
     url: &str,
     to: &Path,
     seconds: u64,
+    most: u64,
     is_right: impl Fn(&Path) -> Done,
 ) -> Done {
     let agent = agent(url, seconds)?;
@@ -103,8 +104,11 @@ fn fetch(
                 Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
                 Err(e) => return Err(e.into()),
             };
-            file.write_all(&buffer[..n])?;
             done += n as u64;
+            if done > most {
+                return Err(text!("app.wrongFile", name).into());
+            }
+            file.write_all(&buffer[..n])?;
             if told.elapsed() > Duration::from_millis(150) {
                 told = Instant::now();
                 ui.step(
@@ -127,6 +131,24 @@ fn fetch(
     result
 }
 
+/// `download` of the file with this SHA-256, which has at most `most` bytes.
+pub fn download_sized(
+    ui: &dyn Ui,
+    name: &str,
+    url: &str,
+    sha: &str,
+    most: u64,
+    to: &Path,
+    seconds: u64,
+) -> Done {
+    fetch(ui, name, url, to, seconds, most, |file| {
+        match sha256(file)?.eq_ignore_ascii_case(sha) {
+            true => Ok(()),
+            false => Err(text!("app.wrongFile", name).into()),
+        }
+    })
+}
+
 /// `download` from the first of `urls` that has the file with this SHA-256.
 pub fn download_checked(
     ui: &dyn Ui,
@@ -138,12 +160,7 @@ pub fn download_checked(
 ) -> Done {
     let mut last = Err(io::Error::from(io::ErrorKind::NotFound).into());
     for url in urls {
-        last = fetch(ui, name, url, to, seconds, |file| {
-            match sha256(file)?.eq_ignore_ascii_case(sha) {
-                true => Ok(()),
-                false => Err(text!("app.wrongFile", name).into()),
-            }
-        });
+        last = download_sized(ui, name, url, sha, u64::MAX, to, seconds);
         ui.check()?;
         if last.is_ok() {
             break;

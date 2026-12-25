@@ -94,8 +94,9 @@ pub fn action(ctx: &Arc<Ctx>, name: &str, value: Value) -> Reply {
 /// The settings to act on: the defaults without a file, as in `Load-Settings`, but not when it only cannot be read now.
 /// Then they would name another game, or show in Discord what the player switched off.
 fn settings(ctx: &Ctx) -> Result<Settings, Text> {
-    match ctx.store.known() {
-        Ok(known) => Ok(known.unwrap_or_else(|| Settings::read(&Document::default()))),
+    match ctx.store.current() {
+        Err(SaveError::Missing) => Ok(Settings::read(&Document::default())),
+        Ok(settings) => Ok(settings),
         Err(_) => Err(text!("app.unreadable")),
     }
 }

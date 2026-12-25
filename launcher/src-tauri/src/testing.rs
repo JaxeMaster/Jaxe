@@ -119,3 +119,12 @@ pub fn script(name: &str, args: &[&str]) -> String {
     assert!(output.status.success(), "{name}: {error}");
     String::from_utf8(output.stdout).unwrap()
 }
+
+/// A stand-in for a program: a shell script at `path` that can be started.
+#[cfg(unix)]
+pub fn program(path: &Path, script: &str) {
+    use std::os::unix::fs::PermissionsExt;
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(path, format!("#!/bin/sh\n{script}\n")).unwrap();
+    fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+}

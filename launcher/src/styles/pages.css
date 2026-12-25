@@ -48,8 +48,8 @@
   padding: 12px 18px 12px 20px;
 }
 
-/* The line above a row, in from the card's edges. */
-.row + .row::after {
+/* The line above a row, in from the card's edges. Rows can be hidden, also the first. */
+.row:not([hidden]) ~ .row::after {
   position: absolute;
   inset: 0 18px auto 20px;
   height: 1px;
@@ -66,12 +66,12 @@
   transition: opacity 160ms var(--ease);
 }
 
-.row:first-child::before {
+.row:nth-child(1 of :not([hidden]))::before {
   border-top-left-radius: var(--r3);
   border-top-right-radius: var(--r3);
 }
 
-.row:last-child::before {
+.row:nth-last-child(1 of :not([hidden]))::before {
   border-bottom-left-radius: var(--r3);
   border-bottom-right-radius: var(--r3);
 }

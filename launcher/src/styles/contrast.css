@@ -7,6 +7,7 @@
   [aria-checked="true"]:not(.toggle),
   [aria-selected="true"],
   [aria-current="page"],
+  [aria-pressed="true"],
   .marked {
     outline: 2px solid Highlight;
     outline-offset: -2px;

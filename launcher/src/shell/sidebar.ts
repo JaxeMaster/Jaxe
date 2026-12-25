@@ -1,4 +1,5 @@
 import type { App } from "../app.ts";
+import { each } from "../areas/index.ts";
 import { button } from "../controls/button.ts";
 import { setTip } from "../controls/tooltip.ts";
 import { arrowTarget, h } from "../dom.ts";
@@ -99,10 +100,11 @@ export function sidebar(app: App) {
     },
     count: (counts: Counts) => {
       for (const { page, item, count, name } of items) {
-        const n = counts.get(page.key) ?? 0;
+        const [own] = each("badges", page.key).map((badge) => badge(app));
+        const n = own?.count ?? counts.get(page.key) ?? 0;
         count.textContent = n ? String(n) : "";
         count.hidden = !n;
-        item.setAttribute("aria-label", n ? `${name}, ${tweaks(n)}` : name);
+        item.setAttribute("aria-label", n ? `${name}, ${own?.text ?? tweaks(n)}` : name);
       }
     },
     focus: () => buttons.find((item) => item.tabIndex === 0)?.focus(),

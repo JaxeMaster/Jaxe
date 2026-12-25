@@ -23,7 +23,6 @@
   "app.maximize": "Maximize",
   "app.restore": "Restore",
   "app.dialogClose": "Close",
-  "app.swAdded": "Your value",
   "app.ok": "OK",
   "app.fileError": "A file could not be read or written: {0}",
   "app.jobCrashed": "The launcher stopped working on this because of an error of its own. Please report it.",

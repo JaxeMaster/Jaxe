@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { defaults, rows } from "../src/state/schema.ts";
-import { availability, changesFor, choices, isChanged, isOn, resetChanges, shown, switchValue, withSwitch } from "../src/state/values.ts";
+import { availability, changesFor, choices, isChanged, isOn, resetChanges, shown, withSwitch } from "../src/state/values.ts";
 import { themeOf } from "../src/theme/theme.ts";
 import { sources } from "./sources.mjs";
 
@@ -19,10 +19,24 @@ test("a row shows the saved value whatever its case or star, and the first choic
 test("Resolution stands for two keys", () => {
   const resolution = row("Resolution");
   const wide = resolution.choices.find((choice) => choice.startsWith("3440x1440"));
-  assert.deepEqual(changesFor(resolution, wide), { Ultrawide: wide });
+  assert.deepEqual(changesFor(resolution, wide), { Resolution: "Profile", Ultrawide: wide });
   assert.equal(shown(resolution, { Resolution: "1080p", Ultrawide: wide }), wide);
   assert.deepEqual(changesFor(resolution, "1080p"), { Resolution: "1080p", Ultrawide: "Off" });
   assert.equal(shown(resolution, { Resolution: "1080p", Ultrawide: "Off" }), "1080p");
+});
+
+// A deliberate difference: in jaxe.ps1 an ultrawide size stays through "Reset tab" and "Back to default", because Set-Val
+// puts it back into the row before Read-Form reads the row. tests/rows.test.mjs shows that with its real code.
+test("resetting Resolution also turns an ultrawide size off", () => {
+  const resolution = row("Resolution");
+  const wide = { Resolution: "Profile", Ultrawide: resolution.choices.at(-1) };
+  assert.equal(shown(resolution, wide), wide.Ultrawide);
+  assert.equal(isChanged(resolution, wide), true);
+  for (const reset of [resetChanges([resolution]), changesFor(resolution, resolution.base)]) {
+    assert.deepEqual(reset, { Resolution: "Profile", Ultrawide: "Off" });
+    assert.equal(shown(resolution, reset), "Profile");
+    assert.equal(isChanged(resolution, reset), false);
+  }
 });
 
 test("values typed by hand count whatever their case, as in PowerShell", () => {
@@ -55,7 +69,7 @@ test("theme and language are never counted or reset, other rows are", () => {
 
 test("rows that would do nothing are off and say why", () => {
   const quality = row("UpscaleQuality");
-  assert.equal(availability(quality, { Upscaler: "Off" }, false).enabled, false);
+  assert.deepEqual(availability(quality, { Upscaler: "Off" }, false), { enabled: false, resets: true });
   assert.equal(availability(quality, { Upscaler: "FSR" }, false).enabled, true);
   const optimizer = row("ShaderOptimizer");
   assert.equal(availability(optimizer, { Extra: "JAXE_A=1; jaxe_probe_opt=1" }, false).why, "probe.override");
@@ -67,6 +81,4 @@ test("rows that would do nothing are off and say why", () => {
 test("a switch goes into Advanced switches once and the others stay", () => {
   assert.equal(withSwitch("", "JAXE_A", "1"), "JAXE_A=1");
   assert.equal(withSwitch("JAXE_A=1; JAXE_AB=2 ;jaxe_a=3", "JAXE_A", "4"), "JAXE_AB=2;JAXE_A=4");
-  assert.equal(switchValue("JAXE_A=1;JAXE_AB=2;jaxe_a=3", "JAXE_A"), "3");
-  assert.equal(switchValue("JAXE_AB=2", "JAXE_A"), undefined);
 });
