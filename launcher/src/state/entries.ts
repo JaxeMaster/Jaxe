@@ -36,6 +36,9 @@ const play: readonly { id: string; name: string; texts: readonly string[] }[] = 
 /** The cards between the settings of System, in the same way. */
 const system: typeof play = [{ id: "assistants", name: "mcp.title", texts: ["mcp.about", "mcp.level", "mcp.manual", "mcp.manual.entry"] }];
 
+/** The cards beside the fixes, in the same way. */
+const fixes: typeof play = [{ id: "shaderHeap", name: "fixes.heapTitle", texts: ["fixes.heapSetWhat", "fixes.heapEffect"] }];
+
 /** The switches of the guide by name: two of them are there twice, for different graphics cards. */
 export const switchNames: readonly string[] = [...new Set(schema.switches.map(({ name }) => name))];
 
@@ -51,6 +54,7 @@ export function allCards(): Card[] {
       text: t(renamed[name]?.[1] ?? `tooldesc.${name}`),
     })),
     ...schema.fixes.map(({ key, icon: glyph }): Card => ({ page: "Fixes", id: `Fixes/${key}`, group: "", glyph, name: t(`fix.${key}.title`), text: t(`fix.${key}.desc`) })),
+    ...fixes.map(({ id, name, texts }): Card => ({ page: "Fixes", id: `Fixes/${id}`, group: "", glyph: "", name: t(name), text: texts.map((key) => t(key)).join(" ") })),
     ...controls.map(([key]): Card => ({ page: "Controls", id: `Controls/${key}`, group: t("controls.title"), glyph: "", name: t(`controls.act.${key}`), text: has(`controls.act.${key}.about`) ? t(`controls.act.${key}.about`) : "" })),
     ...play.map(({ id, name, texts }): Card => ({ page: "Play", id: `Play/${id}`, group: "", glyph: "", name: t(name), text: texts.map((key) => t(key)).join(" ") })),
     ...system.map(({ id, name, texts }): Card => ({ page: "System", id: `System/${id}`, group: "", glyph: "", name: t(name), text: texts.map((key) => t(key)).join(" ") })),

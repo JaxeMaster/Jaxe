@@ -24,6 +24,11 @@
   padding-block: var(--s4);
 }
 
+/* One item by itself, without the list that gives the others their room. */
+.fixes-list.fixes-heap {
+  padding-block: var(--s14);
+}
+
 .fixes-item {
   align-items: flex-start;
 }

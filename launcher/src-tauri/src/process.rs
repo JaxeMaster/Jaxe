@@ -111,15 +111,18 @@ pub fn helper_tests() -> MutexGuard<'static, ()> {
 
 /// A helper that Windows starts as administrator. That can take as long as the player looks at Windows' question,
 /// so `running` does not wait for it: until this is dropped, it counts no program that was not there before.
+#[cfg(any(windows, test))]
 pub struct Expected(());
 
 /// One at a time, which jobs see to.
+#[cfg(any(windows, test))]
 pub fn expect_helper() -> Expected {
     let before = list().into_iter().map(|(id, _)| id).collect();
     helpers().before = Some(before);
     Expected(())
 }
 
+#[cfg(any(windows, test))]
 impl Expected {
     /// It runs, with this number.
     pub fn started(self, id: u32) {
@@ -130,6 +133,7 @@ impl Expected {
     }
 }
 
+#[cfg(any(windows, test))]
 impl Drop for Expected {
     fn drop(&mut self) {
         helpers().before = None;

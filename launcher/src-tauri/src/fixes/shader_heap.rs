@@ -354,15 +354,24 @@ pub fn offer_after_crash(ctx: &Arc<Ctx>, ui: &dyn Ui) {
         return;
     }
     let first = text!("reports.driverStopped");
-    let said = match change(&Engine(ctx), Act::Set, Some(first), ui, &|| {
+    let outcome = change(&Engine(ctx), Act::Set, Some(first), ui, &|| {
         ctx.jobs.closing()
-    }) {
-        Ok(Some(done)) => (Kind::Info, vec![done]),
-        Err(Stop::Failed(lines)) => (Kind::Warning, lines),
+    });
+    tell(outcome, ui);
+}
+
+/// How it went. Cancel ends no change the driver is already making, so its outcome is told then too, in a message that
+/// needs no answer: a question would be closed at once.
+fn tell(outcome: Done<Option<Text>>, ui: &dyn Ui) {
+    let (kind, glyph, lines) = match outcome {
+        Ok(Some(done)) => (Kind::Info, "E73E", vec![done]),
+        Err(Stop::Failed(lines)) => (Kind::Warning, "E7BA", lines),
         Ok(None) | Err(Stop::Cancelled) => return,
     };
-    if !ui.cancelled() {
-        ui.say(said.0, said.1);
+    if ui.cancelled() {
+        lines.into_iter().for_each(|line| ui.toast(glyph, line));
+    } else {
+        ui.say(kind, lines);
     }
 }
 

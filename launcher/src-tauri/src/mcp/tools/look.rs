@@ -96,7 +96,7 @@ fn is_checked(at: &At) -> bool {
 }
 
 pub fn fixes(at: &At) -> Reply {
-    fixes::refresh(at.ctx);
+    fixes::look(at.ctx);
     let facts = at.ctx.facts();
     let rows = facts.get("fixes").and_then(|fact| fact["rows"].as_array());
     let shown = rows

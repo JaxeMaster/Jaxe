@@ -64,10 +64,13 @@ export function resultsFor(app: App): (query: string) => View {
   const search = searcher(searchEntries(cards));
 
   return (query) => {
-    // The guide lists a switch only on a PC with a graphics card it is for, and the assistants are there once known.
-    const listed = new Set(switchesFor(app.facts.known.hardware?.generation).map(({ name }) => `Switches/${name}`));
-    if (app.facts.known.mcp?.clients.length) listed.add("System/assistants");
-    const groups = foundByPage(search(query), cards, (card) => card.page !== "System" || listed.has(card.id)).map((found) => group(app, found));
+    // The guide lists a switch only on a PC with a graphics card it is for, and two cards are there once known.
+    const { hardware, mcp, shaderHeap } = app.facts.known;
+    const listed = new Set(switchesFor(hardware?.generation).map(({ name }) => `Switches/${name}`));
+    if (mcp?.clients.length) listed.add("System/assistants");
+    if (shaderHeap) listed.add("Fixes/shaderHeap");
+    const always = ({ page, id }: Card) => page !== "System" && id !== "Fixes/shaderHeap";
+    const groups = foundByPage(search(query), cards, (card) => always(card) || listed.has(card.id)).map((found) => group(app, found));
     const summary = h("p", { attrs: { role: "status" } });
     return {
       element: h("div", {}, h("header", { class: "page-head" }, h("div", {}, h("h1", {}, t("search.title")), summary)), ...groups.map((view) => view.element)),

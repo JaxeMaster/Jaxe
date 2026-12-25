@@ -78,9 +78,14 @@ pub fn flicker_started(ctx: &Ctx, line: &str) {
 pub fn begin(_: &Arc<Ctx>) {}
 
 pub fn refresh(ctx: &Arc<Ctx>) {
+    look(ctx);
+    shader_heap::refresh(ctx);
+}
+
+/// The fixes as they are now, for an assistant: without a question to the NVIDIA driver, which starts `jaxe.exe`.
+pub fn look(ctx: &Arc<Ctx>) {
     publish(ctx);
     read_log(ctx);
-    shader_heap::refresh(ctx);
 }
 
 pub use shader_heap::offer_after_crash as offer_shader_heap;

@@ -133,6 +133,14 @@ test("the card of the assistants is found by its name, by an assistant and by mc
   assert.equal(find("server")[0], "Multiplayer", "not what only mentions one");
 });
 
+test("the card of NVIDIA's shader heap is found by its name and by the crash it is for", async () => {
+  assert.equal(find("shader heap")[0], "Fixes/shaderHeap");
+  assert.ok(find("nvidia").includes("Fixes/shaderHeap") && find("device removed").includes("Fixes/shaderHeap"));
+  assert.ok(!find("cache").includes("Fixes/shaderHeap"));
+  const results = readFileSync(new URL("../src/pages/results.ts", import.meta.url), "utf8");
+  assert.match(results, /if \(shaderHeap\) listed\.add\("Fixes\/shaderHeap"\)/, "only where it is shown");
+});
+
 test("the cards of the Play page are found", async () => {
   assert.equal(find("game folder")[0], "Play/folder");
   assert.equal(find("auto tune")[0], "Play/quick");

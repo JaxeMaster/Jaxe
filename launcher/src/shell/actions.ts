@@ -19,6 +19,7 @@ export const WITHOUT_SETTINGS: ReadonlySet<string> = new Set([
   "addons.order",
   "addons.saveOrder",
   "controls.look",
+  "fixes.heapCheck",
   "hardware.drives",
   "hardware.probe",
   "mcp.look",

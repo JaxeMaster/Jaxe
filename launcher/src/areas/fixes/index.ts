@@ -20,7 +20,13 @@ export const area: Area = {
     Fixes: (app, cards) => {
       const found = new Set(cards.map(({ id }) => id));
       const fixes = schema.fixes.filter(({ key }) => found.has(`Fixes/${key}`));
-      return fixList(app, fixes, true);
+      const list = fixes.length ? [fixList(app, fixes, true)] : [];
+      const heap = found.has("Fixes/shaderHeap") ? [heapCard(app)] : [];
+      const parts = cards[0]?.id === "Fixes/shaderHeap" ? [...heap, ...list] : [...list, ...heap];
+      return {
+        element: h("div", { class: "fixes-page" }, ...parts.map((view) => view.element)),
+        sync: () => parts.forEach((view) => view.sync()),
+      };
     },
   },
   badges: { Fixes: (app) => fixCount(app.facts.known.fixes) },

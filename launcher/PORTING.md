@@ -266,7 +266,7 @@ in place of the engine. The rest needs the real game, a mouse, or another PC. Us
       Windows once, then Yes to both: `nv-profile` prints 2048 MiB, NVIDIA Profile Inspector shows the profile "Jaxe
       (shader heap)", and the launcher never showed the game as running. *Remove* brings "in no profile" back. With
       `jaxe.exe` added to a profile of your own in the NVIDIA app, the card offers nothing. After a "device removed"
-      crash the same question comes once for that crash, and not when the heap is set. On a PC with a Radeon or Intel
+      crash the same question comes once for that crash, and not when the heap is 1024 MiB or more. On a PC with a Radeon or Intel
       card none of it shows.
 - [ ] Discord: "In the launcher", then the game, then "Crashed" after a crash. Close and reopen Discord.
 - [ ] A gamepad moves through the pages while the window is in front, and does nothing beside a game.
@@ -446,8 +446,9 @@ What the player can notice, or what matters when both launchers work on one inst
 - **NVIDIA shader heap.** On a PC whose graphics card is NVIDIA's, the Fixes page and, when it is known, the hardware
   card show what the driver has for the game's shader heap: not set (the driver's 512 MiB), set to so many MiB, or
   unknown. A button sets it to 2048 MiB and another takes that back, each after a question that says what changes, that
-  Windows asks for administrator rights and how to undo it. The same question comes after each crash in which the driver
-  stopped the game, while the heap is not set. Nothing is set without the player's click, and nothing happens at Play.
+  Windows asks for administrator rights and how to undo it. The same question comes after a crash in which the driver
+  stopped the game, once the player has answered the question about the crash, while the heap is below 1024 MiB, and
+  never with `-NoGui`. Nothing is set without the player's click, and nothing happens at Play.
   `jaxe.ps1` has no such thing; the engine only warns in its log (`advisor.rs`). All work on the driver is the engine's,
   `jaxe.exe nv-profile` (`apps/jaxe/src/nvprofile.rs`): the launcher reads its lines and takes whatever it does not know
   for unknown, for which it offers nothing. 2048 is the size the engine's own advice names (`advisor.nv_heap_fix` in

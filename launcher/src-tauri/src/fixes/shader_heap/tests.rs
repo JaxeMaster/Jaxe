@@ -437,7 +437,7 @@ fn an_engine_that_fails_is_unknown_and_one_without_the_word_or_no_engine_shows_n
         "echo \"error: unrecognized subcommand 'nv-profile'\" >&2; exit 2",
         "err error: unrecognized subcommand 'nv-profile'\nexit 2",
     );
-    let script = format!("echo '{NONE}'; exit 1");
+    let script = format!(r#"echo "{NONE}"; exit 1"#);
     let steps = format!("nv-profile: out {NONE}\\n\nexit 1");
     let failing = does(&script, &steps);
     for (name, does, reading) in [
@@ -459,7 +459,7 @@ fn an_engine_that_fails_is_unknown_and_one_without_the_word_or_no_engine_shows_n
 
 #[test]
 fn without_an_nvidia_card_the_driver_is_not_asked_and_nothing_is_shown() {
-    let script = format!("touch asked; echo '{NONE}'");
+    let script = format!(r#"touch asked; echo "{NONE}""#);
     let steps = format!("write asked\nnv-profile: out {NONE}\\n");
     for (name, gpu) in [
         ("heap-radeon", "AMD Radeon RX 9070 XT"),
@@ -488,7 +488,7 @@ fn without_an_nvidia_card_the_driver_is_not_asked_and_nothing_is_shown() {
 
 #[test]
 fn with_an_nvidia_card_the_driver_is_asked_once_by_itself() {
-    let script = format!("echo x >> asked; echo '{NONE}'");
+    let script = format!(r#"echo x >> asked; echo "{NONE}""#);
     let steps = format!("pipes asked\nnv-profile: out {NONE}\\n");
     let (test, _one) = install("heap-once", GEFORCE, does(&script, &steps));
     assert!(
@@ -512,7 +512,7 @@ fn with_an_nvidia_card_the_driver_is_asked_once_by_itself() {
 
 #[test]
 fn the_helper_is_not_taken_for_a_game_while_it_runs() {
-    let script = format!("sleep 2; echo '{NONE}'");
+    let script = format!(r#"sleep 2; echo "{NONE}""#);
     let steps = format!("sleep 2000\nnv-profile: out {NONE}\\n");
     let (test, _one) = install("heap-helper", GEFORCE, does(&script, &steps));
     let ctx = test.ctx.clone();
@@ -529,7 +529,7 @@ fn the_helper_is_not_taken_for_a_game_while_it_runs() {
 
 #[test]
 fn a_click_reaches_no_administrator_question_in_a_test() {
-    let script = format!("echo '{NONE}'");
+    let script = format!(r#"echo "{NONE}""#);
     let steps = format!("nv-profile: out {NONE}\\n");
     let (test, _one) = install("heap-job", GEFORCE, does(&script, &steps));
     let ui = Script::answering(&[Some(0)]);
@@ -550,7 +550,7 @@ fn another_engine_file_is_asked_again() {
         memory(&test.ctx, |m| m.heap.is_some() && !m.heap_asked)
     });
     assert!(heap(&test).is_null(), "no engine yet");
-    let script = format!("echo '{NONE}'");
+    let script = format!(r#"echo "{NONE}""#);
     let steps = format!("nv-profile: out {NONE}\\n");
     #[cfg(unix)]
     testing::program(&test.install.engine(), &script);
@@ -564,7 +564,7 @@ fn another_engine_file_is_asked_again() {
 /// It may be replacing the engine.
 #[test]
 fn the_driver_is_not_asked_beside_other_work() {
-    let script = format!("touch asked; echo '{NONE}'");
+    let script = format!(r#"touch asked; echo "{NONE}""#);
     let steps = format!("write asked\nnv-profile: out {NONE}\\n");
     let (test, _one) = install("heap-busy", GEFORCE, does(&script, &steps));
     let (go, wait) = mpsc::channel::<()>();
@@ -594,7 +594,7 @@ fn questions(test: &Test) -> Vec<serde_json::Value> {
 #[test]
 fn the_pages_buttons_reach_the_question_and_the_check() {
     use crate::actions::{Refusal, run};
-    let script = format!("echo '{NONE}'");
+    let script = format!(r#"echo "{NONE}""#);
     let steps = format!("nv-profile: out {NONE}\\n");
     let (test, _one) = install("heap-action", GEFORCE, does(&script, &steps));
     for bad in [
@@ -638,9 +638,45 @@ fn the_pages_buttons_reach_the_question_and_the_check() {
 
 #[test]
 fn without_a_window_a_crash_asks_nothing_of_the_driver() {
-    let script = format!("touch asked; echo '{NONE}'");
+    let script = format!(r#"touch asked; echo "{NONE}""#);
     let steps = format!("write asked\nnv-profile: out {NONE}\\n");
     let (test, _one) = install("heap-console", GEFORCE, does(&script, &steps));
     offer_after_crash(&test.ctx, &crate::ui::Console);
     assert!(!test.install.bin().join("asked").exists());
+}
+
+#[test]
+fn an_assistant_that_looks_at_the_fixes_does_not_start_the_engine() {
+    let script = format!(r#"touch asked; echo "{NONE}""#);
+    let steps = format!("write asked\nnv-profile: out {NONE}\\n");
+    let (test, _one) = install("heap-look", GEFORCE, does(&script, &steps));
+    let asked = test.install.bin().join("asked");
+    crate::fixes::look(&test.ctx);
+    // `check` marks itself before its thread starts.
+    assert!(!memory(&test.ctx, |m| m.heap_asked) && !asked.exists());
+    crate::fixes::refresh(&test.ctx);
+    wait_for("the window's look", || asked.exists());
+}
+
+#[test]
+fn the_outcome_after_a_crash_is_told_although_the_player_pressed_cancel_meanwhile() {
+    let failed = || Err(Stop::Failed(vec![text!("fixes.heapFailed")]));
+    let done = || Ok(Some(text!("fixes.heapDone", &WANT_MB)));
+    for (outcome, begins) in [
+        (done as fn() -> Done<Option<Text>>, "NVIDIA's shader heap"),
+        (failed, "The driver did not take"),
+    ] {
+        for cancelled in [false, true] {
+            let ui = Script::answering(&[Some(0)]);
+            ui.stop.store(cancelled, Ordering::Relaxed);
+            tell(outcome(), &ui);
+            assert!(ui.told()[0].starts_with(begins), "{:?}", ui.told());
+            // A question takes the answer; after Cancel nobody could give one.
+            assert_eq!(ui.answers.lock().unwrap().len(), usize::from(cancelled));
+        }
+    }
+    let ui = Script::default();
+    tell(Err(Stop::Cancelled), &ui);
+    tell(Ok(None), &ui);
+    assert!(ui.told().is_empty());
 }
