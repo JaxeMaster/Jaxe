@@ -1,4 +1,4 @@
-//! Only the opt-in vtables reach this recorder. A candidate is a complete
+//! Only the legacy pairing vtables reach this recorder. A candidate is a complete
 //! call even if the stream ends right here. The next matching call can
 //! extend it only while both are still owned by the recording thread.
 use super::*;

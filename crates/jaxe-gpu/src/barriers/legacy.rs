@@ -427,7 +427,8 @@ mod tests {
                 D3D12_RESOURCE_STATE_COPY_DEST,
             );
             args.Map(0, None, Some(&mut ptr)).unwrap();
-            std::ptr::copy_nonoverlapping([2u32, 3, 2].as_ptr(), ptr.cast::<u32>(), 3);
+            let records = [2u32, 3, 2, 4095, 4096, 4097, 0, 65536];
+            std::ptr::copy_nonoverlapping(records.as_ptr(), ptr.cast::<u32>(), records.len());
             args.Unmap(0, None);
             let (root, pso) = crate::mesh_emu::create_prep_pipeline(&device).unwrap();
             list.SetComputeRootSignature(&root);
@@ -444,7 +445,31 @@ mod tests {
             list.ResourceBarrier(&[crate::host::transition(&card, read, D3D12_RESOURCE_STATE_UNORDERED_ACCESS)]);
             tracked.use_buffer(&list, &card, Who::CopySource);
             list.CopyBufferRegion(&bytes, 0, &card, 0, 32);
-            list.CopyBufferRegion(&bytes, 32, &card, crate::mesh_emu::MAP_OFFSET, 16);
+            list.CopyBufferRegion(&bytes, 32, &card, crate::mesh_emu::ARG_BYTES, 16);
+            tracked.finish(&list);
+            // Single-record continuation, counted records spanning a
+            // chunk, and invalid or zero X. Record all before readback.
+            let cases = [
+                [1u32, 4, 4096, 8, 12, 0, 0, 1],
+                [1, 4, 4096, 8, 16, 0, 0, 1],
+                [1, 4, 4096, 8, 20, 0, 0, 1],
+                [2, 4, 4, 8, 0, 8, 1, 1],
+                [2, 4, 4, 8, 24, 8, 1, 1],
+                [1, 4, 4096, 8, 20, 0, 0, 0],
+                [1, 4, 8192, 8, 20, 0, 0, 0],
+            ];
+            let result = make(
+                &D3D12_RESOURCE_DESC { Width: 128 * cases.len() as u64, ..buffer_desc },
+                D3D12_HEAP_TYPE_READBACK,
+                D3D12_RESOURCE_STATE_COPY_DEST,
+            );
+            for (i, params) in cases.iter().enumerate() {
+                tracked.use_buffer(&list, &card, Who::RootUav);
+                list.SetComputeRoot32BitConstants(0, 8, params.as_ptr().cast(), 0);
+                list.Dispatch(1, 1, 1);
+                tracked.use_buffer(&list, &card, Who::CopySource);
+                list.CopyBufferRegion(&result, 128 * i as u64, &card, 0, 128);
+            }
             tracked.finish(&list);
             // A failed compute bind must consume neither draw and restore
             // both scratch resources for the next pair. Check both X words,
@@ -456,6 +481,13 @@ mod tests {
                 D3D12_RESOURCE_STATE_COMMON,
             );
             let scratch = Scratch::with_buffers(&device, pair_output, card.clone()).unwrap();
+            // Provide the second output on this fixture's WARP device.
+            let second = make(
+                &D3D12_RESOURCE_DESC { Width: 64 << 20, ..card_desc },
+                D3D12_HEAP_TYPE_DEFAULT,
+                D3D12_RESOURCE_STATE_COMMON,
+            );
+            scratch.set_test_pair_output(second);
             let base = args.GetGPUVirtualAddress();
             for _ in 0..2 {
                 let mut phases = Vec::new();
@@ -533,6 +565,20 @@ mod tests {
             assert_eq!(&pair[4..11], &[48, 1, 0, 0, 3, 1, 1]);
             assert_eq!(&pair[12..], &[72, 1, 0, 0]);
             bytes.Unmap(0, None);
+            result.Map(0, None, Some(&mut ptr)).unwrap();
+            let results = std::slice::from_raw_parts(ptr.cast::<u32>(), cases.len() * 32);
+            let expected = [[4095, 0], [4096, 0], [4096, 1], [4, 1], [0, 0], [4096, 0], [4097, 0]];
+            for (i, (words, groups)) in results.chunks_exact(32).zip(expected).enumerate() {
+                for j in 0..=cases[i][7] as usize {
+                    let at = j * 8;
+                    assert_eq!(&words[at..at + 3], &[groups[j], 1, 1], "case {i} chunk {j}");
+                    assert_eq!(&words[at + 4..at + 8], &[groups[j] * 24, 1, 0, 0]);
+                }
+                if i == 3 {
+                    assert_eq!(&words[16..21], &[0, 1, 0, 1, 2]);
+                }
+            }
+            result.Unmap(0, None);
             for i in 0..info.GetNumStoredMessages() {
                 let mut size = 0;
                 if info.GetMessage(i, None, &mut size).is_err() || size == 0 {
