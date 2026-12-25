@@ -2,7 +2,7 @@
 
 use std::fs;
 use std::io::{self, Read, Seek, SeekFrom};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use super::game::{Engine, Game, wait};
+use super::history;
 use super::report::{self, End, Report};
 use super::score::{self, Scored};
 use crate::actions::{Refusal, Reply, input, reply};
@@ -22,7 +23,7 @@ use crate::settings::Settings;
 use crate::start::{self, How};
 use crate::text;
 use crate::text::Text;
-use crate::ui::{Done, Kind, Ui};
+use crate::ui::{Done, Kind, Stop, Ui};
 
 /// `$BenchPreset`: Series X graphics as the profile has them, 1080p with FSR 4 at native size, 60 fps, and nothing
 /// that differs from PC to PC. Without the cap the menus ran at about 1000 fps and the driver removed the device.
@@ -249,36 +250,14 @@ fn write_report(
     Ok(id)
 }
 
-/// The folder of a run by its name, which is all the window has of it.
-fn folder(logs: &Path, id: &str) -> Option<PathBuf> {
-    static NAME: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r"^bench-[A-Za-z0-9-]{1,40}$").expect("a valid pattern"));
-    let dir = logs.join(id);
-    (NAME.is_match(id) && dir.is_dir() && !files::is_link(&dir)).then_some(dir)
-}
-
-/// A report as the window gets it: without its frames, which are many.
+/// A run as the window gets it.
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct Shown {
     #[serde(flatten)]
     report: Report,
-    has_frames: bool,
     /// `report.txt`, to copy.
     text: String,
-}
-
-impl Shown {
-    fn new(mut report: Report) -> Self {
-        let text = report::text(&report);
-        let has_frames = report.frames.iter().any(|second| !second.us.is_empty());
-        report.frames = vec![];
-        Self {
-            report,
-            has_frames,
-            text,
-        }
-    }
 }
 
 #[derive(Deserialize)]
@@ -287,15 +266,36 @@ struct Id {
     id: String,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Nothing {}
+
 /// What the window asks about benchmarks that ran. Nothing here changes a file.
 pub fn action(ctx: &Ctx, name: &str, value: serde_json::Value) -> Reply {
     let logs = ctx.install.logs();
+    // Without the tester's own values nobody knows what to hide in an older run's lines.
+    let shield = || {
+        let own = ctx.store.private(&["TesterKey", "TesterName"]);
+        let own = own.map_err(|_| Refusal::from(Stop::from(text!("app.unreadable"))))?;
+        Ok::<_, Refusal>(Shield::here().hiding(&own))
+    };
     match name {
+        "history" => {
+            let Nothing {} = input(value)?;
+            let history = history::list(&logs, &shield()?);
+            reply(json!({ "runs": history.runs, "total": history.total }))
+        }
         "report" => {
             let Id { id } = input(value)?;
-            let dir = folder(&logs, &id).ok_or(Refusal::Unknown)?;
-            let report = report::load(&dir).ok_or(Refusal::Unknown)?;
-            reply(Shown::new(report))
+            let mut report = history::one(&logs, &id, &shield()?).ok_or(Refusal::Unknown)?;
+            let text = report::text(&report);
+            report.frames = vec![];
+            reply(Shown { report, text })
+        }
+        "frames" => {
+            let Id { id } = input(value)?;
+            let report = history::one(&logs, &id, &shield()?).ok_or(Refusal::Unknown)?;
+            reply(report.frames)
         }
         _ => Err(Refusal::Unknown),
     }
@@ -306,6 +306,7 @@ mod tests {
     use super::*;
     use crate::testing;
     use crate::ui::Script;
+    use std::path::PathBuf;
     use std::time::Duration;
 
     /// A game by the clock: when it ends by itself, and when its drive is done.
@@ -453,6 +454,18 @@ mod tests {
             (&shown["hasFrames"], &shown["frames"]),
             (&json!(true), &json!([]))
         );
+        let id = json!({ "id": "bench-20261224-120000" });
+        let frames = action(&test.ctx, "frames", id).unwrap();
+        assert_eq!(frames.as_array().unwrap().len(), 75);
+        assert_eq!(
+            (&frames[0]["from"], &frames[74]["to"]),
+            (&json!(0), &json!(75_000))
+        );
+        assert_eq!(frames[74]["us"].as_array().unwrap().len(), 50);
+        let history = action(&test.ctx, "history", json!({})).unwrap();
+        assert_eq!(history["total"], 1);
+        assert_eq!(history["runs"][0]["figures"], shown["figures"]);
+        assert_eq!(history["runs"][0]["frames"], json!([]));
         let text = fs::read_to_string(dir.join("report.txt")).unwrap();
         assert_eq!(shown["text"], text.trim_start_matches('\u{feff}'));
         assert!(
@@ -549,6 +562,12 @@ mod tests {
             action(&test.ctx, "report", json!({})),
             Err(Refusal::Unknown)
         );
+        let odd = json!({ "id": ".." });
+        assert_eq!(
+            action(&test.ctx, "frames", odd.clone()),
+            Err(Refusal::Unknown)
+        );
+        assert_eq!(action(&test.ctx, "history", odd), Err(Refusal::Unknown));
         assert_eq!(
             action(&test.ctx, "else", json!(null)),
             Err(Refusal::Unknown)

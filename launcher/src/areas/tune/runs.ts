@@ -70,6 +70,7 @@ const reasons: Record<string, string> = {
   short: "tune.report.reason.short",
   shaders: "tune.report.reason.shaders",
   noRoute: "tune.report.reason.noRoute",
+  unscored: "tune.report.reason.unscored",
 };
 
 /** Why a run is not compared. A code this launcher does not know is shown as it is. */

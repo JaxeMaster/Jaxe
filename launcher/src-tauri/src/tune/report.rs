@@ -135,6 +135,9 @@ pub struct Report {
     pub summary: Vec<String>,
     pub figures: Option<Figures>,
     pub frames: Vec<Second>,
+    /// For the window, which gets a run without its frames: whether it has some. Not in the file.
+    #[serde(skip_deserializing)]
+    pub has_frames: bool,
 }
 
 /// What is known about a run besides its lap.
@@ -237,7 +240,7 @@ fn signs(log: &str) -> (bool, bool) {
 }
 
 /// A text that a report may have: without secrets, names, addresses and folders, on one line and not too long.
-fn clean(shield: &Shield, text: &str) -> String {
+pub fn clean(shield: &Shield, text: &str) -> String {
     // A drive or a share with what follows it up to a space or a quote, and a person's folder on other systems.
     static DRIVE: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(r#"(?i)(?:\b[a-z]:[\\/]|\\\\[^\s\\"']+\\)[^\s"'|<>]*"#).expect("a valid pattern")
@@ -400,6 +403,7 @@ pub fn build(scored: &Scored, run: &Run, shield: &Shield) -> Report {
             };
             lap.rows.iter().map(second).collect()
         }),
+        has_frames: false,
     }
 }
 
@@ -417,6 +421,7 @@ fn reason(code: &str) -> &str {
         "short" => "under 60 seconds or 1000 frames were measured",
         "shaders" => "shaders were still compiled during the lap",
         "noRoute" => "the route is not known",
+        "unscored" => "the run was never scored (it was stopped, or its files are gone)",
         other => other,
     }
 }
@@ -558,7 +563,11 @@ pub fn load(dir: &Path) -> Option<Report> {
 
 /// Writes both files into the benchmark's folder.
 pub fn write(dir: &Path, report: &Report) -> std::io::Result<()> {
-    let json = serde_json::to_string(report).expect("a report is plain data");
+    let mut json = serde_json::to_value(report).expect("a report is plain data");
+    if let Some(fields) = json.as_object_mut() {
+        fields.remove("hasFrames");
+    }
+    let json = json.to_string();
     files::write_whole(&dir.join(JSON), json.as_bytes())?;
     // With the mark, as `result.txt` beside it.
     let text = format!("\u{feff}{}", text(report));

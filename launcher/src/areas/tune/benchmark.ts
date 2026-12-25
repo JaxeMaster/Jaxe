@@ -4,6 +4,7 @@ import type { App } from "../../app.ts";
 import { openDialog } from "../../controls/dialog.ts";
 import { h, newId } from "../../dom.ts";
 import { t } from "../../state/i18n.ts";
+import { showHistory } from "./history.ts";
 import { showReport } from "./report.ts";
 
 /** Milliseconds. */
@@ -16,7 +17,7 @@ export async function startBenchmark(app: App): Promise<void> {
   if (!(await app.job("tune.benchmark", { accepted: other }))) return;
   // Only of this run: one that the player chose not to start leaves the last one's.
   const scored = app.facts.known.benchmark;
-  if (scored && scored !== before) await showReport(app, scored.id);
+  if (scored && scored !== before) await showReport(app, scored.id, showHistory);
 }
 
 async function accepts(): Promise<boolean> {

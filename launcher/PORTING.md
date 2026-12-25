@@ -438,6 +438,9 @@ What the player can notice, or what matters when both launchers work on one inst
   without folders or the names of the PC and its player. The window shows the report in place of the lines of
   `result.txt`; `-NoGui` shows those lines as before. A lap that still compiled shaders is marked and does not decide
   about CPU balancing, which `jaxe.ps1` lets it do.
+- **Benchmark history**: *Benchmark history* on the Tools page, and in a report, lists the runs under `logs\bench-*`,
+  newest first, with the chart of a run's frame times. Two clean runs of the same route can stand side by side, with
+  what differs between them. It only reads: a folder from before the report shows the lines of its `result.txt`.
 - **Tune** saves only its own settings, and *Undo* takes them back.
 - **During Tune and the benchmark** the window goes into the task bar and is not hidden, as `Invoke-Tune` hides it:
   *Cancel* is in the window only. It takes the focus from nothing; the player who wants to give up brings it to the

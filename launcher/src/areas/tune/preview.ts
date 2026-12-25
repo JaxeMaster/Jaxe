@@ -1,7 +1,7 @@
 import type { Text } from "../../state/i18n.ts";
 import type { PreviewArea } from "../preview.ts";
 import type { TuneResult } from "./facts.ts";
-import { report, samples } from "./samples.ts";
+import { frames, report, samples } from "./samples.ts";
 
 const text = (key: string, ...args: (string | Text)[]): Text => ({ key, args });
 const ok = [text("app.ok")];
@@ -12,6 +12,12 @@ const runs = [
   { name: text("tune.step.less"), fps: "57.35", sets: { D_lod_scale: "0.75", D_grass_lod: "0.5" } },
   { name: text("tune.step.lesser"), fps: "61.4", sets: { D_lod_scale: "0.75", D_grass_lod: "0.25", D_small_cull_threshold: "2" } },
 ];
+
+function sample(id: string) {
+  const found = samples.find((run) => run.id === id);
+  if (!found) throw { kind: "unknown" };
+  return found;
+}
 
 let last: TuneResult | undefined;
 /** Each benchmark of the preview ends as the next of the samples. */
@@ -68,10 +74,8 @@ export const preview: PreviewArea = {
         // A new one each time, as each run has a folder of its own.
         world.fact("benchmark", { id: samples[benchmarks++ % samples.length]!.id });
       }),
-    report: ({ id }: { id: string }) => {
-      const found = samples.find((run) => run.id === id);
-      if (!found) throw { kind: "unknown" };
-      return report(found);
-    },
+    report: ({ id }: { id: string }) => report(sample(id)),
+    history: () => ({ runs: samples, total: samples.length }),
+    frames: ({ id }: { id: string }) => frames(sample(id)),
   },
 };

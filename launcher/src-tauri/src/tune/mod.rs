@@ -6,6 +6,7 @@ mod family;
 mod frames;
 mod game;
 mod held;
+mod history;
 mod measure;
 #[cfg(test)]
 mod parity;

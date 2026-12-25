@@ -1,4 +1,6 @@
-// Made-up benchmarks for the preview: a clean one, one that still compiled shaders, one that crashed.
+// Made-up benchmarks for the preview: a clean one, one that still compiled shaders, one that lost the card, an older
+// clean one of another build to compare with, one of another route, and a folder with result.txt alone.
+import type { Second } from "./chart.ts";
 import type { Figures, Report, Run } from "./runs.ts";
 
 const preset = { Console: "Series X", FrameRate: "60", FsrVersion: "4.1 (FSR 4)", RayTracing: "Profile", Resolution: "1080p", UpscaleQuality: "Native", Upscaler: "FSR" };
@@ -83,7 +85,61 @@ export const samples: readonly Run[] = [
     figures: figures({ frames: 2380, seconds: 41.2, fpsAverage: 57.77, low1: 44.1, low01: 30.2, msLongest: 46.9, vramPeak: 10890, vramLeft: -120 }),
     summary: ["Unscored drive. The camera check failed or was missing.", "Discard this lap and check tp-log.txt.", "perf log: perf-20261223-210500.csv"],
   }),
+  run("bench-20261222-193000", {
+    release: "2026.12.18.1",
+    engine: "b81e07aa93c4d2f15e6a7b8c9d0e1f2a3b4c5d6e7f8091a2b3c4d5e6f7a8b9c0",
+    driver: "32.0.21025.1024",
+    settings: { ...preset, RayTracing: "Off" },
+    figures: figures({ frames: 9980, fpsAverage: 55.97, fpsMedian: 59.92, low1: 41.3, low01: 27.2, msP95: 21.3, msP99: 24.2, msP999: 36.8, msLongest: 58.4, over50: 1, threadPct: 84 }),
+  }),
+  run("bench-20261221-180000", {
+    route: "c41d77e09a2b5f6831d0e4a7b9c2f5e8a1b3c5d7e9f1a3b5c7d9e1f3a5b7c9d1",
+    course: "route: 9 points, 2210.0 m a lap, 1 laps, speed=50, up 30 m",
+    figures: figures({ frames: 2590, seconds: 44.2, fpsAverage: 58.6 }),
+    state: "rejected",
+    reasons: ["short"],
+  }),
+  run("bench-20261130-221500", {
+    state: "summary",
+    route: null,
+    course: null,
+    cap: null,
+    release: null,
+    engine: null,
+    pc: null,
+    driver: null,
+    settings: {},
+    switches: {},
+    shaderMisses: null,
+    pipelines: null,
+    figures: null,
+    hasFrames: false,
+    summary: ["viewport check pass tracked=195 samples=195", "avg 56.2 fps | 1% low 44.0 | 5% low 50.1 | seconds at 58+ fps 83% | worst p99 frame 31.0 ms | 178 s | deaths 0", "host: preparing 4.9 ms, waiting for card 9.1 ms, process CPU 66%", "perf log: <folder>"],
+  }),
 ];
+
+/** The frames of a sample: about a frame every 60th of a second, with slow ones as often as its figures say. The same each time. */
+export function frames({ id, figures }: Run): Second[] {
+  if (!figures) return [];
+  let seed = [...id].reduce((sum, letter) => (sum * 31 + letter.charCodeAt(0)) >>> 0, 7);
+  const random = () => (seed = (seed * 1664525 + 1013904223) >>> 0) / 2 ** 32;
+  const rows: Second[] = [];
+  const slow = Math.max(figures.over50 / figures.frames, 0.002);
+  for (let second = 0; second < Math.floor(figures.seconds); second++) {
+    const us: number[] = [];
+    let left = 1_000_000;
+    while (left > 12_000) {
+      const spike = random() < slow ? figures.msP99 + random() * (figures.msLongest - figures.msP99) : figures.msP50 + (random() - 0.5) * 3;
+      const next = Math.min(left, Math.round(spike * 1000));
+      us.push(next);
+      left -= next;
+    }
+    rows.push({ from: second * 1000, to: (second + 1) * 1000, us });
+  }
+  // A second the log has no frames of, as after a hang.
+  if (rows.length > 40) rows[31]!.us = [];
+  return rows;
+}
 
 /** What the report of a run says as text. The backend writes more. */
 export const report = (run: Run): Report => ({ ...run, text: ["jaxe benchmark report", `run: ${run.id}`, ...run.summary].join("\r\n") + "\r\n" });

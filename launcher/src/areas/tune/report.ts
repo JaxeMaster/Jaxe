@@ -55,14 +55,18 @@ export async function copyReport(app: App, text: string): Promise<void> {
   }
 }
 
-/** Shows the report of a run by its id. Nothing opens when the backend has none; it said so. */
-export async function showReport(app: App, id: string): Promise<void> {
+/**
+ * Shows the report of a run by its id. Nothing opens when the backend has none; it said so. `history` opens the other
+ * runs in its place.
+ */
+export async function showReport(app: App, id: string, history: (app: App) => unknown): Promise<void> {
   const report = await app.run<Report>("tune.report", { id });
   if (!report) return;
-  await openDialog({
+  const answer = await openDialog({
     title: t("tune.report.title"),
     width: 720,
     body: h("div", { class: "tune-report-body" }, reportView(report)),
-    buttons: [{ text: t("tune.report.copy"), glyph: "E8C8", click: () => void copyReport(app, report.text) }, { text: t("ui.close"), first: true }],
+    buttons: [{ text: t("tune.history.title"), glyph: "E81C" }, { text: t("tune.report.copy"), glyph: "E8C8", click: () => void copyReport(app, report.text) }, { text: t("ui.close"), first: true }],
   });
+  if (answer === 0) await history(app);
 }

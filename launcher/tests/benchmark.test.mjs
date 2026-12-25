@@ -80,3 +80,102 @@ test("the preview answers for its samples only, with a text to copy", () => {
   assert.match(report.text, /^jaxe benchmark report\r\n/);
   assert.throws(() => preview.actions.report({ id: "bench-1" }));
 });
+
+const { delta, differences, frameAt, path, plot, rivals, step, ticks } = await import("../src/areas/tune/chart.ts");
+const { compareView } = await import("../src/areas/tune/history.ts");
+const [, , , older, otherRoute, summary] = samples;
+
+test("the chart ends each frame where its time puts it and joins nothing over a gap", () => {
+  const rows = [
+    { from: 5000, to: 5050, us: [20000, 30000] },
+    { from: 5050, to: 5100, us: [50000] },
+    { from: 5100, to: 5200, us: [] },
+    { from: 5200, to: 5240, us: [10000, 30000] },
+    // Time that no row covers.
+    { from: 5300, to: 5310, us: [10000] },
+  ];
+  const drawn = plot(rows);
+  assert.equal(drawn.duration, 310);
+  assert.equal(drawn.max, 50);
+  assert.deepEqual(drawn.lines, [
+    [{ t: 20, ms: 20 }, { t: 50, ms: 30 }, { t: 100, ms: 50 }],
+    [{ t: 210, ms: 10 }, { t: 240, ms: 30 }],
+    [{ t: 310, ms: 10 }],
+  ]);
+  assert.equal(path(drawn, 50, 310, 100), "M20.0 60.0L50.0 40.0L100.0 0.0M210.0 80.0L240.0 40.0M310.0 80.0h0");
+  // A frame longer than the top of the chart stays in it.
+  assert.match(path(drawn, 25, 310, 100), /L100\.0 0\.0M/);
+  assert.deepEqual(plot([]), { duration: 0, max: 0, lines: [] });
+});
+
+test("the chart reads the frame nearest to the pointer and none in a gap", () => {
+  const drawn = plot([{ from: 0, to: 100, us: [20000, 30000, 50000] }, { from: 100, to: 200, us: [] }, { from: 200, to: 240, us: [10000, 30000] }]);
+  assert.deepEqual(frameAt(drawn, 0), { t: 20, ms: 20 });
+  assert.deepEqual(frameAt(drawn, 34), { t: 20, ms: 20 });
+  assert.deepEqual(frameAt(drawn, 36), { t: 50, ms: 30 });
+  assert.deepEqual(frameAt(drawn, 100), { t: 100, ms: 50 });
+  assert.equal(frameAt(drawn, 150), undefined);
+  assert.equal(frameAt(drawn, 300), undefined);
+  assert.deepEqual(step(drawn, undefined, 1), { t: 20, ms: 20 });
+  assert.deepEqual(step(drawn, undefined, -1), { t: 240, ms: 30 });
+  // The arrow keys go over the gap, and stop at both ends.
+  assert.deepEqual(step(drawn, 100, 1), { t: 210, ms: 10 });
+  assert.deepEqual(step(drawn, 210, -1), { t: 100, ms: 50 });
+  assert.deepEqual(step(drawn, 20, -1), { t: 20, ms: 20 });
+  assert.deepEqual(step(drawn, 240, 1), { t: 240, ms: 30 });
+  assert.equal(step(plot([]), undefined, 1), undefined);
+});
+
+test("the chart's steps are round and reach the longest frame", () => {
+  assert.deepEqual(ticks(41.4), [0, 10, 20, 30, 40, 50]);
+  assert.deepEqual(ticks(318.4), [0, 100, 200, 300, 400]);
+  assert.deepEqual(ticks(16.7), [0, 5, 10, 15, 20]);
+  assert.deepEqual(ticks(0), [0, 1]);
+  for (const max of [0.3, 7, 99, 100, 101, 2500]) {
+    const steps = ticks(max);
+    assert.ok(steps.at(-1) >= max && steps.length >= 3 && steps.length <= 6, `${max}: ${steps}`);
+  }
+});
+
+test("only clean runs of the same route stand beside each other", () => {
+  assert.deepEqual(rivals(good, samples).map(({ id }) => id), [older.id]);
+  assert.deepEqual(rivals(older, samples).map(({ id }) => id), [good.id]);
+  // Not comparable, another route, or a summary alone.
+  for (const run of [compiled, crashed, otherRoute, summary]) assert.deepEqual(rivals(run, samples), []);
+  // A clean run of another route is not set beside this one, nor is the same route at another speed, nor a run without a route.
+  const elsewhere = { ...otherRoute, state: "comparable", reasons: [] };
+  assert.deepEqual(rivals(elsewhere, samples), []);
+  assert.deepEqual(rivals(good, [good, elsewhere]), []);
+  assert.deepEqual(rivals(good, [good, { ...older, course: "route: 12 points, 3120.5 m a lap, 1 laps, speed=80, up 30 m" }]), []);
+  assert.deepEqual(rivals({ ...good, route: null }, [{ ...older, route: null }]), []);
+});
+
+test("a comparison names the build, the driver and the settings that differ", () => {
+  assert.deepEqual(differences(good, older), ["build", "driver", "RayTracing"]);
+  assert.deepEqual(differences(good, good), []);
+  assert.deepEqual(differences(good, { ...good, pc: "another" }), ["pc"]);
+  assert.deepEqual(differences(good, { ...good, switches: { ...good.switches, JAXE_NEW: "1" } }), ["JAXE_NEW"]);
+  // The difference is that of the figures as they are shown.
+  assert.equal(delta(58.44, 55.97), 2.4);
+  assert.equal(delta(21, 24.2), -3.2);
+  assert.equal(delta(47.64, 47.56), 0);
+
+  const view = compareView(good, older);
+  const cells = view.all((element) => element.tag === "tr").map((row) => row.children.map((cell) => cell.text));
+  assert.deepEqual(cells[1], ["Average", "58.4 fps", "56.0 fps", "+2.4"]);
+  assert.deepEqual(cells[4], ["P99", "21.0 ms", "24.2 ms", "\u22123.2"]);
+  assert.match(view.text, /The two runs differ in: build, graphics driver, RayTracing\./);
+  assert.match(view.text, /a real comparison takes several runs of each/);
+  assert.match(compareView(good, { ...good, id: older.id }).text, /Both runs have the same build, PC, graphics driver and settings\./);
+});
+
+test("the preview lists its runs and has frames for those with figures", () => {
+  const { runs, total } = preview.actions.history({});
+  assert.equal(total, samples.length);
+  assert.deepEqual(runs.map(({ state }) => state), ["comparable", "rejected", "rejected", "comparable", "rejected", "summary"]);
+  const rows = preview.actions.frames({ id: good.id });
+  assert.ok(rows.length > 100 && rows.every(({ from, to }) => to > from));
+  assert.deepEqual(preview.actions.frames({ id: good.id }), rows);
+  assert.deepEqual(preview.actions.frames({ id: summary.id }), []);
+  assert.throws(() => preview.actions.frames({ id: "bench-1" }));
+});
