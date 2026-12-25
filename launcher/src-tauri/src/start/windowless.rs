@@ -166,25 +166,46 @@ impl Ui for Direct {
     }
 }
 
+/// For a line that nobody has to see: shows it in the console that started the launcher, if one did.
+pub fn attach_console() {
+    system::attach_console();
+}
+
 #[cfg(windows)]
 mod system {
     use std::path::PathBuf;
 
     use rfd::{FileDialog, MessageButtons, MessageDialog, MessageDialogResult, MessageLevel};
+    use windows_sys::Win32::Foundation::{GetHandleInformation, HANDLE_FLAG_INHERIT};
+    use windows_sys::Win32::Storage::FileSystem::{FILE_TYPE_DISK, FILE_TYPE_PIPE, GetFileType};
     use windows_sys::Win32::System::Console::{
-        ATTACH_PARENT_PROCESS, AttachConsole, GetConsoleWindow,
+        ATTACH_PARENT_PROCESS, AttachConsole, GetConsoleWindow, GetStdHandle, STD_ERROR_HANDLE,
+        STD_OUTPUT_HANDLE, SetStdHandle,
     };
     use windows_sys::Win32::UI::WindowsAndMessaging::{GetClassNameW, IsWindowVisible};
 
     use crate::text::Text;
     use crate::ui::{Kind, Pick, Picked, Question};
 
-    /// Whether the player sees what is printed.
+    /// Whether the player sees what is printed, unless they sent it somewhere else.
     pub fn attach_console() -> bool {
-        // SAFETY: the window is only asked about itself, and its name goes into a buffer of the length given.
+        // SAFETY: the window is only asked about itself, and its name goes into a buffer of the length given. The
+        // handles are the ones this process was started with, and nothing closes them.
         unsafe {
+            let given = [STD_OUTPUT_HANDLE, STD_ERROR_HANDLE].map(|which| {
+                let (handle, mut flags) = (GetStdHandle(which), 0);
+                // Without a redirection it can be the number of a handle that only the parent has.
+                let is_ours = GetHandleInformation(handle, &mut flags) != 0
+                    && flags & HANDLE_FLAG_INHERIT != 0
+                    && matches!(GetFileType(handle), FILE_TYPE_DISK | FILE_TYPE_PIPE);
+                (which, handle, is_ours)
+            });
             // A debug build has a console already, and then this fails.
             AttachConsole(ATTACH_PARENT_PROCESS);
+            // It takes the place of a file or a pipe that `cmd` has sent the output to.
+            for (which, handle, _) in given.into_iter().filter(|(.., is_ours)| *is_ours) {
+                SetStdHandle(which, handle);
+            }
             let window = GetConsoleWindow();
             if window.is_null() {
                 return false;

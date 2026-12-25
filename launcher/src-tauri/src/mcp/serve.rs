@@ -21,6 +21,7 @@ use serde_json::{Map, Value};
 use super::protocol::{self, Error, Id, Message, Request, Version};
 use super::tools::{self, Tool, Tools};
 use super::{Level, environment};
+use crate::start::windowless;
 
 /// The longest message that is read. The longest that makes sense, all Advanced switches at once, has 16,000 letters.
 const LONGEST: usize = 1 << 20;
@@ -42,6 +43,8 @@ pub fn run(level: Result<Level, &str>) -> u8 {
     let level = match level {
         Ok(level) => level,
         Err(why) => {
+            // Somebody typed it, or a client keeps what is said here.
+            windowless::attach_console();
             note(why);
             return 2;
         }
