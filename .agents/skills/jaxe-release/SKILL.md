@@ -7,6 +7,8 @@ description: Prepare or verify a Jaxe release, package a playable archive, or ch
 
 Confirm the repository, requested platform, tag, previous full package and exact merged commit. Check existing drafts and tags before creating anything. Publication, public scanning and community announcements require the user's authorization for their respective scope. Keep a draft-only request local.
 
+Run any live package smoke tests [uncapped](../jaxe-performance/references/protocol.md#uncapped-game-tests) using a disposable profile.
+
 1. Follow the [build instructions](../../../README.md#building-from-source). Compare the staged inventory with the previous release, replace changed components from the verified build and check every checksum. Keep licenses, required source and build instructions. Omit the repository README and standalone engineering guides from the playable ZIP.
 2. Run the Windows ZIP checker on Windows and Linux when preparing a Windows release. Check the launcher and updater with disposable fixtures. Scan the archive, extracted files and accompanying downloads locally. Record the results against the actual bytes.
 3. Follow [Scan the final package](../../../docs/release-scans.md) for the approved public archive. Use the local key file or environment variables described there. Keep secrets and one-time URLs out of commands, logs and release notes.
