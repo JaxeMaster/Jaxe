@@ -1,0 +1,637 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://raw.githubusercontent.com/JaxeMaster/Jaxe/main/launcher/schema/theme.schema.json",
+  "$comment": "Made by tools/themes.mjs from schema/theme.json. Do not edit.",
+  "title": "Theme for the jaxe launcher",
+  "type": "object",
+  "required": [
+    "name"
+  ],
+  "additionalProperties": false,
+  "allowComments": true,
+  "allowTrailingCommas": true,
+  "properties": {
+    "$schema": {
+      "type": "string"
+    },
+    "name": {
+      "description": "The name the launcher shows.",
+      "type": "string",
+      "minLength": 1
+    },
+    "author": {
+      "description": "Who made it.",
+      "type": "string"
+    },
+    "base": {
+      "description": "The built-in theme it starts from. What the file leaves out comes from there.",
+      "anyOf": [
+        {
+          "enum": [
+            "Purple",
+            "Red",
+            "Midnight",
+            "Santos",
+            "Gold",
+            "Synth",
+            "Slate"
+          ]
+        },
+        {
+          "type": "string",
+          "pattern": "^\\s*([pP][uU][rR][pP][lL][eE]|[rR][eE][dD]|[mM][iI][dD][nN][iI][gG][hH][tT]|[sS][aA][nN][tT][oO][sS]|[gG][oO][lL][dD]|[sS][yY][nN][tT][hH]|[sS][lL][aA][tT][eE])\\s*$"
+        }
+      ],
+      "default": "Red"
+    },
+    "colors": {
+      "description": "Colours",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "bg": {
+          "description": "Page and dialogs",
+          "type": "string",
+          "format": "color-hex",
+          "pattern": "^#([0-9A-Fa-f]{3}|[0-9A-Fa-f]{6}|[0-9A-Fa-f]{8})$"
+        },
+        "side": {
+          "description": "Sidebar",
+          "type": "string",
+          "format": "color-hex",
+          "pattern": "^#([0-9A-Fa-f]{3}|[0-9A-Fa-f]{6}|[0-9A-Fa-f]{8})$"
+        },
+        "surface": {
+          "description": "Cards and search box",
+          "type": "string",
+          "format": "color-hex",
+          "pattern": "^#([0-9A-Fa-f]{3}|[0-9A-Fa-f]{6}|[0-9A-Fa-f]{8})$"
+        },
+        "surface2": {
+          "description": "Buttons, lists and text boxes",
+          "type": "string",
+          "format": "color-hex",
+          "pattern": "^#([0-9A-Fa-f]{3}|[0-9A-Fa-f]{6}|[0-9A-Fa-f]{8})$"
+        },
+        "surface3": {
+          "description": "Buttons under the pointer, slider tracks",
+          "type": "string",
+          "format": "color-hex",
+          "pattern": "^#([0-9A-Fa-f]{3}|[0-9A-Fa-f]{6}|[0-9A-Fa-f]{8})$"
+        },
+        "line": {
+          "description": "Lines inside cards",
+          "type": "string",
+          "format": "color-hex",
+          "pattern": "^#([0-9A-Fa-f]{3}|[0-9A-Fa-f]{6}|[0-9A-Fa-f]{8})$"
+        },
+        "line2": {
+          "description": "Borders of open lists, messages and dialogs",
+          "type": "string",
+          "format": "color-hex",
+          "pattern": "^#([0-9A-Fa-f]{3}|[0-9A-Fa-f]{6}|[0-9A-Fa-f]{8})$"
+        },
+        "text": {
+          "description": "Text",
+          "type": "string",
+          "format": "color-hex",
+          "pattern": "^#([0-9A-Fa-f]{3}|[0-9A-Fa-f]{6}|[0-9A-Fa-f]{8})$"
+        },
+        "muted": {
+          "description": "Quieter text",
+          "type": "string",
+          "format": "color-hex",
+          "pattern": "^#([0-9A-Fa-f]{3}|[0-9A-Fa-f]{6}|[0-9A-Fa-f]{8})$"
+        },
+        "faint": {
+          "description": "Quietest text",
+          "type": "string",
+          "format": "color-hex",
+          "pattern": "^#([0-9A-Fa-f]{3}|[0-9A-Fa-f]{6}|[0-9A-Fa-f]{8})$"
+        },
+        "accent": {
+          "description": "Accent",
+          "type": "string",
+          "format": "color-hex",
+          "pattern": "^#([0-9A-Fa-f]{3}|[0-9A-Fa-f]{6}|[0-9A-Fa-f]{8})$"
+        },
+        "accent2": {
+          "description": "Second accent, in the logo",
+          "type": "string",
+          "format": "color-hex",
+          "pattern": "^#([0-9A-Fa-f]{3}|[0-9A-Fa-f]{6}|[0-9A-Fa-f]{8})$"
+        },
+        "accentFg": {
+          "description": "Text on the accent",
+          "type": "string",
+          "format": "color-hex",
+          "pattern": "^#([0-9A-Fa-f]{3}|[0-9A-Fa-f]{6}|[0-9A-Fa-f]{8})$"
+        },
+        "accentHover": {
+          "description": "Accent buttons under the pointer",
+          "type": "string",
+          "format": "color-hex",
+          "pattern": "^#([0-9A-Fa-f]{3}|[0-9A-Fa-f]{6}|[0-9A-Fa-f]{8})$"
+        },
+        "solid": {
+          "description": "Filled buttons, switches and picks",
+          "type": "string",
+          "format": "color-hex",
+          "pattern": "^#([0-9A-Fa-f]{3}|[0-9A-Fa-f]{6}|[0-9A-Fa-f]{8})$"
+        },
+        "solidHover": {
+          "description": "Filled buttons under the pointer",
+          "type": "string",
+          "format": "color-hex",
+          "pattern": "^#([0-9A-Fa-f]{3}|[0-9A-Fa-f]{6}|[0-9A-Fa-f]{8})$"
+        },
+        "solidText": {
+          "description": "Text on filled buttons",
+          "type": "string",
+          "format": "color-hex",
+          "pattern": "^#([0-9A-Fa-f]{3}|[0-9A-Fa-f]{6}|[0-9A-Fa-f]{8})$"
+        },
+        "accentSoft": {
+          "description": "Soft accent behind marks and picks",
+          "type": "string",
+          "format": "color-hex",
+          "pattern": "^#([0-9A-Fa-f]{3}|[0-9A-Fa-f]{6}|[0-9A-Fa-f]{8})$"
+        },
+        "hover": {
+          "description": "Rows under the pointer",
+          "type": "string",
+          "format": "color-hex",
+          "pattern": "^#([0-9A-Fa-f]{3}|[0-9A-Fa-f]{6}|[0-9A-Fa-f]{8})$"
+        },
+        "good": {
+          "description": "Good",
+          "type": "string",
+          "format": "color-hex",
+          "pattern": "^#([0-9A-Fa-f]{3}|[0-9A-Fa-f]{6}|[0-9A-Fa-f]{8})$",
+          "default": "#5cc08a"
+        },
+        "warn": {
+          "description": "Warning",
+          "type": "string",
+          "format": "color-hex",
+          "pattern": "^#([0-9A-Fa-f]{3}|[0-9A-Fa-f]{6}|[0-9A-Fa-f]{8})$",
+          "default": "#e3b341"
+        },
+        "bad": {
+          "description": "Problem",
+          "type": "string",
+          "format": "color-hex",
+          "pattern": "^#([0-9A-Fa-f]{3}|[0-9A-Fa-f]{6}|[0-9A-Fa-f]{8})$",
+          "default": "#e5646a"
+        },
+        "goodSoft": {
+          "description": "Behind good marks",
+          "type": "string",
+          "format": "color-hex",
+          "pattern": "^#([0-9A-Fa-f]{3}|[0-9A-Fa-f]{6}|[0-9A-Fa-f]{8})$"
+        },
+        "warnSoft": {
+          "description": "Behind warnings",
+          "type": "string",
+          "format": "color-hex",
+          "pattern": "^#([0-9A-Fa-f]{3}|[0-9A-Fa-f]{6}|[0-9A-Fa-f]{8})$"
+        },
+        "badSoft": {
+          "description": "Behind problems",
+          "type": "string",
+          "format": "color-hex",
+          "pattern": "^#([0-9A-Fa-f]{3}|[0-9A-Fa-f]{6}|[0-9A-Fa-f]{8})$"
+        },
+        "titleBar": {
+          "description": "Title bar",
+          "type": "string",
+          "format": "color-hex",
+          "pattern": "^#([0-9A-Fa-f]{3}|[0-9A-Fa-f]{6}|[0-9A-Fa-f]{8})$"
+        },
+        "dockColor": {
+          "description": "Bar with the Play button",
+          "type": "string",
+          "format": "color-hex",
+          "pattern": "^#([0-9A-Fa-f]{3}|[0-9A-Fa-f]{6}|[0-9A-Fa-f]{8})$"
+        },
+        "dialog": {
+          "description": "Dialogs",
+          "type": "string",
+          "format": "color-hex",
+          "pattern": "^#([0-9A-Fa-f]{3}|[0-9A-Fa-f]{6}|[0-9A-Fa-f]{8})$"
+        },
+        "veil": {
+          "description": "Over the window behind a dialog",
+          "type": "string",
+          "format": "color-hex",
+          "pattern": "^#([0-9A-Fa-f]{3}|[0-9A-Fa-f]{6}|[0-9A-Fa-f]{8})$",
+          "default": "#0000007f"
+        },
+        "cardLine": {
+          "description": "Borders of cards",
+          "type": "string",
+          "format": "color-hex",
+          "pattern": "^#([0-9A-Fa-f]{3}|[0-9A-Fa-f]{6}|[0-9A-Fa-f]{8})$"
+        },
+        "controlLine": {
+          "description": "Borders of buttons, lists and text boxes",
+          "type": "string",
+          "format": "color-hex",
+          "pattern": "^#([0-9A-Fa-f]{3}|[0-9A-Fa-f]{6}|[0-9A-Fa-f]{8})$"
+        },
+        "focus": {
+          "description": "Keyboard focus",
+          "type": "string",
+          "format": "color-hex",
+          "pattern": "^#([0-9A-Fa-f]{3}|[0-9A-Fa-f]{6}|[0-9A-Fa-f]{8})$"
+        },
+        "scrollbar": {
+          "description": "Scroll bars",
+          "type": "string",
+          "format": "color-hex",
+          "pattern": "^#([0-9A-Fa-f]{3}|[0-9A-Fa-f]{6}|[0-9A-Fa-f]{8})$"
+        },
+        "closeButton": {
+          "description": "Close button under the pointer",
+          "type": "string",
+          "format": "color-hex",
+          "pattern": "^#([0-9A-Fa-f]{3}|[0-9A-Fa-f]{6}|[0-9A-Fa-f]{8})$",
+          "default": "#e81123"
+        },
+        "closeIcon": {
+          "description": "Cross of the close button under the pointer",
+          "type": "string",
+          "format": "color-hex",
+          "pattern": "^#([0-9A-Fa-f]{3}|[0-9A-Fa-f]{6}|[0-9A-Fa-f]{8})$",
+          "default": "#ffffff"
+        }
+      }
+    },
+    "background": {
+      "description": "Background",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "gradient": {
+          "description": "Gradient",
+          "type": "string",
+          "maxLength": 2000,
+          "pattern": "^(none|[ \\t\\r\\n]*([lL][iI][nN][eE][aA][rR]-[gG][rR][aA][dD][iI][eE][nN][tT]|[rR][eE][pP][eE][aA][tT][iI][nN][gG]-[lL][iI][nN][eE][aA][rR]-[gG][rR][aA][dD][iI][eE][nN][tT]|[rR][aA][dD][iI][aA][lL]-[gG][rR][aA][dD][iI][eE][nN][tT]|[rR][eE][pP][eE][aA][tT][iI][nN][gG]-[rR][aA][dD][iI][aA][lL]-[gG][rR][aA][dD][iI][eE][nN][tT]|[cC][oO][nN][iI][cC]-[gG][rR][aA][dD][iI][eE][nN][tT]|[rR][eE][pP][eE][aA][tT][iI][nN][gG]-[cC][oO][nN][iI][cC]-[gG][rR][aA][dD][iI][eE][nN][tT])\\([A-Za-z0-9#%.,()/+ \\t\\r\\n-]+\\)[ \\t\\r\\n]*)$"
+        },
+        "image": {
+          "description": "Image",
+          "type": "string",
+          "pattern": "^(none|data:image/(png|jpeg|webp|gif);base64,[A-Za-z0-9+/]+={0,2})$"
+        },
+        "imageOpacity": {
+          "description": "Strength of the image",
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1,
+          "default": 0.35
+        },
+        "imageBlur": {
+          "description": "Blur of the image",
+          "type": "number",
+          "minimum": 0,
+          "maximum": 60,
+          "default": 0
+        },
+        "imageFit": {
+          "description": "Size of the image",
+          "enum": [
+            "cover",
+            "contain",
+            "stretch",
+            "tile"
+          ],
+          "default": "cover"
+        },
+        "imageX": {
+          "description": "Image position across",
+          "type": "number",
+          "minimum": 0,
+          "maximum": 100,
+          "default": 50
+        },
+        "imageY": {
+          "description": "Image position down",
+          "type": "number",
+          "minimum": 0,
+          "maximum": 100,
+          "default": 50
+        },
+        "titleBarOpacity": {
+          "description": "Strength of the title bar's colour",
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1,
+          "default": 1
+        },
+        "sidebarOpacity": {
+          "description": "Strength of the sidebar's colour",
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1,
+          "default": 1
+        },
+        "cardOpacity": {
+          "description": "Strength of the cards' colour",
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1,
+          "default": 1
+        },
+        "dockOpacity": {
+          "description": "Strength of the Play bar's colour",
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1,
+          "default": 1
+        }
+      }
+    },
+    "shape": {
+      "description": "Shape",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "look": {
+          "description": "Look",
+          "enum": [
+            "legacy",
+            "redline"
+          ],
+          "default": "legacy"
+        },
+        "smallRadius": {
+          "description": "Corners of small parts",
+          "type": "number",
+          "minimum": 0,
+          "maximum": 12,
+          "default": 5
+        },
+        "controlRadius": {
+          "description": "Corners of buttons and lists",
+          "type": "number",
+          "minimum": 0,
+          "maximum": 24,
+          "default": 8
+        },
+        "cardRadius": {
+          "description": "Corners of cards and dialogs",
+          "type": "number",
+          "minimum": 0,
+          "maximum": 40,
+          "default": 12
+        },
+        "roundRadius": {
+          "description": "Corners of switches and sliders",
+          "type": "number",
+          "minimum": 0,
+          "maximum": 12,
+          "default": 12
+        },
+        "lineWidth": {
+          "description": "Width of lines",
+          "type": "number",
+          "minimum": 1,
+          "maximum": 3,
+          "default": 1
+        },
+        "focusWidth": {
+          "description": "Width of the keyboard focus",
+          "type": "number",
+          "minimum": 2,
+          "maximum": 4,
+          "default": 2
+        },
+        "shadow": {
+          "description": "Strength of shadows",
+          "type": "number",
+          "minimum": 0,
+          "maximum": 2,
+          "default": 1
+        }
+      }
+    },
+    "text": {
+      "description": "Text",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "font": {
+          "description": "Font",
+          "type": "string",
+          "maxLength": 200,
+          "pattern": "^[ \"']*[\\p{Alphabetic}\\p{N}-][\\p{Alphabetic}\\p{N} \"'-]*(,[ \"']*[\\p{Alphabetic}\\p{N}-][\\p{Alphabetic}\\p{N} \"'-]*)*$",
+          "default": "\"Segoe UI Variable Text\", \"Segoe UI\", system-ui, sans-serif"
+        },
+        "headingFont": {
+          "description": "Font of headings",
+          "type": "string",
+          "maxLength": 200,
+          "pattern": "^[ \"']*[\\p{Alphabetic}\\p{N}-][\\p{Alphabetic}\\p{N} \"'-]*(,[ \"']*[\\p{Alphabetic}\\p{N}-][\\p{Alphabetic}\\p{N} \"'-]*)*$",
+          "default": "\"Segoe UI Variable Display\", \"Segoe UI\", system-ui, sans-serif"
+        },
+        "codeFont": {
+          "description": "Font of numbers and code",
+          "type": "string",
+          "maxLength": 200,
+          "pattern": "^[ \"']*[\\p{Alphabetic}\\p{N}-][\\p{Alphabetic}\\p{N} \"'-]*(,[ \"']*[\\p{Alphabetic}\\p{N}-][\\p{Alphabetic}\\p{N} \"'-]*)*$",
+          "default": "\"Cascadia Mono\", Consolas, Menlo, ui-monospace, monospace"
+        },
+        "size": {
+          "description": "Text size",
+          "type": "number",
+          "minimum": 12,
+          "maximum": 17,
+          "default": 13.5
+        },
+        "headingSize": {
+          "description": "Size of headings",
+          "type": "number",
+          "minimum": 0.7,
+          "maximum": 1.5,
+          "default": 1
+        },
+        "weight": {
+          "description": "Weight of text",
+          "type": "number",
+          "minimum": 300,
+          "maximum": 500,
+          "default": 400
+        },
+        "strongWeight": {
+          "description": "Weight of names and buttons",
+          "type": "number",
+          "minimum": 400,
+          "maximum": 900,
+          "default": 600
+        },
+        "headingWeight": {
+          "description": "Weight of headings",
+          "type": "number",
+          "minimum": 300,
+          "maximum": 900,
+          "default": 600
+        },
+        "lineHeight": {
+          "description": "Line spacing",
+          "type": "number",
+          "minimum": 0.9,
+          "maximum": 1.4,
+          "default": 1
+        },
+        "letterSpacing": {
+          "description": "Letter spacing",
+          "type": "number",
+          "minimum": -0.3,
+          "maximum": 1,
+          "default": 0
+        }
+      }
+    },
+    "layout": {
+      "description": "Layout",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "density": {
+          "description": "Density",
+          "enum": [
+            "compact",
+            "normal",
+            "roomy"
+          ],
+          "default": "normal"
+        },
+        "sidebar": {
+          "description": "Side of the sidebar",
+          "enum": [
+            "left",
+            "right"
+          ],
+          "default": "left"
+        },
+        "sidebarLook": {
+          "description": "Sidebar shows",
+          "enum": [
+            "full",
+            "icons"
+          ],
+          "default": "full"
+        },
+        "sidebarWidth": {
+          "description": "Width of the sidebar",
+          "type": "number",
+          "minimum": 200,
+          "maximum": 340,
+          "default": 228
+        },
+        "help": {
+          "description": "Help panel",
+          "enum": [
+            "right",
+            "left",
+            "hidden"
+          ],
+          "default": "right"
+        },
+        "helpWidth": {
+          "description": "Width of the help panel",
+          "type": "number",
+          "minimum": 260,
+          "maximum": 480,
+          "default": 334
+        },
+        "dock": {
+          "description": "Place of the Play bar",
+          "enum": [
+            "bottom",
+            "top"
+          ],
+          "default": "bottom"
+        },
+        "dockHeight": {
+          "description": "Height of the Play bar",
+          "type": "number",
+          "minimum": 60,
+          "maximum": 96,
+          "default": 68
+        },
+        "titleBarHeight": {
+          "description": "Height of the title bar",
+          "type": "number",
+          "minimum": 52,
+          "maximum": 88,
+          "default": 60
+        },
+        "controlHeight": {
+          "description": "Height of buttons and lists",
+          "type": "number",
+          "minimum": 34,
+          "maximum": 46,
+          "default": 38
+        },
+        "controlWidth": {
+          "description": "Width of lists and sliders",
+          "type": "number",
+          "minimum": 240,
+          "maximum": 360,
+          "default": 340
+        },
+        "contentWidth": {
+          "description": "Greatest width of the page",
+          "type": "number",
+          "minimum": 720,
+          "maximum": 2400,
+          "default": 1120
+        },
+        "contentAlign": {
+          "description": "Place of the page",
+          "enum": [
+            "center",
+            "left"
+          ],
+          "default": "center"
+        },
+        "everyday": {
+          "description": "Everyday settings on the Play page",
+          "enum": [
+            "shown",
+            "hidden"
+          ],
+          "default": "shown"
+        }
+      }
+    },
+    "motion": {
+      "description": "Motion",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "animations": {
+          "description": "Animations",
+          "enum": [
+            "on",
+            "off"
+          ],
+          "default": "on"
+        },
+        "speed": {
+          "description": "Speed of animations",
+          "type": "number",
+          "minimum": 0.25,
+          "maximum": 4,
+          "default": 1
+        }
+      }
+    },
+    "css": {
+      "description": "CSS for everything else. See THEMES.md for the names it can use.",
+      "type": "string",
+      "maxLength": 262144
+    }
+  }
+}

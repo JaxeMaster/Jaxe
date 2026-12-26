@@ -1,0 +1,94 @@
+/* The assistants on the System page. */
+.mcp-card {
+  display: grid;
+  gap: 8px;
+}
+
+.mcp-about {
+  color: var(--muted);
+  font-size: var(--f13);
+  line-height: 19px;
+}
+
+.mcp-card .button {
+  min-width: 92px;
+  justify-content: center;
+}
+
+.mcp-level {
+  flex-wrap: wrap;
+}
+
+.mcp-level > .item-text {
+  flex-basis: 160px;
+}
+
+.mcp-level > .combo-box {
+  width: 270px;
+}
+
+/* What to type or paste to add it by hand. */
+.mcp-manual summary {
+  display: flex;
+  min-height: 40px;
+  align-items: center;
+  gap: var(--s10);
+  padding: 0 var(--s8);
+  border-radius: var(--r2);
+  cursor: pointer;
+  font-size: var(--f13);
+  font-weight: var(--strong);
+  list-style: none;
+}
+
+.mcp-manual summary:hover {
+  background: var(--hover);
+}
+
+.mcp-manual summary .icon {
+  color: var(--muted);
+}
+
+.mcp-manual:not([open]) summary .icon {
+  transform: rotate(-90deg);
+}
+
+.mcp-manual > .mcp-about {
+  margin: var(--s4) 0 var(--s10);
+}
+
+.mcp-snippets {
+  display: grid;
+  gap: var(--s10);
+  margin-top: var(--s10);
+}
+
+.mcp-snippet {
+  display: grid;
+  min-width: 0;
+  gap: var(--s6);
+}
+
+.mcp-snippet-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--s12);
+  font-size: var(--f13);
+}
+
+.mcp-snippet-head > .button {
+  flex: none;
+}
+
+.mcp-snippet pre {
+  margin: 0;
+  padding: var(--s10) var(--s12);
+  overflow-x: auto;
+  border-radius: var(--r2);
+  background: var(--surface2);
+  font-family: var(--mono);
+  font-size: var(--f12-5);
+  line-height: var(--l20);
+  user-select: text;
+}

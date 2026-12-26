@@ -1,0 +1,91 @@
+/* The card of this PC, and its dialogs. */
+.hardware-card {
+  display: grid;
+  gap: var(--s14);
+}
+
+.hardware-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s6);
+}
+
+.hardware-rebar {
+  display: flex;
+  width: 100%;
+  align-items: center;
+  gap: var(--s14);
+  padding: calc(11px * var(--space)) var(--s14) calc(11px * var(--space)) var(--s12);
+  border-radius: var(--r2);
+  background: var(--surface2);
+  text-align: left;
+}
+
+.hardware-rebar:hover:enabled {
+  background: var(--surface3);
+}
+
+.hardware-rebar .item-text > span {
+  display: block;
+}
+
+.hardware-more {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: var(--s6);
+  font-weight: var(--strong);
+}
+
+.hardware-rebar:disabled .hardware-more {
+  visibility: hidden;
+}
+
+.hardware-warn {
+  color: var(--warn);
+  white-space: pre-line;
+}
+
+.hardware-dialog {
+  display: grid;
+  gap: var(--s14);
+  overflow: hidden auto;
+  font-size: var(--size);
+  line-height: var(--l20);
+}
+
+.hardware-dialog h3 {
+  margin: var(--s6) 0 calc(var(--s8) * -1);
+  font-size: var(--f14);
+  font-weight: var(--strong);
+}
+
+.hardware-dialog .quiet {
+  color: var(--muted);
+  font-size: var(--f13);
+}
+
+.hardware-readings {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--s12);
+  padding: var(--s12) var(--s14);
+  border-radius: var(--r2);
+  background: var(--surface);
+  font-size: var(--f13);
+  user-select: text;
+}
+
+.hardware-readings p {
+  overflow-wrap: anywhere;
+}
+
+.hardware-drive {
+  display: grid;
+  gap: var(--s10);
+}
+
+.hardware-drive > .combo-box {
+  width: 100%;
+}

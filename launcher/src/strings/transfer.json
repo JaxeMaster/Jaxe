@@ -1,0 +1,17 @@
+{
+  "transfer.saved": "Settings saved to {0}.",
+  "transfer.nothing": "No jaxe settings found in that file.",
+  "transfer.loaded": "{0} settings loaded.",
+  "transfer.shortcutMade": "Desktop shortcut (jaxe.lnk) created.",
+  "transfer.shortcutFailed": "Could not create the desktop shortcut.",
+  "transfer.done": "{0} - {1}",
+  "transfer.engine": "{0}",
+  "transfer.noGame": "Select the game first.",
+  "transfer.invalidFile": "Invalid {0}",
+  "transfer.tooLarge": "Profile too large.",
+  "transfer.incompatible": "Incompatible profile.",
+  "transfer.invalidRecord": "Invalid configuration record.",
+  "transfer.noSettings": "No compatible settings.",
+  "transfer.linkedFile": "Linked configuration file.",
+  "transfer.notRestored": "Some files could not be put back. Their old versions are in {0}."
+}

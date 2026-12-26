@@ -1,0 +1,53 @@
+/* What a theme puts behind the window, and how much of it shows through. theme.ts sets data-background only for a theme
+   that sets something of this group. */
+:root[data-background] {
+  --titlebar-fill: color-mix(in srgb, var(--titlebar) calc(var(--titlebar-opacity) * 100%), transparent);
+  --sidebar-fill: color-mix(in srgb, var(--side) calc(var(--sidebar-opacity) * 100%), transparent);
+  --card-fill: color-mix(in srgb, var(--surface) calc(var(--card-opacity) * 100%), transparent);
+  --card-fill-hover: color-mix(in srgb, var(--surface2) calc(var(--card-opacity) * 100%), transparent);
+  --dock-fill: color-mix(in srgb, var(--dock) calc(var(--dock-opacity) * 100%), transparent);
+
+  body::before,
+  body::after {
+    position: fixed;
+    z-index: -1;
+    inset: 0;
+    content: "";
+    pointer-events: none;
+  }
+
+  body::before {
+    background-image: var(--gradient);
+  }
+
+  /* theme.ts adds the image itself. Larger than the window by what the blur softens at its edges. */
+  body::after {
+    inset: calc(var(--image-blur) * -2);
+    background-position: var(--image-x) var(--image-y);
+    background-repeat: no-repeat;
+    background-size: cover;
+    filter: blur(var(--image-blur));
+    opacity: var(--image-opacity);
+  }
+
+  &[data-image-fit="contain"] body::after {
+    background-size: contain;
+  }
+
+  &[data-image-fit="stretch"] body::after {
+    background-size: 100% 100%;
+  }
+
+  &[data-image-fit="tile"] body::after {
+    background-repeat: repeat;
+    background-size: auto;
+  }
+}
+
+/* In Windows contrast themes text stands on the system's plain colour. */
+@media (forced-colors: active) {
+  :root[data-background] body::before,
+  :root[data-background] body::after {
+    display: none;
+  }
+}

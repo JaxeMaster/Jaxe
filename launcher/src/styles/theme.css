@@ -1,0 +1,152 @@
+/* Every design value of the window. The first block has what a theme can set: schema/theme.json is the list of it, with
+   the same defaults, and theme.ts writes a theme's own values over them on :root. It always sets the thirteen colours
+   of the built-in themes (--bg, --side, --surface, ...). The second block follows from the first. The other files take
+   colours, text sizes and durations only from here. */
+:root {
+  /* Red's, until the settings are loaded. */
+  --bg: #111112;
+  --text: #ededef;
+
+  /* As Set-UiTheme in release/jaxe.ps1 derives them; its alpha values are in 255ths. */
+  --accent-hover: color-mix(in srgb, var(--accent), #fff 12%);
+  --accent-soft: color-mix(in srgb, var(--accent) calc(38 / 255 * 100%), transparent);
+  --hover: color-mix(in srgb, var(--text) 4%, transparent);
+  --good: #5cc08a;
+  --warn: #e3b341;
+  --bad: #e5646a;
+  --good-soft: color-mix(in srgb, var(--good) calc(31 / 255 * 100%), transparent);
+  --warn-soft: color-mix(in srgb, var(--warn) calc(31 / 255 * 100%), transparent);
+  --bad-soft: color-mix(in srgb, var(--bad) calc(31 / 255 * 100%), transparent);
+  --titlebar: transparent;
+  --dock: var(--surface);
+  --dialog: var(--bg);
+  --veil: #0000007f;
+  --card-line: transparent;
+  --control-line: transparent;
+  --focus: var(--accent);
+  --scrollbar: var(--line2);
+  --close: #e81123;
+  --closefg: #ffffff;
+
+  /* Behind the window. background.css draws it. */
+  --gradient: none;
+  --image-opacity: 0.35;
+  --image-blur: 0px;
+  --image-x: 50%;
+  --image-y: 50%;
+  --titlebar-opacity: 1;
+  --sidebar-opacity: 1;
+  --card-opacity: 1;
+  --dock-opacity: 1;
+
+  /* Corners: parts inside a control, controls, cards, switches and sliders. */
+  --r1: 5px;
+  --r2: 8px;
+  --r3: 12px;
+  --round: 12px;
+  --line-width: 1px;
+  --focus-width: 2px;
+  --shadow: 1;
+
+  /* These fonts come with Windows and are not shipped; elsewhere the system's own take their place. */
+  --font: "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
+  --display: "Segoe UI Variable Display", "Segoe UI", system-ui, sans-serif;
+  --mono: "Cascadia Mono", Consolas, Menlo, ui-monospace, monospace;
+  --size: 13.5px;
+  --heading-size: 1;
+  --weight: 400;
+  --strong: 600;
+  --heading-weight: 600;
+  --leading: 1;
+  --letter-spacing: 0px;
+
+  --sidebar-width: 228px;
+  --help-width: 334px;
+  --dock-height: 68px;
+  --titlebar-height: 60px;
+  --control-height: 38px;
+  --control-width: 340px;
+  --content-width: 1120px;
+
+  --speed: 1;
+}
+
+:root {
+  --accent-faint: color-mix(in srgb, var(--accent) calc(18 / 255 * 100%), transparent);
+  --accent-grad: linear-gradient(90deg, var(--accent2), var(--accent));
+  --accent-marked: color-mix(in srgb, var(--accent) 24%, transparent);
+  --button-raised: color-mix(in srgb, var(--surface2), var(--surface3));
+  --button-raised-hover: color-mix(in srgb, var(--surface3), var(--text) 8%);
+
+  /* What the window's parts are filled with. background.css makes them see-through. */
+  --titlebar-fill: var(--titlebar);
+  --sidebar-fill: var(--side);
+  --card-fill: var(--surface);
+  --card-fill-hover: var(--surface2);
+  --dock-fill: var(--dock);
+
+  --shadow-list: 0 6px 22px rgb(0 0 0 / calc(40% * var(--shadow)));
+  --shadow-toast: 0 8px 26px rgb(0 0 0 / calc(35% * var(--shadow)));
+  --shadow-dialog: 0 16px 60px rgb(0 0 0 / calc(45% * var(--shadow)));
+  --disabled: 0.4;
+
+  /* Inside a control with two pixels around it. */
+  --r2-in: max(0px, var(--r2) - 2px);
+  --bar-round: calc(var(--round) / 6);
+
+  /* Density. --s and a number is that many pixels at the normal one; what is not on the scale multiplies by --space. */
+  --space: 1;
+  --taller: 0px;
+  --s4: calc(4px * var(--space));
+  --s6: calc(6px * var(--space));
+  --s8: calc(8px * var(--space));
+  --s10: calc(10px * var(--space));
+  --s12: calc(12px * var(--space));
+  --s14: calc(14px * var(--space));
+  --s16: calc(16px * var(--space));
+  --s18: calc(18px * var(--space));
+  --s20: calc(20px * var(--space));
+  --s24: calc(24px * var(--space));
+  --s26: calc(26px * var(--space));
+  --control: calc(var(--control-height) + var(--taller));
+  --button: calc(var(--control) - 2px);
+
+  /* Text. --f and a number is that size while the base size is 13.5px; --h is the same for headings, --l for lines. */
+  --f10: calc(var(--size) * 10 / 13.5);
+  --f11: calc(var(--size) * 11 / 13.5);
+  --f11-5: calc(var(--size) * 11.5 / 13.5);
+  --f12: calc(var(--size) * 12 / 13.5);
+  --f12-5: calc(var(--size) * 12.5 / 13.5);
+  --f13: calc(var(--size) * 13 / 13.5);
+  --f14: calc(var(--size) * 14 / 13.5);
+  --f14-5: calc(var(--size) * 14.5 / 13.5);
+  --f15: calc(var(--size) * 15 / 13.5);
+  --f16: calc(var(--size) * 16 / 13.5);
+  --h15: calc(var(--size) * 15 / 13.5 * var(--heading-size));
+  --h16: calc(var(--size) * 16 / 13.5 * var(--heading-size));
+  --h19: calc(var(--size) * 19 / 13.5 * var(--heading-size));
+  --h20: calc(var(--size) * 20 / 13.5 * var(--heading-size));
+  --h24: calc(var(--size) * 24 / 13.5 * var(--heading-size));
+  --h28: calc(var(--size) * 28 / 13.5 * var(--heading-size));
+  --l18: calc(var(--size) * 18 / 13.5 * var(--leading));
+  --l19: calc(var(--size) * 19 / 13.5 * var(--leading));
+  --l20: calc(var(--size) * 20 / 13.5 * var(--leading));
+  --l21: calc(var(--size) * 21 / 13.5 * var(--leading));
+  --heavy: min(900, var(--strong) + 100);
+
+  --ease: cubic-bezier(0.33, 1, 0.68, 1);
+  --quick: calc(120ms / var(--speed));
+  --pace: calc(160ms / var(--speed));
+  --slow: calc(240ms / var(--speed));
+  color-scheme: dark;
+}
+
+:root[data-density="compact"] {
+  --space: 0.75;
+  --taller: -4px;
+}
+
+:root[data-density="roomy"] {
+  --space: 1.25;
+  --taller: 4px;
+}

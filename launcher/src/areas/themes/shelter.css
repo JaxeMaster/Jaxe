@@ -1,0 +1,371 @@
+/* The editor and the question whether to keep a theme, in their shadow tree: see shelter.ts. Only the browser's and these
+   styles count here. */
+.themes-shelter {
+  /* styles/theme.css has none for these, so those of the page would come in: a theme could hide "Keep it". */
+  --solid: initial;
+  --solid-hover: initial;
+  --solidfg: initial;
+  height: 100%;
+  color: var(--text);
+  font: 13.5px/1.35 var(--font);
+  cursor: default;
+  user-select: none;
+}
+
+/* The question */
+.themes-trial {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 14px 18px;
+  padding: 16px 20px;
+  border: 1px solid var(--line2);
+  border-radius: var(--r3);
+  background: var(--bg);
+  box-shadow: 0 16px 60px rgb(0 0 0 / 45%);
+}
+
+.themes-trial-text {
+  max-width: 460px;
+  flex: 1 1 260px;
+}
+
+.themes-trial h2 {
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.themes-trial p {
+  margin-top: 3px;
+  color: var(--muted);
+  font-size: 12.5px;
+  line-height: 18px;
+}
+
+.themes-left {
+  display: grid;
+  width: 40px;
+  height: 40px;
+  flex: none;
+  place-items: center;
+  border-radius: 50%;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font: 600 15px var(--mono);
+}
+
+/* The editor */
+.themes-editor {
+  display: flex;
+  height: 100%;
+  flex-direction: column;
+  border-left: 1px solid var(--line2);
+  background: var(--bg);
+}
+
+.themes-editor.over {
+  border: 1px solid var(--line2);
+  border-radius: var(--r3) 0 0 0;
+  box-shadow: 0 16px 60px rgb(0 0 0 / 45%);
+}
+
+.themes-editor.folded {
+  height: auto;
+  border-radius: var(--r3);
+}
+
+.themes-head {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 2px;
+  padding: 12px 10px 12px 18px;
+}
+
+.themes-title {
+  min-width: 0;
+  flex: 1;
+}
+
+.themes-title h2 {
+  overflow: hidden;
+  font: 600 15px/1.3 var(--display);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.themes-title h2:focus-visible {
+  outline: none;
+}
+
+.themes-state {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.themes-head .square,
+.themes-foot .square {
+  width: 34px;
+  min-height: 34px;
+}
+
+.folded [aria-expanded="false"] .icon {
+  transform: rotate(180deg);
+}
+
+.themes-main {
+  display: flex;
+  min-height: 0;
+  flex: 1;
+  flex-direction: column;
+}
+
+.themes-search {
+  position: relative;
+  flex: none;
+  padding: 0 18px 10px;
+}
+
+.themes-search .icon {
+  position: absolute;
+  top: 11px;
+  left: 30px;
+  color: var(--muted);
+}
+
+.themes-search .text {
+  width: 100%;
+  padding-left: 38px;
+}
+
+.themes-scroll {
+  min-height: 0;
+  flex: 1;
+  padding: 4px 18px 18px;
+  overflow: hidden auto;
+}
+
+.themes-notes {
+  display: grid;
+  gap: 10px;
+  margin-bottom: 14px;
+}
+
+.themes-notes .button {
+  min-height: 32px;
+  flex: none;
+  margin-left: auto;
+}
+
+.themes-hint {
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 17px;
+}
+
+.themes-hint.bad {
+  color: var(--bad);
+}
+
+.themes-fields {
+  display: grid;
+  gap: 12px;
+}
+
+.themes-group {
+  margin-top: 14px;
+  border-top: 1px solid var(--line);
+}
+
+.themes-group > .themes-fields {
+  padding: 4px 0 6px;
+}
+
+.themes-group summary {
+  display: flex;
+  min-height: 40px;
+  align-items: center;
+  gap: 10px;
+  margin: 4px -8px 0;
+  padding: 0 8px;
+  border-radius: var(--r2);
+  cursor: pointer;
+  font-size: 13.5px;
+  font-weight: 600;
+  list-style: none;
+}
+
+.themes-group summary:hover {
+  background: var(--hover);
+}
+
+.themes-group summary .icon {
+  color: var(--muted);
+}
+
+.themes-group:not([open]) summary .icon {
+  transform: rotate(-90deg);
+}
+
+.themes-group-name {
+  flex: 1;
+}
+
+.themes-count {
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 400;
+}
+
+/* A name, its control and the way back. The control of a wide one is under its name. */
+.themes-field {
+  display: grid;
+  align-items: center;
+  grid-template: "name well control reset" auto "hint hint hint hint" auto / minmax(0, 1fr) auto auto auto;
+  column-gap: 6px;
+}
+
+.themes-field:is(.wide, .number, .choice) {
+  grid-template: "name value reset" 30px "control control control" auto "hint hint hint" auto / minmax(0, 1fr) auto auto;
+}
+
+.themes-field > * {
+  grid-area: control;
+}
+
+.themes-field > .themes-label {
+  grid-area: name;
+  overflow-wrap: anywhere;
+}
+
+.themes-field.own > .themes-label {
+  font-weight: 600;
+}
+
+.themes-field > .themes-hint {
+  grid-area: auto / 1 / auto / -1;
+  margin-top: 4px;
+}
+
+.themes-field .text {
+  min-height: 34px;
+  padding: 0 10px;
+}
+
+.themes-field textarea.text {
+  padding-block: 8px;
+  font: 12.5px/18px var(--mono);
+  resize: vertical;
+}
+
+.themes-field .text[aria-invalid] {
+  border-color: var(--bad);
+}
+
+.themes-field.color .text {
+  width: 96px;
+}
+
+.themes-css {
+  white-space: pre;
+}
+
+.themes-field > .themes-reset {
+  width: 30px;
+  min-height: 30px;
+  grid-area: reset;
+}
+
+/* Kept in its place, so nothing moves when a value becomes the theme's own. */
+.themes-reset:disabled {
+  visibility: hidden;
+}
+
+.themes-well {
+  width: 34px;
+  height: 34px;
+  grid-area: well;
+  padding: 0;
+  border: 1px solid var(--line2);
+  border-radius: var(--r2);
+  background: none;
+  cursor: pointer;
+}
+
+.themes-well::-webkit-color-swatch-wrapper {
+  padding: 0;
+}
+
+.themes-well::-webkit-color-swatch {
+  border: 0;
+  border-radius: calc(var(--r2) - 1px);
+}
+
+.themes-field > .themes-value {
+  grid-area: value;
+  color: var(--muted);
+  font: 12.5px var(--mono);
+}
+
+.themes-field .seg {
+  min-width: 0;
+}
+
+.themes-field .seg-item {
+  min-height: 28px;
+  padding: 0 6px;
+}
+
+.themes-field .combo-box {
+  width: 100%;
+}
+
+.themes-picture {
+  width: 100%;
+  height: 96px;
+  margin-bottom: 8px;
+  border-radius: var(--r2);
+  object-fit: cover;
+}
+
+.themes-field > .themes-picture + .button {
+  grid-area: auto / 1 / auto / -1;
+}
+
+.themes-foot {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 4px;
+  padding: 12px 18px 14px 12px;
+  border-top: 1px solid var(--line);
+}
+
+.themes-foot .accent {
+  margin-left: 6px;
+}
+
+.themes-redo .icon {
+  transform: scaleX(-1);
+}
+
+.themes-gap {
+  flex: 1;
+}
+
+.themes-main[inert],
+.themes-foot[inert] {
+  opacity: 0.4;
+}
+
+.themes-question {
+  flex: none;
+  padding: 14px 18px 18px;
+  border-top: 1px solid var(--line2);
+}
+
+.themes-question p {
+  margin-bottom: 12px;
+  line-height: 19px;
+  overflow-wrap: anywhere;
+}

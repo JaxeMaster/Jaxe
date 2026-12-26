@@ -1,0 +1,380 @@
+/* Community mods: the version and its button stand beside the row's switch, and what keeps a mod out under both. */
+.addons-mod {
+  display: contents;
+}
+
+.row:has(> .addons-mod) {
+  grid-template: "text get control more" auto "out out out out" auto "help help help help" auto / minmax(0, 1fr) auto auto auto;
+}
+
+/* So that the buttons stand under each other beside "On" and "Off". */
+.row:has(> .addons-mod) .toggle-text {
+  min-width: 24px;
+}
+
+.addons-get {
+  position: relative;
+  display: flex;
+  align-items: center;
+  grid-area: get;
+  gap: var(--s12);
+  margin-right: var(--s16);
+}
+
+.addons-get .button {
+  min-width: 84px;
+}
+
+/* The row gets nearly the button's colour under the pointer. */
+.row:hover .addons-get .button:not(:hover) {
+  background: var(--surface3);
+}
+
+.row:hover .addons-get .button:hover:enabled {
+  background: var(--button-raised-hover);
+}
+
+.addons-version {
+  color: var(--muted);
+  font: var(--f12) var(--mono);
+}
+
+.addons-out {
+  position: relative;
+  grid-area: out;
+  margin-top: var(--s8);
+}
+
+/* The same places at which a row's name goes above its control in small.css. */
+@container body ((860px <= width < max(980px, 480.5px + 37em)) and (not style(--help-place: hidden))) {
+  .with-help:not(.hide-help) .row:has(> .addons-mod) {
+    grid-template: "text text more" auto "control get get" auto "out out out" auto "help help help" auto / auto minmax(0, 1fr) auto;
+    row-gap: 0;
+  }
+
+  .with-help:not(.hide-help) .row:has(> .addons-mod) > .row-control {
+    margin-top: var(--s12);
+  }
+
+  .with-help:not(.hide-help) .addons-get {
+    margin: var(--s12) 0 0 var(--s16);
+  }
+}
+
+@container body (width < max(700px, 200.5px + 37em)) {
+  .row:has(> .addons-mod) {
+    grid-template: "text text more" auto "control get get" auto "out out out" auto "help help help" auto / auto minmax(0, 1fr) auto;
+    row-gap: 0;
+  }
+
+  .row:has(> .addons-mod) > .row-control {
+    margin-top: var(--s12);
+  }
+
+  .addons-get {
+    margin: var(--s12) 0 0 var(--s16);
+  }
+}
+
+/* Your own mods, and the look at a file before it is added */
+.addons-add .action-row {
+  flex-wrap: wrap;
+  margin-top: var(--s4);
+}
+
+.addons-drop {
+  display: flex;
+  align-items: center;
+  gap: var(--s14);
+  margin-bottom: var(--s14);
+  padding: var(--s14) var(--s16);
+  border: 1px dashed var(--line2);
+  border-radius: var(--r2);
+  color: var(--muted);
+  font-size: var(--f12-5);
+  line-height: var(--l18);
+}
+
+.addons-drop .icon {
+  flex: none;
+  color: var(--accent);
+}
+
+.addons-drop-title {
+  color: var(--text);
+  font-size: var(--f14);
+  font-weight: var(--strong);
+}
+
+/* Over the whole window while a file is dragged over it */
+.addons-drag {
+  width: 100%;
+  height: 100%;
+  max-width: none;
+  max-height: none;
+  padding: var(--s16);
+  border: 0;
+  background: var(--veil);
+  pointer-events: none;
+}
+
+.addons-drag:popover-open {
+  display: grid;
+  place-items: center;
+}
+
+.addons-drag::before {
+  position: absolute;
+  inset: var(--s12);
+  border: 2px dashed var(--accent);
+  border-radius: var(--r3);
+  content: "";
+}
+
+.addons-drag.no::before {
+  border-color: var(--line2);
+}
+
+.addons-drag-box {
+  display: flex;
+  max-width: min(460px, 100%);
+  align-items: center;
+  gap: var(--s18);
+  padding: var(--s20) var(--s24);
+  border: var(--line-width) solid var(--line2);
+  border-radius: var(--r3);
+  background: var(--dialog);
+  box-shadow: var(--shadow-dialog);
+  color: var(--muted);
+  font-size: var(--f13);
+  line-height: var(--l19);
+}
+
+.addons-drag-box .icon {
+  flex: none;
+  color: var(--accent);
+}
+
+.addons-drag.no .icon {
+  color: var(--warn);
+}
+
+.addons-drag .addons-drop-title {
+  margin-bottom: var(--s4);
+  font: var(--heading-weight) var(--h15) var(--display);
+}
+
+.addons-review {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s14);
+  /* Room for the outline of the tick. */
+  margin: 0 -6px;
+  padding: 2px 6px;
+  overflow: hidden auto;
+}
+
+.addons-review .addons-about {
+  margin-bottom: 0;
+}
+
+.addons-review > .eyebrow {
+  margin-bottom: calc(-1 * var(--s6));
+}
+
+.addons-loaded {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s8);
+  margin-top: var(--s6);
+}
+
+.addons-sha {
+  color: var(--muted);
+  font: var(--f12) var(--mono);
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+
+.addons-with {
+  font-size: var(--f13);
+  overflow-wrap: anywhere;
+}
+
+.addons-with > span {
+  color: var(--faint);
+}
+
+.addons-path {
+  font-family: var(--mono);
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+
+.addons-tick {
+  position: relative;
+  align-items: flex-start;
+  font-weight: var(--strong);
+}
+
+/* Delete Mod */
+.addons-files {
+  /* Room for the outline of a focused button. */
+  margin-right: -6px;
+  padding-right: 6px;
+  overflow: hidden auto;
+}
+
+/* Mod Order */
+.addons-order-body {
+  display: flex;
+  min-height: 0;
+  flex-direction: column;
+}
+
+.addons-about {
+  margin-bottom: var(--s14);
+  color: var(--muted);
+  font-size: var(--f12-5);
+  line-height: var(--l18);
+}
+
+.addons-order {
+  min-height: 0;
+  flex: 0 1 auto;
+  margin: 0;
+  padding: var(--s6) var(--s8) var(--s6) var(--s18);
+  overflow: hidden auto;
+  list-style: none;
+}
+
+.addons-line {
+  display: grid;
+  align-items: center;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr) auto;
+  gap: var(--s12);
+  padding: calc(7px * var(--space)) 0;
+}
+
+.addons-line + .addons-line {
+  border-top: var(--line-width) solid var(--line);
+}
+
+.addons-line .check {
+  position: relative;
+}
+
+.addons-name {
+  min-width: 0;
+  font-weight: var(--strong);
+  overflow-wrap: anywhere;
+}
+
+.addons-moves {
+  display: flex;
+}
+
+.addons-moves [aria-disabled="true"] {
+  opacity: 0.35;
+}
+
+.addons-up .icon {
+  transform: rotate(180deg);
+}
+
+.addons-told {
+  min-height: var(--l18);
+  margin-top: var(--s10);
+  color: var(--muted);
+  font-size: var(--f12-5);
+}
+
+@container dialog (width < 540px) {
+  .addons-line {
+    grid-template: "name moves" auto "needs needs" auto / minmax(0, 1fr) auto;
+    gap: var(--s6) var(--s12);
+  }
+
+  .addons-line > .text {
+    grid-area: needs;
+  }
+}
+
+/* The mods in the folders, and the list to find some */
+.addons-own-head,
+.addons-find-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s10) var(--s12);
+}
+
+.addons-own-head .addons-about,
+.addons-own-notes .note {
+  margin-bottom: 0;
+}
+
+.addons-own-count {
+  flex: 1 1 220px;
+}
+
+.addons-find {
+  flex: 1 1 220px;
+}
+
+.addons-kinds {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s4);
+}
+
+.addons-kind[aria-pressed="true"],
+.addons-kind[aria-pressed="true"]:hover:enabled {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.addons-own-notes:not(:empty) {
+  display: grid;
+  gap: var(--s10);
+  margin-top: var(--s14);
+}
+
+.addons-installed {
+  margin: var(--s6) 0 calc(-1 * var(--s8));
+  padding: 0;
+  list-style: none;
+}
+
+.addons-installed + *,
+.addons-own-head ~ .addons-about {
+  margin: var(--s10) 0 0;
+}
+
+.addons-own.off .item-title {
+  color: var(--muted);
+}
+
+.addons-own-why.warn {
+  color: var(--warn);
+}
+
+.addons-own .toggle-text {
+  min-width: 24px;
+}
+
+.addons-own > .action-row,
+.addons-own .action-row {
+  flex-wrap: nowrap;
+}
+
+.addons-by {
+  color: var(--faint);
+}
+
+.addons-found {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s4) var(--s10);
+}

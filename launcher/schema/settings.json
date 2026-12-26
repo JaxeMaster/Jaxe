@@ -1,0 +1,2411 @@
+{
+  "defaults": [
+    ["ShaderOptimizer", "Auto"],
+    ["FlickerProtection", "Auto"],
+    ["FlickerSaved", ""],
+    ["CameraFov", "Default"],
+    ["UploadMode", "Auto"],
+    ["DirectObjects", "Auto"],
+    ["DirectPieces", "Off"],
+    ["UploadReserve", "Off"],
+    ["LensEffects", "Native"],
+    ["StarburstStrength", "100%"],
+    ["GhostStrength", "100%"],
+    ["LensBloom", "Native"],
+    ["LensPrecision", "Default"],
+    ["LensExposure", "Default"],
+    ["ShadowDistance", "Auto"],
+    ["ShadowCascades", "Auto"],
+    ["GameDir", ""],
+    ["ProfileRules", "Classic"],
+    ["Profile", "Auto"],
+    ["Console", "Profile"],
+    ["Resolution", "Profile"],
+    ["Upscaler", "Profile"],
+    ["UpscaleQuality", "Profile"],
+    ["Taa", "Default"],
+    ["FrameRate", "Profile"],
+    ["FrameGen", "Off"],
+    ["AntiLag", "On"],
+    ["CrashFix", "Auto"],
+    ["MeshGuard", "Off"],
+    ["Compile", "Smooth"],
+    ["ModMenu", "Off"],
+    ["Window", "Borderless"],
+    ["D_full_size_glass", "Profile"],
+    ["D_full_size_water", "Profile"],
+    ["D_texture_detail", "Profile"],
+    ["D_texture_streaming_quality", "Profile"],
+    ["D_lod_scale", "Profile"],
+    ["D_grass_lod", "Profile"],
+    ["D_small_cull_threshold", "Profile"],
+    ["DrawDistance", "100%"],
+    ["CrowdDensity", "100%"],
+    ["TrafficDensity", "100%"],
+    ["D_directional_shadow_quality", "Profile"],
+    ["D_reflection_quality", "Profile"],
+    ["D_global_illumination_quality", "Profile"],
+    ["D_volumetrics_quality", "Profile"],
+    ["D_particle_quality", "Profile"],
+    ["D_hair_gpu_memory_budget", "Profile"],
+    ["D_rt_directional_shadows", "Profile"],
+    ["D_rt_dynamic_shadows", "Profile"],
+    ["D_motion_blur", "Profile"],
+    ["D_upscaler_sharpening", "Profile"],
+    ["D_lens_flare_intensity", "Profile"],
+    ["D_exposure", "Profile"],
+    ["CrashReports", "Ask"],
+    ["Anisotropy", "Game"],
+    ["HdrPaperWhite", "200"],
+    ["BackgroundFps", "15"],
+    ["PauseFps", "60"],
+    ["LoadingFps", "60"],
+    ["FsrFgPacing", "Auto"],
+    ["VSync", "Off"],
+    ["FixOwnOpti", "On"],
+    ["TesterKey", ""],
+    ["CheckUpdatesOnPlay", "Off"],
+    ["AutoHideHelp", "Off"],
+    ["ShowUltraPill", "Off"],
+    ["Controls", "Auto"],
+    ["Overlay", "Off"],
+    ["OverlayCorner", "Top left"],
+    ["Intro", "Skip"],
+    ["Ultrawide", "Off"],
+    ["Prompts", "Auto"],
+    ["FirstPerson", "Off"],
+    ["Hdr", "Auto"],
+    ["FsrVersion", "Auto"],
+    ["RayTracing", "Profile"],
+    ["CrashData", "Off"],
+    ["Extra", ""],
+    ["Shortcut", ""],
+    ["CacheDir", ""],
+    ["SmoothOnce", ""],
+    ["Theme", "Red"],
+    ["Language", "English"],
+    ["UiScale", "Auto"],
+    ["CrashSeen", ""],
+    ["StreamBudget", "Auto"],
+    ["Vignette", "Off"],
+    ["CompileThreads", "Auto"],
+    ["WaveWidth", "Auto"],
+    ["Multiplayer", "Off"],
+    ["AddProne", "On"],
+    ["AddHustling", "Off"],
+    ["AddGarage", "Off"],
+    ["AddEmotes", "Off"],
+    ["AddContractor", "Off"],
+    ["AddProtagonist", "Off"],
+    ["AddLeonida", "Off"],
+    ["AddPandaMart", "Off"],
+    ["AddViceNet", "Off"],
+    ["AddAutoUpdate", "Off"],
+    ["DepthOfField", "Off"],
+    ["SpeckleFilter", "Off"],
+    ["HeatHaze", "Off"],
+    ["WeatherFix", "On"],
+    ["RainFix", "On"],
+    ["Ultimate", "On"],
+    ["Mods", "On"],
+    ["ShaderOptSeen", ""],
+    ["MemoryManagement", "Auto"],
+    ["Kerosene", "Off"],
+    ["DebugMode", "Off"],
+    ["Engine", "Auto"],
+    ["AmdNrEnabled", "Off"],
+    ["AmdNrProxy", "winmm.dll"],
+    ["AmdNrMenuKey", "Home (default)"],
+    ["AmdNrSpoofing", "Off (Recommended)"],
+    ["AmdNrFgMode", "Off"],
+    ["AmdNrDynamicMfg", "Off"],
+    ["AmdNrMfgTargetFps", "Auto"],
+    ["AmdNrFgPacing", "Auto"],
+    ["AmdNrRayRegen", "Off"],
+    ["AmdNrRrPreRdna4", "Auto"],
+    ["AmdNrRrPathTraced", "Auto"],
+    ["AmdNrRrSkinSmooth", "Auto"],
+    ["AmdNrRrStability", "Auto"],
+    ["AmdNrRuntime", "Off"],
+    ["AmdNrStyle", "Auto"],
+    ["AmdNrPlacement", "Before upscaling (Faster)"],
+    ["AmdNrPasses", "1"],
+    ["AmdNrWorkingScale", "Auto"],
+    ["AmdNrFinalImage", "Off (Recommended)"],
+    ["AmdNrIntensity", "Auto"],
+    ["AmdNrTemporal", "0.65"],
+    ["AmdNrSkinProtect", "On"],
+    ["AmdNrSkinIndep", "On"],
+    ["AmdNrHaloGuard", "Auto"],
+    ["AmdNrInterleave", "Off"],
+    ["AmdNrChainedHist", "Auto"],
+    ["AmdNrFastMode", "Auto"],
+    ["AmdNrDynamicRes", "Off"],
+    ["AmdNrFsr4Fast", "Off (Stock)"],
+    ["AmdNrRtgi", "Off"],
+    ["AmdNrGi", "Off"],
+    ["AmdNrLook", "Off"],
+    ["AmdNrNeuralLight", "Auto"],
+    ["AmdNrOtterRR", "Off"],
+    ["FwOn", "Off"],
+    ["FwWithFg", "Off"],
+    ["FwStrength", "100%"],
+    ["FwMaxDeg", "6"],
+    ["FwFov", "70"],
+    ["FwEdge", "Inpaint"],
+    ["FwOverscan", "4%"],
+    ["FwSmooth", "35%"],
+    ["FwPad", "200"],
+    ["AmdNrQuickNr", "Off"],
+    ["AmdNrQuickRr", "Off"],
+    ["AmdNrQuickPt", "Off"],
+    ["AmdNrQuickPreset", "Balanced"],
+    ["DiscordPresence", "On"]
+  ],
+  "ultrawide": ["Off", "Auto (this monitor)", "2560x1080 (21:9)", "3440x1440 (21:9)", "3840x1600 (21:9)", "5120x2160 (21:9)", "3840x1080 (32:9)", "5120x1440 (32:9)"],
+  "themes": [
+    {
+      "name": "Purple",
+      "colors": {
+        "Bg": "#121015",
+        "Side": "#0F0D12",
+        "Surface": "#18151C",
+        "Surface2": "#1F1B24",
+        "Surface3": "#28232F",
+        "Line": "#2A2531",
+        "Line2": "#3A3343",
+        "Text": "#EEEAF2",
+        "Muted": "#A39BAD",
+        "Faint": "#6E6778",
+        "Accent": "#B69CF5",
+        "Accent2": "#9479E0",
+        "AccentFg": "#16121D"
+      }
+    },
+    {
+      "name": "Red",
+      "colors": {
+        "Bg": "#111112",
+        "Side": "#0D0D0E",
+        "Surface": "#171719",
+        "Surface2": "#1E1E21",
+        "Surface3": "#27272B",
+        "Line": "#29292D",
+        "Line2": "#38383E",
+        "Text": "#EDEDEF",
+        "Muted": "#A0A0A8",
+        "Faint": "#6A6A72",
+        "Accent": "#E5484D",
+        "Accent2": "#C93C41",
+        "AccentFg": "#FFFFFF"
+      }
+    },
+    {
+      "name": "Midnight",
+      "colors": {
+        "Bg": "#0E1117",
+        "Side": "#0B0E13",
+        "Surface": "#141922",
+        "Surface2": "#1A202B",
+        "Surface3": "#222A37",
+        "Line": "#232B38",
+        "Line2": "#313B4B",
+        "Text": "#E8EDF4",
+        "Muted": "#97A3B4",
+        "Faint": "#5F6B7C",
+        "Accent": "#5B9DF5",
+        "Accent2": "#4785DB",
+        "AccentFg": "#0B1220"
+      }
+    },
+    {
+      "name": "Santos",
+      "colors": {
+        "Bg": "#0F1311",
+        "Side": "#0C0F0E",
+        "Surface": "#151A18",
+        "Surface2": "#1B211E",
+        "Surface3": "#232B27",
+        "Line": "#252D29",
+        "Line2": "#333D38",
+        "Text": "#E9EFEC",
+        "Muted": "#9AA9A1",
+        "Faint": "#64716A",
+        "Accent": "#3DBE8B",
+        "Accent2": "#2FA377",
+        "AccentFg": "#07140E"
+      }
+    },
+    {
+      "name": "Gold",
+      "colors": {
+        "Bg": "#13120F",
+        "Side": "#0F0E0C",
+        "Surface": "#1A1814",
+        "Surface2": "#211E19",
+        "Surface3": "#2A2620",
+        "Line": "#2C2822",
+        "Line2": "#3C362D",
+        "Text": "#F1EDE5",
+        "Muted": "#ADA593",
+        "Faint": "#747060",
+        "Accent": "#D9A84E",
+        "Accent2": "#BD8F3A",
+        "AccentFg": "#1A1406"
+      }
+    },
+    {
+      "name": "Synth",
+      "colors": {
+        "Bg": "#131018",
+        "Side": "#100D14",
+        "Surface": "#19151F",
+        "Surface2": "#201B27",
+        "Surface3": "#292331",
+        "Line": "#2B2534",
+        "Line2": "#3B3346",
+        "Text": "#F2ECF6",
+        "Muted": "#A99DB5",
+        "Faint": "#72687D",
+        "Accent": "#E26BB0",
+        "Accent2": "#C55897",
+        "AccentFg": "#FFFFFF"
+      }
+    },
+    {
+      "name": "Slate",
+      "colors": {
+        "Bg": "#121314",
+        "Side": "#0E0F10",
+        "Surface": "#18191B",
+        "Surface2": "#1F2023",
+        "Surface3": "#28292D",
+        "Line": "#2A2B2F",
+        "Line2": "#393B40",
+        "Text": "#ECEDEF",
+        "Muted": "#A0A3A9",
+        "Faint": "#6B6E74",
+        "Accent": "#C8CDD5",
+        "Accent2": "#A9B0BA",
+        "AccentFg": "#121314"
+      }
+    }
+  ],
+  "languages": [
+    {
+      "name": "English",
+      "label": "English",
+      "code": "en"
+    },
+    {
+      "name": "Español",
+      "label": "Español (Spanish)",
+      "code": "es"
+    },
+    {
+      "name": "Português",
+      "label": "Português (Portuguese)",
+      "code": "pt"
+    },
+    {
+      "name": "Français",
+      "label": "Français (French)",
+      "code": "fr"
+    },
+    {
+      "name": "Русский",
+      "label": "Русский (Russian)",
+      "code": "ru"
+    },
+    {
+      "name": "Deutsch",
+      "label": "Deutsch (German)",
+      "code": "de"
+    },
+    {
+      "name": "Türkçe",
+      "label": "Türkçe (Turkish)",
+      "code": "tr"
+    },
+    {
+      "name": "简体中文",
+      "label": "简体中文 (Chinese Simplified)",
+      "code": "zhs"
+    },
+    {
+      "name": "繁體中文",
+      "label": "繁體中文 (Chinese Traditional)",
+      "code": "zht"
+    },
+    {
+      "name": "한국어",
+      "label": "한국어 (Korean)",
+      "code": "ko"
+    },
+    {
+      "name": "日本語",
+      "label": "日本語 (Japanese)",
+      "code": "ja"
+    }
+  ],
+  "pages": [
+    {
+      "key": "Play",
+      "icon": "E768",
+      "settings": false,
+      "sections": []
+    },
+    {
+      "key": "Graphics",
+      "icon": "E7F4",
+      "settings": true,
+      "heading": "nav.grpSettings",
+      "sections": [
+        {
+          "title": "Picture",
+          "rows": [
+            {
+              "key": "ProfileRules",
+              "kind": "combo",
+              "base": "Classic",
+              "choices": ["Classic", "Updated"]
+            },
+            {
+              "key": "Console",
+              "kind": "seg",
+              "base": "Profile",
+              "choices": ["Profile", "Series X", "Series S", "PS5 Pro"]
+            },
+            {
+              "key": "Resolution",
+              "kind": "combo",
+              "base": "Profile",
+              "choices": ["Profile", "Monitor", "Game", "4K", "1440p", "1080p", "936p", "720p", "Auto (this monitor)", "2560x1080 (21:9)", "3440x1440 (21:9)", "3840x1600 (21:9)", "5120x2160 (21:9)", "3840x1080 (32:9)", "5120x1440 (32:9)"]
+            },
+            {
+              "key": "CameraFov",
+              "kind": "slider",
+              "base": "Default",
+              "choices": ["Default", "0.8", "0.85", "0.9", "0.95", "1.0", "1.05", "1.1", "1.15", "1.2", "1.25", "1.3", "1.4", "1.5", "1.6", "1.8", "2.0"]
+            },
+            {
+              "key": "Hdr",
+              "kind": "seg",
+              "base": "Auto",
+              "choices": ["Auto", "Off", "On"]
+            },
+            {
+              "key": "HdrPaperWhite",
+              "kind": "combo",
+              "base": "200",
+              "choices": ["100", "150", "200", "250", "300", "400", "500"]
+            },
+            {
+              "key": "Anisotropy",
+              "kind": "combo",
+              "base": "Game",
+              "choices": ["Game", "4x", "8x", "16x", "16x (all textures)"]
+            },
+            {
+              "key": "VSync",
+              "kind": "toggle",
+              "base": "Off",
+              "choices": ["Off", "On"]
+            }
+          ]
+        },
+        {
+          "title": "Upscaling",
+          "rows": [
+            {
+              "key": "Upscaler",
+              "kind": "seg",
+              "base": "Profile",
+              "choices": ["Profile", "Game", "FSR", "XeSS", "Off"]
+            },
+            {
+              "key": "FsrVersion",
+              "kind": "seg",
+              "base": "Auto",
+              "choices": ["Auto", "4.1 (FSR 4)", "3.1 (FSR 3)"]
+            },
+            {
+              "key": "UpscaleQuality",
+              "kind": "combo",
+              "base": "Profile",
+              "choices": ["Profile", "Native", "Ultra Quality", "Quality", "Balanced", "Performance", "Ultra Performance"]
+            },
+            {
+              "key": "Taa",
+              "kind": "combo",
+              "base": "Default",
+              "choices": ["Default", "Native TAA (no upscaler)", "On (TAA 1)", "On (TAA 2)", "Off"]
+            }
+          ]
+        },
+        {
+          "title": "Frame rate",
+          "rows": [
+            {
+              "key": "FrameRate",
+              "kind": "combo",
+              "base": "Profile",
+              "choices": ["Profile", "30", "40", "45", "60", "70", "75", "90", "120", "240", "Uncapped", "30 game, 60 shown"]
+            },
+            {
+              "key": "PauseFps",
+              "kind": "combo",
+              "base": "60",
+              "choices": ["Off", "15", "30", "60", "90", "120"]
+            },
+            {
+              "key": "LoadingFps",
+              "kind": "combo",
+              "base": "60",
+              "choices": ["Off", "15", "30", "60", "90", "120"]
+            },
+            {
+              "key": "BackgroundFps",
+              "kind": "seg",
+              "base": "15",
+              "choices": ["Off", "5", "15", "30", "60"]
+            }
+          ]
+        },
+        {
+          "title": "Memory and stability",
+          "rows": [
+            {
+              "key": "UploadMode",
+              "kind": "seg",
+              "base": "Auto",
+              "choices": ["Auto", "Staged", "Off"]
+            },
+            {
+              "key": "DirectObjects",
+              "kind": "seg",
+              "base": "Auto",
+              "choices": ["Auto", "Off", "On"]
+            },
+            {
+              "key": "DirectPieces",
+              "kind": "toggle",
+              "base": "Off",
+              "choices": ["Off", "On"]
+            },
+            {
+              "key": "UploadReserve",
+              "kind": "combo",
+              "base": "Off",
+              "choices": ["Off", "512 MB", "1024 MB", "2048 MB"]
+            },
+            {
+              "key": "MemoryManagement",
+              "kind": "seg",
+              "base": "Auto",
+              "choices": ["Auto", "Off"]
+            },
+            {
+              "key": "StreamBudget",
+              "kind": "combo",
+              "base": "Auto",
+              "choices": ["Auto", "1600 MB", "1700 MB", "1800 MB", "1900 MB", "2000 MB", "2100 MB", "2200 MB", "2300 MB", "2400 MB", "2500 MB", "2600 MB", "2700 MB", "2800 MB", "2900 MB", "3000 MB", "3100 MB", "3200 MB", "3300 MB", "3400 MB", "3500 MB", "3600 MB", "3700 MB", "3800 MB", "3900 MB", "4000 MB", "4100 MB", "4200 MB", "4300 MB", "4400 MB", "4500 MB", "4600 MB", "4700 MB", "4800 MB", "4900 MB", "5000 MB", "5100 MB", "5200 MB", "5300 MB", "5400 MB", "5500 MB", "5600 MB", "5700 MB", "5800 MB", "5900 MB", "6000 MB", "Game's own (6236 MB)"]
+            },
+            {
+              "key": "CrashFix",
+              "kind": "combo",
+              "base": "Auto",
+              "choices": ["Auto", "On (all AMD cards)", "Off"]
+            },
+            {
+              "key": "MeshGuard",
+              "kind": "seg",
+              "base": "Off",
+              "choices": ["Auto", "On", "Off"]
+            },
+            {
+              "key": "Engine",
+              "kind": "combo",
+              "base": "Auto",
+              "choices": ["Auto", "Newest", "RX 6000 build"]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "key": "Detail",
+      "icon": "E790",
+      "settings": true,
+      "sections": [
+        {
+          "title": "Textures and world",
+          "rows": [
+            {
+              "key": "D_texture_detail",
+              "kind": "combo",
+              "base": "Profile",
+              "choices": ["Profile", "★ full", "1 level down", "2 levels down"]
+            },
+            {
+              "key": "D_texture_streaming_quality",
+              "kind": "seg",
+              "base": "Profile",
+              "choices": ["Profile", "low", "medium", "high"]
+            },
+            {
+              "key": "D_lod_scale",
+              "kind": "seg",
+              "base": "Profile",
+              "choices": ["Profile", "0.5", "0.75", "1", "★ 1.5"]
+            },
+            {
+              "key": "DrawDistance",
+              "kind": "seg",
+              "base": "100%",
+              "choices": ["100%", "90%", "75%", "60%", "50%"]
+            },
+            {
+              "key": "CrowdDensity",
+              "kind": "seg",
+              "base": "100%",
+              "choices": ["100%", "75%", "50%", "25%", "0%"]
+            },
+            {
+              "key": "TrafficDensity",
+              "kind": "seg",
+              "base": "100%",
+              "choices": ["100%", "75%", "50%", "25%", "0%"]
+            },
+            {
+              "key": "D_grass_lod",
+              "kind": "seg",
+              "base": "Profile",
+              "choices": ["Profile", "0.25", "0.5", "1", "★ 1.5"]
+            },
+            {
+              "key": "D_small_cull_threshold",
+              "kind": "seg",
+              "base": "Profile",
+              "choices": ["Profile", "★ 0", "1", "2", "4"]
+            }
+          ]
+        },
+        {
+          "title": "Lighting and shadows",
+          "rows": [
+            {
+              "key": "D_directional_shadow_quality",
+              "kind": "seg",
+              "base": "Profile",
+              "choices": ["Profile", "low", "medium", "high"]
+            },
+            {
+              "key": "ShadowDistance",
+              "kind": "seg",
+              "base": "Auto",
+              "choices": ["Auto", "low"]
+            },
+            {
+              "key": "ShadowCascades",
+              "kind": "seg",
+              "base": "Auto",
+              "choices": ["Auto", "1", "2", "3"]
+            },
+            {
+              "key": "D_reflection_quality",
+              "kind": "seg",
+              "base": "Profile",
+              "choices": ["Profile", "low", "medium", "high", "ultra"]
+            },
+            {
+              "key": "D_global_illumination_quality",
+              "kind": "seg",
+              "base": "Profile",
+              "choices": ["Profile", "low", "medium", "★ high"]
+            },
+            {
+              "key": "D_full_size_glass",
+              "kind": "seg",
+              "base": "Profile",
+              "choices": ["Profile", "off", "on"]
+            },
+            {
+              "key": "D_full_size_water",
+              "kind": "seg",
+              "base": "Profile",
+              "choices": ["Profile", "off", "on"]
+            },
+            {
+              "key": "D_rt_directional_shadows",
+              "kind": "seg",
+              "base": "Profile",
+              "choices": ["Profile", "low", "medium", "high"]
+            },
+            {
+              "key": "D_rt_dynamic_shadows",
+              "kind": "seg",
+              "base": "Profile",
+              "choices": ["Profile", "off", "★ on"]
+            }
+          ]
+        },
+        {
+          "title": "Effects",
+          "rows": [
+            {
+              "key": "D_volumetrics_quality",
+              "kind": "seg",
+              "base": "Profile",
+              "choices": ["Profile", "low", "medium", "high"]
+            },
+            {
+              "key": "D_particle_quality",
+              "kind": "seg",
+              "base": "Profile",
+              "choices": ["Profile", "low", "medium", "high"]
+            },
+            {
+              "key": "D_hair_gpu_memory_budget",
+              "kind": "seg",
+              "base": "Profile",
+              "choices": ["Profile", "low", "medium", "high"]
+            },
+            {
+              "key": "WeatherFix",
+              "kind": "toggle",
+              "base": "On",
+              "choices": ["Off", "On"]
+            },
+            {
+              "key": "RainFix",
+              "kind": "toggle",
+              "base": "On",
+              "choices": ["Off", "On"]
+            }
+          ]
+        },
+        {
+          "title": "Camera and picture",
+          "rows": [
+            {
+              "key": "D_motion_blur",
+              "kind": "seg",
+              "base": "Profile",
+              "choices": ["Profile", "off", "on"]
+            },
+            {
+              "key": "Vignette",
+              "kind": "toggle",
+              "base": "Off",
+              "choices": ["Off", "On"]
+            },
+            {
+              "key": "DepthOfField",
+              "kind": "toggle",
+              "base": "Off",
+              "choices": ["Off", "On"]
+            },
+            {
+              "key": "SpeckleFilter",
+              "kind": "toggle",
+              "base": "Off",
+              "choices": ["Off", "On"]
+            },
+            {
+              "key": "HeatHaze",
+              "kind": "toggle",
+              "base": "Off",
+              "choices": ["On", "Off"]
+            },
+            {
+              "key": "D_upscaler_sharpening",
+              "kind": "slider",
+              "base": "Profile",
+              "choices": ["Profile", "off", "0.1", "0.2", "0.3", "0.4", "0.5", "0.6", "0.7", "0.8", "0.9", "1.0"]
+            },
+            {
+              "key": "D_exposure",
+              "kind": "slider",
+              "base": "Profile",
+              "choices": ["Profile", "-1.0", "-0.75", "-0.5", "-0.25", "0.0", "+0.25", "+0.5", "+0.75", "+1.0"]
+            }
+          ]
+        },
+        {
+          "title": "Lighting & effects",
+          "rows": [
+            {
+              "key": "LensEffects",
+              "kind": "seg",
+              "base": "Native",
+              "choices": ["Native", "Soft", "Custom"]
+            },
+            {
+              "key": "D_lens_flare_intensity",
+              "kind": "slider",
+              "base": "Profile",
+              "choices": ["Profile", "0.0", "0.05", "0.1", "0.15", "0.2", "0.25", "0.3", "0.35", "0.4", "0.45", "0.5", "0.55", "0.6", "0.65", "0.7", "0.75", "0.8", "0.85", "0.9", "0.95", "1.0"]
+            },
+            {
+              "key": "StarburstStrength",
+              "kind": "slider",
+              "base": "100%",
+              "choices": ["0%", "5%", "10%", "15%", "20%", "25%", "30%", "35%", "40%", "45%", "50%", "55%", "60%", "65%", "70%", "75%", "80%", "85%", "90%", "95%", "100%"]
+            },
+            {
+              "key": "GhostStrength",
+              "kind": "slider",
+              "base": "100%",
+              "choices": ["0%", "5%", "10%", "15%", "20%", "25%", "30%", "35%", "40%", "45%", "50%", "55%", "60%", "65%", "70%", "75%", "80%", "85%", "90%", "95%", "100%"]
+            },
+            {
+              "key": "LensBloom",
+              "kind": "seg",
+              "base": "Native",
+              "choices": ["Native", "Soft"]
+            },
+            {
+              "key": "LensPrecision",
+              "kind": "seg",
+              "base": "Default",
+              "choices": ["Default", "Glare", "Bloom", "Both"]
+            },
+            {
+              "key": "LensExposure",
+              "kind": "combo",
+              "base": "Default",
+              "choices": ["Default", "Stabilize transitions", "Upscaler auto exposure", "Both"]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "key": "Frame generation",
+      "icon": "E916",
+      "settings": true,
+      "sections": [
+        {
+          "title": "Frame generation",
+          "rows": [
+            {
+              "key": "FrameGen",
+              "kind": "combo",
+              "base": "Off",
+              "choices": ["Off", "FSR 2x", "XeSS 2x", "XeSS 3x", "XeSS 4x", "XeSS 3x (OptiScaler)", "XeSS 4x (OptiScaler)", "XeSS 5x (AMD-NR)", "XeSS 6x (AMD-NR)", "ANR 2x (OptiScaler)", "ANR 3x (OptiScaler)", "ANR 4x (OptiScaler)"]
+            },
+            {
+              "key": "FsrFgPacing",
+              "kind": "seg",
+              "base": "Auto",
+              "choices": ["Auto", "AMD driver", "Jaxe"]
+            },
+            {
+              "key": "AntiLag",
+              "kind": "toggle",
+              "base": "On",
+              "choices": ["Off", "On"]
+            }
+          ]
+        },
+        {
+          "title": "AMD-NR multi-frame generation (XeSS 2x-6x / FSR 2x)",
+          "rows": [
+            {
+              "key": "AmdNrFgMode",
+              "kind": "combo",
+              "base": "Off",
+              "choices": ["Off", "XeFG 2x", "XeFG 3x", "XeFG 4x", "XeFG 5x", "XeFG 6x", "FSR-FG 2x"]
+            },
+            {
+              "key": "AmdNrDynamicMfg",
+              "kind": "toggle",
+              "base": "Off",
+              "choices": ["Off", "On"]
+            },
+            {
+              "key": "AmdNrMfgTargetFps",
+              "kind": "combo",
+              "base": "Auto",
+              "choices": ["Auto", "60", "90", "120", "144", "165", "180", "240"]
+            },
+            {
+              "key": "AmdNrFgPacing",
+              "kind": "combo",
+              "base": "Auto",
+              "choices": ["Auto", "Low latency", "Smooth (Extra pacing)"]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "key": "Neural",
+      "icon": "E950",
+      "settings": true,
+      "sections": [
+        {
+          "title": "Quick setup",
+          "rows": [
+            {
+              "key": "AmdNrQuickNr",
+              "kind": "combo",
+              "base": "Off",
+              "choices": ["Off", "On"]
+            },
+            {
+              "key": "AmdNrQuickPreset",
+              "kind": "seg",
+              "base": "Balanced",
+              "choices": ["Quality", "Balanced", "Low latency", "Custom"]
+            }
+          ]
+        },
+        {
+          "title": "Neural rendering: picture",
+          "rows": [
+            {
+              "key": "AmdNrRuntime",
+              "kind": "combo",
+              "base": "Off",
+              "choices": ["Off", "Auto", "Mochi (Direct D3D12 ACO)", "lmxxf", "Daniel NeuralHub"]
+            },
+            {
+              "key": "AmdNrStyle",
+              "kind": "combo",
+              "base": "Auto",
+              "choices": ["Auto", "Standard", "Natural", "Cinematic", "Balanced Cinema", "Full Look"]
+            },
+            {
+              "key": "AmdNrPlacement",
+              "kind": "combo",
+              "base": "Before upscaling (Faster)",
+              "choices": ["Before upscaling (Faster)", "After upscaling (Sharper)"]
+            },
+            {
+              "key": "AmdNrPasses",
+              "kind": "seg",
+              "base": "1",
+              "choices": ["1", "2", "3"]
+            },
+            {
+              "key": "AmdNrWorkingScale",
+              "kind": "combo",
+              "base": "Auto",
+              "choices": ["Auto", "100%", "85%", "75%", "67%", "50%"]
+            },
+            {
+              "key": "AmdNrFinalImage",
+              "kind": "combo",
+              "base": "Off (Recommended)",
+              "choices": ["Off (Recommended)", "On"]
+            },
+            {
+              "key": "AmdNrIntensity",
+              "kind": "combo",
+              "base": "Auto",
+              "choices": ["Auto", "0.25", "0.50", "0.75", "1.00", "1.25"]
+            },
+            {
+              "key": "AmdNrTemporal",
+              "kind": "combo",
+              "base": "0.65",
+              "choices": ["Auto", "0.35", "0.50", "0.65", "0.80", "0.95"]
+            }
+          ]
+        },
+        {
+          "title": "Neural rendering: protection and speed",
+          "rows": [
+            {
+              "key": "AmdNrSkinProtect",
+              "kind": "toggle",
+              "base": "On",
+              "choices": ["On", "Off"]
+            },
+            {
+              "key": "AmdNrSkinIndep",
+              "kind": "toggle",
+              "base": "On",
+              "choices": ["On", "Off"]
+            },
+            {
+              "key": "AmdNrHaloGuard",
+              "kind": "seg",
+              "base": "Auto",
+              "choices": ["Auto", "Off", "0.50", "0.65", "0.75"]
+            },
+            {
+              "key": "AmdNrInterleave",
+              "kind": "seg",
+              "base": "Off",
+              "choices": ["Off", "On (Faster)", "Adaptive"]
+            },
+            {
+              "key": "AmdNrChainedHist",
+              "kind": "seg",
+              "base": "Auto",
+              "choices": ["Auto", "On", "Off"]
+            },
+            {
+              "key": "AmdNrFastMode",
+              "kind": "seg",
+              "base": "Auto",
+              "choices": ["Auto", "On", "Off"]
+            },
+            {
+              "key": "AmdNrDynamicRes",
+              "kind": "toggle",
+              "base": "Off",
+              "choices": ["Off", "On"]
+            }
+          ]
+        },
+        {
+          "title": "Extras: FSR 4 Fast, lighting and look",
+          "rows": [
+            {
+              "key": "AmdNrFsr4Fast",
+              "kind": "combo",
+              "base": "Off (Stock)",
+              "choices": ["Off (Stock)", "Exact", "Lossy", "Exact Experimental", "Lossy Experimental"]
+            },
+            {
+              "key": "AmdNrRtgi",
+              "kind": "seg",
+              "base": "Off",
+              "choices": ["Off", "Low", "Medium", "High"]
+            },
+            {
+              "key": "AmdNrGi",
+              "kind": "seg",
+              "base": "Off",
+              "choices": ["Off", "Low", "Medium", "High"]
+            },
+            {
+              "key": "AmdNrLook",
+              "kind": "combo",
+              "base": "Off",
+              "choices": ["Off", "Auto", "Subtle", "Balanced", "Vivid"]
+            },
+            {
+              "key": "AmdNrNeuralLight",
+              "kind": "seg",
+              "base": "Auto",
+              "choices": ["Auto", "On", "Off"]
+            }
+          ]
+        },
+        {
+          "title": "Setup: AMD-NR suite, menu key and proxy",
+          "rows": [
+            {
+              "key": "AmdNrEnabled",
+              "kind": "toggle",
+              "base": "Off",
+              "choices": ["Off", "On"]
+            },
+            {
+              "key": "AmdNrProxy",
+              "kind": "combo",
+              "base": "winmm.dll",
+              "choices": ["winmm.dll", "dxgi.dll", "d3d12.dll", "winhttp.dll", "version.dll"]
+            },
+            {
+              "key": "AmdNrMenuKey",
+              "kind": "combo",
+              "base": "Home (default)",
+              "choices": ["Home (default)", "Insert", "End", "Page Up", "Page Down", "F11", "F12", "Pause"]
+            },
+            {
+              "key": "AmdNrSpoofing",
+              "kind": "combo",
+              "base": "Off (Recommended)",
+              "choices": ["Off (Recommended)", "Auto"]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "key": "Frame warp",
+      "icon": "E7C1",
+      "settings": true,
+      "sections": [
+        {
+          "title": "Frame warp",
+          "rows": [
+            {
+              "key": "FwOn",
+              "kind": "toggle",
+              "base": "Off",
+              "choices": ["Off", "On"]
+            },
+            {
+              "key": "FwWithFg",
+              "kind": "toggle",
+              "base": "Off",
+              "choices": ["Off", "On"]
+            }
+          ]
+        },
+        {
+          "title": "Screen edges and strength",
+          "rows": [
+            {
+              "key": "FwEdge",
+              "kind": "seg",
+              "base": "Inpaint",
+              "choices": ["Inpaint", "Stretch", "Mirror", "Fade", "Black"]
+            },
+            {
+              "key": "FwSmooth",
+              "kind": "seg",
+              "base": "35%",
+              "choices": ["0%", "20%", "35%", "50%", "70%"]
+            },
+            {
+              "key": "FwPad",
+              "kind": "combo",
+              "base": "200",
+              "choices": ["Off", "120", "160", "200", "260", "320"]
+            },
+            {
+              "key": "FwOverscan",
+              "kind": "combo",
+              "base": "4%",
+              "choices": ["0%", "2%", "4%", "6%", "8%", "10%"]
+            },
+            {
+              "key": "FwStrength",
+              "kind": "combo",
+              "base": "100%",
+              "choices": ["50%", "75%", "90%", "100%", "110%", "125%"]
+            },
+            {
+              "key": "FwMaxDeg",
+              "kind": "seg",
+              "base": "6",
+              "choices": ["2", "4", "6", "10", "15"]
+            },
+            {
+              "key": "FwFov",
+              "kind": "combo",
+              "base": "70",
+              "choices": ["55", "60", "65", "70", "75", "80", "90"]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "key": "Controls",
+      "icon": "E7FC",
+      "settings": true,
+      "sections": [
+        {
+          "title": "Input",
+          "rows": [
+            {
+              "key": "Controls",
+              "kind": "combo",
+              "base": "Auto",
+              "choices": ["Auto", "Mouse and keyboard", "Controller only", "Steam Controller Support"]
+            },
+            {
+              "key": "Prompts",
+              "kind": "seg",
+              "base": "Auto",
+              "choices": ["Auto", "Keyboard", "PlayStation", "Xbox"]
+            },
+            {
+              "key": "FirstPerson",
+              "kind": "toggle",
+              "base": "Off",
+              "choices": ["Off", "On"]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "key": "Mods",
+      "icon": "E74C",
+      "settings": true,
+      "sections": [
+        {
+          "title": "Mods and content",
+          "rows": [
+            {
+              "key": "ModMenu",
+              "kind": "toggle",
+              "base": "Off",
+              "choices": ["Off", "On"]
+            },
+            {
+              "key": "Kerosene",
+              "kind": "toggle",
+              "base": "Off",
+              "choices": ["Off", "On"]
+            },
+            {
+              "key": "Multiplayer",
+              "kind": "toggle",
+              "base": "Off",
+              "choices": ["Off", "On"]
+            },
+            {
+              "key": "Mods",
+              "kind": "toggle",
+              "base": "On",
+              "choices": ["Off", "On"]
+            },
+            {
+              "key": "Ultimate",
+              "kind": "toggle",
+              "base": "On",
+              "choices": ["Off", "On"]
+            },
+            {
+              "key": "FixOwnOpti",
+              "kind": "toggle",
+              "base": "On",
+              "choices": ["On", "Off"]
+            }
+          ]
+        },
+        {
+          "title": "Community mods",
+          "rows": [
+            {
+              "key": "AddProne",
+              "kind": "toggle",
+              "base": "On",
+              "choices": ["Off", "On"]
+            },
+            {
+              "key": "AddEmotes",
+              "kind": "toggle",
+              "base": "Off",
+              "choices": ["Off", "On"]
+            },
+            {
+              "key": "AddContractor",
+              "kind": "toggle",
+              "base": "Off",
+              "choices": ["Off", "On"]
+            },
+            {
+              "key": "AddProtagonist",
+              "kind": "toggle",
+              "base": "Off",
+              "choices": ["Off", "On"]
+            },
+            {
+              "key": "AddLeonida",
+              "kind": "toggle",
+              "base": "Off",
+              "choices": ["Off", "On"]
+            },
+            {
+              "key": "AddPandaMart",
+              "kind": "toggle",
+              "base": "Off",
+              "choices": ["Off", "On"]
+            },
+            {
+              "key": "AddHustling",
+              "kind": "toggle",
+              "base": "Off",
+              "choices": ["Off", "On"]
+            },
+            {
+              "key": "AddGarage",
+              "kind": "toggle",
+              "base": "Off",
+              "choices": ["Off", "On"]
+            },
+            {
+              "key": "AddViceNet",
+              "kind": "toggle",
+              "base": "Off",
+              "choices": ["Off", "On"]
+            },
+            {
+              "key": "AddAutoUpdate",
+              "kind": "toggle",
+              "base": "Off",
+              "choices": ["Off", "On"]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "key": "System",
+      "icon": "E713",
+      "settings": true,
+      "sections": [
+        {
+          "title": "Launcher",
+          "rows": [
+            {
+              "key": "Theme",
+              "kind": "swatch",
+              "base": "Red",
+              "choices": ["Purple", "Red", "Midnight", "Santos", "Gold", "Synth", "Slate"]
+            },
+            {
+              "key": "Language",
+              "kind": "combo",
+              "base": "English",
+              "choices": ["English", "Español (Spanish)", "Português (Portuguese)", "Français (French)", "Русский (Russian)", "Deutsch (German)", "Türkçe (Turkish)", "简体中文 (Chinese Simplified)", "繁體中文 (Chinese Traditional)", "한국어 (Korean)", "日本語 (Japanese)"]
+            },
+            {
+              "key": "UiScale",
+              "kind": "combo",
+              "base": "Auto",
+              "choices": ["Auto", "75%", "85%", "100%", "115%", "125%", "150%"]
+            },
+            {
+              "key": "AutoHideHelp",
+              "kind": "toggle",
+              "base": "Off",
+              "choices": ["Off", "On"]
+            },
+            {
+              "key": "DiscordPresence",
+              "kind": "toggle",
+              "base": "On",
+              "choices": ["Off", "On"]
+            }
+          ]
+        },
+        {
+          "title": "Game window and overlay",
+          "rows": [
+            {
+              "key": "Window",
+              "kind": "combo",
+              "base": "Borderless",
+              "choices": ["Borderless", "Fullscreen", "Windowed", "Borderless (No Signal fix)"]
+            },
+            {
+              "key": "Overlay",
+              "kind": "toggle",
+              "base": "Off",
+              "choices": ["Off", "On"]
+            },
+            {
+              "key": "OverlayCorner",
+              "kind": "seg",
+              "base": "Top left",
+              "choices": ["Top left", "Top right", "Bottom left", "Bottom right"]
+            },
+            {
+              "key": "Intro",
+              "kind": "seg",
+              "base": "Skip",
+              "choices": ["Skip", "Play"]
+            }
+          ]
+        },
+        {
+          "title": "Shaders",
+          "rows": [
+            {
+              "key": "Compile",
+              "kind": "seg",
+              "base": "Smooth",
+              "choices": ["Complete", "Smooth"]
+            },
+            {
+              "key": "CompileThreads",
+              "kind": "seg",
+              "base": "Auto",
+              "choices": ["Auto", "Max", "Fewer", "Few"]
+            },
+            {
+              "key": "ShaderOptimizer",
+              "kind": "combo",
+              "base": "Auto",
+              "choices": ["Auto", "Original", "Split Joins", "PLACE", "Combined"]
+            },
+            {
+              "key": "WaveWidth",
+              "kind": "seg",
+              "base": "Auto",
+              "choices": ["Auto", "32", "64"]
+            }
+          ]
+        },
+        {
+          "title": "Diagnostics",
+          "rows": [
+            {
+              "key": "CrashData",
+              "kind": "seg",
+              "base": "Off",
+              "choices": ["Off", "Next game", "On"]
+            },
+            {
+              "key": "DebugMode",
+              "kind": "toggle",
+              "base": "Off",
+              "choices": ["Off", "On"]
+            },
+            {
+              "key": "CrashReports",
+              "kind": "seg",
+              "base": "Ask",
+              "choices": ["Ask", "Always", "Never"]
+            },
+            {
+              "key": "Extra",
+              "kind": "text",
+              "base": "",
+              "choices": []
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "key": "Tools",
+      "icon": "E90F",
+      "settings": false,
+      "heading": "nav.grpMore",
+      "sections": []
+    },
+    {
+      "key": "Changelog",
+      "icon": "E81C",
+      "settings": false,
+      "sections": []
+    },
+    {
+      "key": "Fixes",
+      "icon": "EBE8",
+      "settings": false,
+      "sections": []
+    }
+  ],
+  "tools": [
+    {
+      "group": "Saves",
+      "icon": "E77B",
+      "name": "Save Profiles"
+    },
+    {
+      "group": "Settings",
+      "icon": "E890",
+      "name": "Preview Launch"
+    },
+    {
+      "group": "Settings",
+      "icon": "E777",
+      "name": "Resume Previous Launch"
+    },
+    {
+      "group": "Settings",
+      "icon": "E898",
+      "name": "Export Bindings"
+    },
+    {
+      "group": "Settings",
+      "icon": "E8B5",
+      "name": "Import Bindings"
+    },
+    {
+      "group": "Shaders",
+      "icon": "E945",
+      "name": "Compile Shaders"
+    },
+    {
+      "group": "Settings",
+      "icon": "E8B7",
+      "name": "Portable Profile"
+    },
+    {
+      "group": "Shaders",
+      "icon": "E8B7",
+      "name": "Shader Archive"
+    },
+    {
+      "group": "Shaders",
+      "icon": "E895",
+      "name": "Update Shaders"
+    },
+    {
+      "group": "Shaders",
+      "icon": "E8B7",
+      "name": "Install Local Shaders"
+    },
+    {
+      "group": "Shaders",
+      "icon": "E7A7",
+      "name": "Roll Back Shaders"
+    },
+    {
+      "group": "Shaders",
+      "icon": "EDA2",
+      "name": "Cache Storage"
+    },
+    {
+      "group": "Mods and add-ons",
+      "icon": "E74D",
+      "name": "Delete Mod"
+    },
+    {
+      "group": "Mods and add-ons",
+      "icon": "E8FD",
+      "name": "Mod Order"
+    },
+    {
+      "group": "Shaders",
+      "icon": "E73E",
+      "name": "Repair Pipelines"
+    },
+    {
+      "group": "Shaders",
+      "icon": "E90F",
+      "name": "Fix Shaders"
+    },
+    {
+      "group": "Shaders",
+      "icon": "E8B7",
+      "name": "Shader Cache Folder"
+    },
+    {
+      "group": "Saves",
+      "icon": "E8B5",
+      "name": "Import Saves from Other Launchers"
+    },
+    {
+      "group": "Saves",
+      "icon": "E777",
+      "name": "Restore Save Backup"
+    },
+    {
+      "group": "Saves",
+      "icon": "E8B5",
+      "name": "Import Save Folder"
+    },
+    {
+      "group": "Saves",
+      "icon": "E7B8",
+      "name": "Import Save"
+    },
+    {
+      "group": "Saves",
+      "icon": "E728",
+      "name": "Load Save Preset"
+    },
+    {
+      "group": "Saves",
+      "icon": "E7A7",
+      "name": "Reset Game Settings"
+    },
+    {
+      "group": "Settings",
+      "icon": "EDE1",
+      "name": "Export Settings"
+    },
+    {
+      "group": "Settings",
+      "icon": "E8E5",
+      "name": "Import Settings"
+    },
+    {
+      "group": "Settings",
+      "icon": "E72C",
+      "name": "Reset All Settings"
+    },
+    {
+      "group": "Settings",
+      "icon": "EC4A",
+      "name": "Start Benchmark Preset"
+    },
+    {
+      "group": "Settings",
+      "icon": "E71B",
+      "name": "Create Desktop Shortcut"
+    },
+    {
+      "group": "Settings",
+      "icon": "E8C8",
+      "name": "Copy Launch Info"
+    },
+    {
+      "group": "Mods and add-ons",
+      "icon": "E8B7",
+      "name": "Open Mods Folder"
+    },
+    {
+      "group": "Mods and add-ons",
+      "icon": "E943",
+      "name": "Open VISE Scripts Folder"
+    },
+    {
+      "group": "Mods and add-ons",
+      "icon": "E896",
+      "name": "Get XeSS"
+    },
+    {
+      "group": "Mods and add-ons",
+      "icon": "E896",
+      "name": "Get AMD-NR Suite"
+    },
+    {
+      "group": "Mods and add-ons",
+      "icon": "E896",
+      "name": "Get AMD-NR Mochi"
+    },
+    {
+      "group": "Mods and add-ons",
+      "icon": "E896",
+      "name": "Get AMD-NR Launcher"
+    },
+    {
+      "group": "Mods and add-ons",
+      "icon": "E8B7",
+      "name": "Open AMD-NR Folder"
+    },
+    {
+      "group": "Mods and add-ons",
+      "icon": "E896",
+      "name": "Get ANR FG"
+    },
+    {
+      "group": "Mods and add-ons",
+      "icon": "EC05",
+      "name": "Get Custom Radio"
+    },
+    {
+      "group": "Mods and add-ons",
+      "icon": "E716",
+      "name": "Update Multiplayer"
+    },
+    {
+      "group": "Mods and add-ons",
+      "icon": "E777",
+      "name": "Update VISE"
+    },
+    {
+      "group": "Mods and add-ons",
+      "icon": "E777",
+      "name": "Update Kerosene"
+    },
+    {
+      "group": "Mods and add-ons",
+      "icon": "E7F8",
+      "name": "Update DirectX"
+    },
+    {
+      "group": "Mods and add-ons",
+      "icon": "E7FC",
+      "name": "AMD Fluid Motion Frames"
+    },
+    {
+      "group": "Diagnostics and support",
+      "icon": "E74E",
+      "name": "Save Logs"
+    },
+    {
+      "group": "Diagnostics and support",
+      "icon": "E8A5",
+      "name": "Open Logs"
+    },
+    {
+      "group": "Diagnostics and support",
+      "icon": "ED15",
+      "name": "Send Feedback"
+    },
+    {
+      "group": "Diagnostics and support",
+      "icon": "E8D7",
+      "name": "Tester Key"
+    },
+    {
+      "group": "Diagnostics and support",
+      "icon": "E81C",
+      "name": "Switch Version"
+    },
+    {
+      "group": "Diagnostics and support",
+      "icon": "E895",
+      "name": "Check Updates"
+    }
+  ],
+  "fixes": [
+    {
+      "key": "reticle9000",
+      "icon": "E81D",
+      "switches": [
+        ["JAXE_ASTRA_RETICLE_RELAY", "1"]
+      ],
+      "settings": []
+    },
+    {
+      "key": "reticleWin10",
+      "icon": "E81D",
+      "switches": [
+        ["JAXE_AMD_LEAVE_OUT", "06a8af4c912176a2,d36148c34da53e8c"]
+      ],
+      "settings": []
+    },
+    {
+      "key": "radeonLighting",
+      "icon": "E81D",
+      "switches": [
+        ["JAXE_RADEON_LIGHTING", "1"]
+      ],
+      "settings": []
+    },
+    {
+      "key": "soundCrackle",
+      "icon": "E767",
+      "switches": [
+        ["JAXE_APU_WORKERS", "1"],
+        ["JAXE_DSP_THREAD", "1"],
+        ["JAXE_SOUND_PACERS", "16"]
+      ],
+      "settings": []
+    },
+    {
+      "key": "damageCrash",
+      "icon": "E7BA",
+      "switches": [
+        ["JAXE_HEAP_NONUNIFORM", "on"]
+      ],
+      "settings": []
+    },
+    {
+      "key": "tearing",
+      "icon": "E7BA",
+      "switches": [
+        ["JAXE_VSYNC", "1"]
+      ],
+      "settings": []
+    },
+    {
+      "key": "deviceRemoved",
+      "icon": "E7BA",
+      "switches": [
+        ["JAXE_BARRIER_DEDUP", "0"]
+      ],
+      "settings": []
+    },
+    {
+      "key": "amdCrashAll",
+      "icon": "E7BA",
+      "switches": [],
+      "settings": [
+        ["CrashFix", "On (all AMD cards)", "Auto"]
+      ]
+    },
+    {
+      "key": "freeze16gb",
+      "icon": "E916",
+      "switches": [
+        ["JAXE_LAZY_COMPUTE", "0"]
+      ],
+      "settings": []
+    },
+    {
+      "key": "waterTint",
+      "icon": "E790",
+      "switches": [
+        ["JAXE_ALIAS_SHARE", "0"]
+      ],
+      "settings": []
+    },
+    {
+      "key": "waterBlocks",
+      "icon": "E790",
+      "switches": [
+        ["JAXE_LEAVE_OUT", "11276d0c8bbe180a"]
+      ],
+      "settings": []
+    },
+    {
+      "key": "nvidiaMesh",
+      "icon": "E945",
+      "switches": [
+        ["JAXE_NVIDIA_MESH_GUARD", "1"]
+      ],
+      "settings": []
+    },
+    {
+      "key": "shaderCrash",
+      "icon": "E945",
+      "switches": [],
+      "settings": [
+        ["CompileThreads", "Fewer", "Auto"]
+      ]
+    },
+    {
+      "key": "lowTextures8gb",
+      "icon": "E7F4",
+      "switches": [
+        ["JAXE_STREAM_FLOOR_MB", "3600"]
+      ],
+      "settings": []
+    },
+    {
+      "key": "noMods",
+      "icon": "E943",
+      "switches": [
+        ["JAXE_NO_MODS", "1"]
+      ],
+      "settings": []
+    },
+    {
+      "key": "crashData",
+      "icon": "EBE8",
+      "switches": [],
+      "settings": [
+        ["CrashData", "On", "Off"]
+      ]
+    }
+  ],
+  "switchLists": ["JAXE_LEAVE_OUT"],
+  "keybinds": [
+    {
+      "title": "On foot",
+      "keyWidth": 170,
+      "keys": [
+        ["W A S D / Mouse", "Move / Look"],
+        ["Left / Right Mouse", "Shoot / Aim"],
+        ["Shift", "Sprint"],
+        ["Space", "Jump / Climb"],
+        ["Ctrl", "Crouch / Stealth"],
+        ["R (or X)", "Reload / Melee"],
+        ["Q", "Cover"],
+        ["E", "Interact / Talk"],
+        ["F", "Enter vehicle"],
+        ["Tab (hold)", "Weapon wheel"],
+        ["C / Middle Mouse", "Look behind"],
+        ["Caps Lock / Mouse 4", "Focus / Special (LS + RS)"],
+        ["V", "Camera: Near -> Far -> First Person -> Near"]
+      ]
+    },
+    {
+      "title": "In a vehicle",
+      "keyWidth": 170,
+      "keys": [
+        ["W / S / A D", "Gas / Brake-Reverse / Steer"],
+        ["Space", "Handbrake"],
+        ["F", "Leave vehicle"],
+        ["H", "Horn"],
+        ["Z", "Radio (Left Arrow or 3 too)"],
+        ["Left / Right Mouse", "Vehicle weapons (bumpers)"],
+        ["Shift / Ctrl", "Lean forward / back"],
+        ["Backspace", "B button (vehicle action)"],
+        ["Aircraft", "W / S throttle, A / D yaw, Num8 / Num5 nose, Num4 / Num6 roll, G gear, Mouse1 or Space fire"]
+      ]
+    },
+    {
+      "title": "Everywhere",
+      "keyWidth": 170,
+      "keys": [
+        ["Esc / M", "Pause menu / Map"],
+        ["Up Arrow / 1", "Phone"],
+        ["Down Arrow / 2", "D-pad down"],
+        ["Right Arrow / E / 4", "D-pad right"],
+        ["Enter / Backspace", "Accept / Back"],
+        ["Alt (hold)", "Mouse moves the right stick (lockpicking, carjacking, fishing)"],
+        ["I J K L", "Right stick by keys"]
+      ]
+    },
+    {
+      "title": "Safe drilling and light revs",
+      "keyWidth": 100,
+      "keys": [
+        ["O", "Hold the letter O for half throttle while driving or 50% RT on foot."],
+        ["O + 9 / 0", "Keep holding O. Press 9 for less or 0 for more."],
+        ["U + 7 / 8", "Hold U for 50% LT. Press 7 for less or 8 for more."],
+        ["G", "Full RT to hook the cable when the drill is detected."],
+        ["F10", "Check Light RT and Light LT in Controls. Older setups may have unbound keys."]
+      ]
+    },
+    {
+      "title": "jaxe keys",
+      "keyWidth": 170,
+      "keys": [
+        ["F10", "In-game settings and key rebinding"],
+        ["F1", "Performance panel (Full -> Compact -> Strip -> FPS only -> Off)"],
+        ["Shift + 2", "Copy the current frame (panel included) to the clipboard"],
+        ["F7", "FasterMP server browser (when enabled)"],
+        ["F11", "Mouse capture toggle"],
+        ["Alt + Enter", "Fullscreen / Window"]
+      ]
+    },
+    {
+      "title": "Launcher hotkeys",
+      "keyWidth": 170,
+      "keys": [
+        ["1-7", "Switch tabs"],
+        ["Ctrl + Tab", "Cycle tabs"],
+        ["F5 / Ctrl + Enter", "Launch (PLAY - F5)"],
+        ["Ctrl + F", "Search settings"],
+        ["Esc", "Clear search / Close"]
+      ]
+    }
+  ],
+  "switches": [
+    {
+      "name": "JAXE_POLARIS_AUTO",
+      "example": "0",
+      "unset": "",
+      "generations": ["Polaris"]
+    },
+    {
+      "name": "JAXE_FRAME_RATE",
+      "example": "60",
+      "unset": ""
+    },
+    {
+      "name": "JAXE_RESOLUTION",
+      "example": "2560x1440",
+      "unset": ""
+    },
+    {
+      "name": "JAXE_UPSCALER",
+      "example": "fsr",
+      "unset": ""
+    },
+    {
+      "name": "JAXE_UPSCALER_SCALE",
+      "example": "0.6667",
+      "unset": ""
+    },
+    {
+      "name": "JAXE_FSR_VERSION",
+      "example": "3.1",
+      "unset": ""
+    },
+    {
+      "name": "JAXE_FRAME_GENERATION",
+      "example": "2x",
+      "unset": ""
+    },
+    {
+      "name": "JAXE_FRAME_GENERATOR",
+      "example": "fsr",
+      "unset": ""
+    },
+    {
+      "name": "JAXE_FSR_FG_VERSION",
+      "example": "3.1",
+      "unset": ""
+    },
+    {
+      "name": "JAXE_XESS_FG",
+      "example": "2",
+      "unset": ""
+    },
+    {
+      "name": "JAXE_ANTILAG2",
+      "example": "1",
+      "unset": "0"
+    },
+    {
+      "name": "JAXE_REFLEX",
+      "example": "off",
+      "unset": ""
+    },
+    {
+      "name": "JAXE_EVEN_PACING",
+      "example": "1",
+      "unset": "0"
+    },
+    {
+      "name": "JAXE_DISPLAY_MODE",
+      "example": "borderless",
+      "unset": ""
+    },
+    {
+      "name": "JAXE_BORDERLESS",
+      "example": "1",
+      "unset": ""
+    },
+    {
+      "name": "JAXE_BORDERLESS_SHORT",
+      "example": "1",
+      "unset": "0"
+    },
+    {
+      "name": "JAXE_NO_TEARING",
+      "example": "1",
+      "unset": "0"
+    },
+    {
+      "name": "JAXE_PRESENT_CAP",
+      "example": "1",
+      "unset": ""
+    },
+    {
+      "name": "JAXE_BATCH_SIGNALS",
+      "example": "1",
+      "unset": ""
+    },
+    {
+      "name": "JAXE_PIECES_DIRECT",
+      "example": "1",
+      "unset": ""
+    },
+    {
+      "name": "JAXE_PRIORITY_BOOST",
+      "example": "keep",
+      "unset": ""
+    },
+    {
+      "name": "JAXE_D3D12_BACKGROUND",
+      "example": "0",
+      "unset": ""
+    },
+    {
+      "name": "JAXE_COLD_SKIP",
+      "example": "0",
+      "unset": ""
+    },
+    {
+      "name": "JAXE_MOTION_DENOISE",
+      "example": "1",
+      "unset": ""
+    },
+    {
+      "name": "JAXE_FOG_FIX",
+      "example": "0",
+      "unset": ""
+    },
+    {
+      "name": "JAXE_RADEON_LIGHTING",
+      "example": "0",
+      "unset": "0"
+    },
+    {
+      "name": "JAXE_LIGHTING_MONITOR",
+      "example": "0",
+      "unset": ""
+    },
+    {
+      "name": "JAXE_LIGHTING_SYNC",
+      "example": "1",
+      "unset": ""
+    },
+    {
+      "name": "JAXE_FINAL_GATHER_SYNC",
+      "example": "1",
+      "unset": ""
+    },
+    {
+      "name": "JAXE_LOCAL_SHADOW_ISOLATION",
+      "example": "1",
+      "unset": ""
+    },
+    {
+      "name": "JAXE_LIGHTING_TAA",
+      "example": "1",
+      "unset": ""
+    },
+    {
+      "name": "JAXE_FINAL_GATHER_0",
+      "example": "1",
+      "unset": ""
+    },
+    {
+      "name": "JAXE_FINAL_GATHER_1",
+      "example": "1",
+      "unset": ""
+    },
+    {
+      "name": "JAXE_REFLECTION_PROBES",
+      "example": "1",
+      "unset": ""
+    },
+    {
+      "name": "JAXE_REFLECTION_RULES",
+      "example": "1",
+      "unset": ""
+    },
+    {
+      "name": "JAXE_FIXED_PARITY",
+      "example": "1",
+      "unset": ""
+    },
+    {
+      "name": "JAXE_REFLECTION_SYNC",
+      "example": "1",
+      "unset": ""
+    },
+    {
+      "name": "JAXE_LIGHTING_PROBES",
+      "example": "1",
+      "unset": ""
+    },
+    {
+      "name": "JAXE_LIGHTING_DEEP",
+      "example": "1",
+      "unset": ""
+    },
+    {
+      "name": "JAXE_PROBE_CHAIN",
+      "example": "1",
+      "unset": ""
+    },
+    {
+      "name": "JAXE_PROBE_CHAIN_SYNC",
+      "example": "1",
+      "unset": ""
+    },
+    {
+      "name": "JAXE_KEEP_READBACK",
+      "example": "0",
+      "unset": ""
+    },
+    {
+      "name": "JAXE_RT_MIN_T",
+      "example": "0",
+      "unset": ""
+    },
+    {
+      "name": "JAXE_BARRIER_RANGE_DEDUP",
+      "example": "0",
+      "unset": ""
+    },
+    {
+      "name": "JAXE_RT_FAST_TRACE",
+      "example": "blas",
+      "unset": ""
+    },
+    {
+      "name": "JAXE_RT_NO_UPDATE",
+      "example": "1",
+      "unset": ""
+    },
+    {
+      "name": "JAXE_RT_FAST_BUILD",
+      "example": "1",
+      "unset": ""
+    },
+    {
+      "name": "JAXE_ASTRA_RETICLE_RELAY",
+      "example": "0",
+      "unset": ""
+    },
+    {
+      "name": "JAXE_CORES",
+      "example": "free",
+      "unset": ""
+    },
+    {
+      "name": "JAXE_DSTORAGE_WORKERS",
+      "example": "4",
+      "unset": ""
+    },
+    {
+      "name": "JAXE_HELPER_PRIORITY",
+      "example": "auto",
+      "unset": ""
+    },
+    {
+      "name": "JAXE_SUBMIT_AHEAD_PRIORITY",
+      "example": "highest",
+      "unset": ""
+    },
+    {
+      "name": "JAXE_SUBRENDER_ORDER",
+      "example": "0",
+      "unset": ""
+    },
+    {
+      "name": "JAXE_CPU_BALANCED",
+      "example": "0",
+      "unset": ""
+    },
+    {
+      "name": "JAXE_APU_WORKERS",
+      "example": "1",
+      "unset": ""
+    },
+    {
+      "name": "JAXE_DSP_THREAD",
+      "example": "1",
+      "unset": ""
+    },
+    {
+      "name": "JAXE_SOUND_PACERS",
+      "example": "16",
+      "unset": ""
+    },
+    {
+      "name": "JAXE_XMA_THREADS",
+      "example": "2",
+      "unset": ""
+    },
+    {
+      "name": "JAXE_SHADER_OPT",
+      "example": "16716031",
+      "unset": ""
+    },
+    {
+      "name": "JAXE_RADIO_SCROLL",
+      "example": "0",
+      "unset": ""
+    },
+    {
+      "name": "JAXE_VSYNC",
+      "example": "1",
+      "unset": "0"
+    },
+    {
+      "name": "JAXE_CONTROLS",
+      "example": "mnk",
+      "unset": ""
+    },
+    {
+      "name": "JAXE_MNK",
+      "example": "0",
+      "unset": "1"
+    },
+    {
+      "name": "JAXE_PROMPTS",
+      "example": "keys",
+      "unset": ""
+    },
+    {
+      "name": "JAXE_FIRST_PERSON",
+      "example": "on",
+      "unset": ""
+    },
+    {
+      "name": "JAXE_HDR",
+      "example": "1",
+      "unset": "0"
+    },
+    {
+      "name": "JAXE_HDR_PAPER_WHITE",
+      "example": "200",
+      "unset": ""
+    },
+    {
+      "name": "JAXE_STREAM_AUTO",
+      "example": "1",
+      "unset": "0"
+    },
+    {
+      "name": "JAXE_STREAM_FLOOR_MB",
+      "example": "3600",
+      "unset": ""
+    },
+    {
+      "name": "JAXE_CARD_BUDGET_MB",
+      "example": "7000",
+      "unset": ""
+    },
+    {
+      "name": "JAXE_SHADER_OPT",
+      "example": "200959",
+      "unset": ""
+    },
+    {
+      "name": "JAXE_GPU_UPLOAD",
+      "example": "1",
+      "unset": ""
+    },
+    {
+      "name": "JAXE_UPLOAD_RESERVE_MB",
+      "example": "0",
+      "unset": ""
+    },
+    {
+      "name": "JAXE_OBJECT_DIRECT",
+      "example": "0",
+      "unset": ""
+    },
+    {
+      "name": "JAXE_PIECES_DIRECT",
+      "example": "0",
+      "unset": ""
+    },
+    {
+      "name": "JAXE_FEED_DIRECT",
+      "example": "1",
+      "unset": "1"
+    },
+    {
+      "name": "JAXE_PIPELINE_SMOOTH",
+      "example": "1",
+      "unset": "0"
+    },
+    {
+      "name": "JAXE_PRELOAD_THREADS",
+      "example": "medium",
+      "unset": ""
+    },
+    {
+      "name": "JAXE_LOAD_RESET",
+      "example": "0",
+      "unset": "1"
+    },
+    {
+      "name": "JAXE_HEAP_FIRST_LANE",
+      "example": "1",
+      "unset": ""
+    },
+    {
+      "name": "JAXE_TITLE_PRIO_CLAMP",
+      "example": "1",
+      "unset": ""
+    },
+    {
+      "name": "JAXE_SOUND_THREADS",
+      "example": "1",
+      "unset": ""
+    },
+    {
+      "name": "JAXE_XMA_PRIORITY",
+      "example": "1",
+      "unset": ""
+    },
+    {
+      "name": "JAXE_OPT_FENCE_WAIT",
+      "example": "1",
+      "unset": ""
+    },
+    {
+      "name": "JAXE_UNIFORM_LOADS",
+      "example": "1",
+      "unset": ""
+    },
+    {
+      "name": "JAXE_COHERENT_VIEWS",
+      "example": "1",
+      "unset": ""
+    },
+    {
+      "name": "JAXE_NO_LIVE_QUADS",
+      "example": "auto",
+      "unset": ""
+    },
+    {
+      "name": "JAXE_KILLS_GO_ON",
+      "example": "auto",
+      "unset": ""
+    },
+    {
+      "name": "JAXE_RDNA_FLOAT",
+      "example": "13",
+      "unset": ""
+    },
+    {
+      "name": "JAXE_OPT_VIEW_MIRROR",
+      "example": "1",
+      "unset": ""
+    },
+    {
+      "name": "JAXE_DSTORAGE_PRIORITY",
+      "example": "-1",
+      "unset": "auto"
+    },
+    {
+      "name": "JAXE_DSTORAGE_PARALLEL_READS",
+      "example": "0",
+      "unset": "1"
+    },
+    {
+      "name": "JAXE_DSTORAGE_STORE_ZLIB",
+      "example": "0",
+      "unset": "1"
+    },
+    {
+      "name": "JAXE_DSTORAGE_ZLIB_CAP_MB",
+      "example": "4096",
+      "unset": "8192"
+    },
+    {
+      "name": "JAXE_DSTORAGE_CACHE_GB",
+      "example": "64",
+      "unset": "256"
+    },
+    {
+      "name": "JAXE_KEEP_MIN_FREE_MB",
+      "example": "8192",
+      "unset": "4096"
+    },
+    {
+      "name": "JAXE_MESH_COUNTS",
+      "example": "exact",
+      "unset": ""
+    },
+    {
+      "name": "JAXE_GUARD_MESH_INDIRECT",
+      "example": "1",
+      "unset": "0"
+    },
+    {
+      "name": "JAXE_CABLE_BARRIER",
+      "example": "1",
+      "unset": "0"
+    },
+    {
+      "name": "JAXE_OWNED_SLAB",
+      "example": "1",
+      "unset": "0"
+    },
+    {
+      "name": "JAXE_D3D12_DRED",
+      "example": "1",
+      "unset": ""
+    },
+    {
+      "name": "JAXE_PERF_OVERLAY",
+      "example": "1",
+      "unset": "0"
+    },
+    {
+      "name": "JAXE_NO_MODS",
+      "example": "1",
+      "unset": "0"
+    },
+    {
+      "name": "JAXE_OWNED_ADDONS",
+      "example": "0",
+      "unset": "1"
+    },
+    {
+      "name": "JAXE_VIGNETTE",
+      "example": "on",
+      "unset": "off"
+    },
+    {
+      "name": "JAXE_DOF",
+      "example": "on",
+      "unset": "off"
+    },
+    {
+      "name": "JAXE_WEATHER_FIX",
+      "example": "0",
+      "unset": "1"
+    },
+    {
+      "name": "JAXE_RAIN_FIX",
+      "example": "0",
+      "unset": "1"
+    },
+    {
+      "name": "JAXE_WARM_COMPUTE",
+      "example": "0",
+      "unset": ""
+    },
+    {
+      "name": "JAXE_THEME",
+      "example": "red",
+      "unset": ""
+    }
+  ],
+  "community": "https://fluxer.gg/uP0oB89g"
+}

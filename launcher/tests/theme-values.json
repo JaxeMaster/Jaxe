@@ -1,0 +1,34 @@
+{
+  "color": {
+    "fits": ["#abc", "#A1B2C3", "#a1b2c3d4"],
+    "wrong": ["", "red", "abc", "#ab", "#abcd", "#abcde", "#a1b2c3d", "#a1b2c3d4e", "#ggg", " #abc", "#abc;", "#abc}", "rgb(1 2 3)", "var(--accent)", 5, null, true, ["#abc"]]
+  },
+  "font": {
+    "fits": ["Verdana", "Segoe UI", "Bahnschrift, Verdana, sans-serif", "\"Courier New\", monospace", "'Courier New'", "8514oem", "メイリオ, Yu Gothic", "Iosevka-Term", "कोकिला"],
+    "wrong": ["", " ", ",", "Verdana,", "Verdana,,Arial", "\"\"", "Verdana; color: red", "a}b", "url(x)", "a/b", "a\\b", "a\nb", "@font", "Noto.Sans", "a_b", 12, null]
+  },
+  "gradient": {
+    "fits": [
+      "linear-gradient(red, blue)",
+      "linear-gradient(160deg, #101a33 0%, #2a1840 100%)",
+      "radial-gradient(120% 90% at 85% 110%, rgb(107 51 80 / 50%), transparent 60%), linear-gradient(200deg, #0f1030, #43265a)",
+      "repeating-linear-gradient(45deg, #0000 0 10px, #ffffff08 10px 20px)",
+      "conic-gradient(from 0.25turn, hsl(200, 50%, 20%), hsla(210 50% 10% / 0.5))",
+      "repeating-radial-gradient(circle, color-mix(in srgb, #fff 20%, rgb(0 0 0)), black 20px)",
+      "repeating-conic-gradient(#111 0 25%, #222 0 50%)"
+    ],
+    "wrong": [
+      "", "none", "red", "#123", "url(https://example.org/a.png)", "linear-gradient(red, url(https://example.org/a.png))", "linear-gradient(red, var(--x))",
+      "linear-gradient(red, blue", "linear-gradient(red, blue))", "linear-gradient(red, blue) no-repeat", "linear-gradient(red, blue), ", "linear-gradient(red, blue) linear-gradient(red, blue)",
+      "linear-gradient(red, linear-gradient(red, blue))", "image-set(\"a.png\" 1x)", "linear-gradient(red, blue); color: red", "linear-gradient(red, blue) /* a */", "linear-gradient(red, env(x))",
+      "linear-gradient(red, attr(x))", "-webkit-linear-gradient(red, blue)", "rgb(1 2 3)", "linear-gradient (red, blue)", "linear-gradient(red, (blue))", 3, null
+    ]
+  },
+  "image": {
+    "fits": ["data:image/png;base64,iVBORw0KGgo=", "data:image/jpeg;base64,/9j/4AAQ", "data:image/webp;base64,UklGRg==", "data:image/gif;base64,R0lGODlh"],
+    "wrong": [
+      "", "none", "https://example.org/a.png", "C:\\a.png", "file:///a.png", "data:image/svg+xml;base64,PHN2Zz4=", "data:text/html;base64,PHN2Zz4=", "data:image/png,abc", "data:image/png;base64,",
+      "data:image/png;base64,ab\") , url(\"https://example.org/a.png", "data:image/png;base64,a b", "data:image/png;charset=x;base64,iVBORw0KGgo=", " data:image/png;base64,iVBORw0KGgo=", "DATA:image/png;base64,iVBORw0KGgo=", 1, null
+    ]
+  }
+}

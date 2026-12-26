@@ -1,0 +1,139 @@
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  height: 100%;
+  margin: 0;
+  overflow: hidden;
+}
+
+body {
+  background: var(--bg);
+  color: var(--text);
+  font: var(--weight) var(--size)/calc(1.35 * var(--leading)) var(--font);
+  letter-spacing: var(--letter-spacing);
+  cursor: default;
+  user-select: none;
+}
+
+h1,
+h2,
+h3,
+p,
+ul,
+dl,
+dd {
+  margin: 0;
+  padding: 0;
+  font: inherit;
+}
+
+ul {
+  list-style: none;
+}
+
+button,
+input {
+  margin: 0;
+  color: inherit;
+  font: inherit;
+  letter-spacing: inherit;
+}
+
+button {
+  padding: 0;
+  border: 0;
+  background: none;
+  cursor: pointer;
+}
+
+button:disabled,
+input:disabled {
+  cursor: default;
+}
+
+[aria-disabled="true"] {
+  cursor: default;
+}
+
+[hidden] {
+  display: none !important;
+}
+
+:focus {
+  outline: none;
+}
+
+:focus-visible {
+  outline: var(--focus-width) solid var(--focus);
+  outline-offset: 1px;
+}
+
+::selection {
+  background: var(--solid, var(--accent));
+  color: var(--solidfg, var(--accentfg));
+}
+
+.icon {
+  flex: none;
+  fill: currentColor;
+}
+
+.mono,
+kbd {
+  font-family: var(--mono);
+}
+
+.eyebrow {
+  color: var(--muted);
+  font-size: var(--f13);
+  font-weight: var(--strong);
+}
+
+/* The clear border shows in Windows' contrast themes. */
+.card {
+  border: var(--line-width) solid var(--card-line);
+  border-radius: var(--r3);
+  background: var(--card-fill);
+}
+
+::-webkit-scrollbar {
+  width: 12px;
+  height: 12px;
+}
+
+::-webkit-scrollbar-thumb {
+  border: solid transparent;
+  border-width: 2px 3px;
+  border-radius: calc(var(--round) * 7 / 12);
+  background: var(--scrollbar) padding-box;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background-color: var(--faint);
+}
+
+::-webkit-scrollbar-thumb:active {
+  background-color: var(--accent);
+}
+
+/* For our own styles. theme.ts takes what moves out of the css of a theme. */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation: none !important;
+    transition: none !important;
+  }
+}
+
+:root[data-animations="off"] *,
+:root[data-animations="off"] *::before,
+:root[data-animations="off"] *::after {
+  animation: none !important;
+  transition: none !important;
+}

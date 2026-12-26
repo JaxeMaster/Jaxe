@@ -1,0 +1,53 @@
+/* Windows contrast themes: the system's colours replace the theme's, so marks made of colour need another way. */
+@media (forced-colors: active) {
+  .icon {
+    fill: CanvasText;
+  }
+
+  [aria-checked="true"]:not(.toggle),
+  [aria-selected="true"],
+  [aria-current="page"],
+  [aria-pressed="true"],
+  .marked {
+    outline: 2px solid Highlight;
+    outline-offset: -2px;
+  }
+
+  /* These say something by their fill alone. */
+  .dot,
+  .toggle .toggle-track > .toggle-knob {
+    background: CanvasText;
+    forced-color-adjust: none;
+  }
+
+  .toggle[aria-checked="true"] .toggle-track {
+    border-color: Highlight;
+    background: Highlight;
+    forced-color-adjust: none;
+  }
+
+  .slider::-webkit-slider-runnable-track {
+    background: linear-gradient(90deg, Highlight var(--end), GrayText var(--end));
+    forced-color-adjust: none;
+  }
+
+  .slider::-webkit-slider-thumb {
+    border-color: CanvasText;
+    background: Canvas;
+    forced-color-adjust: none;
+  }
+
+  .swatch,
+  .swatch-dot {
+    forced-color-adjust: none;
+  }
+
+  .check :not(:checked) + .check-box .icon {
+    visibility: hidden;
+  }
+
+  .button:disabled,
+  .play:disabled {
+    color: GrayText;
+  }
+}
