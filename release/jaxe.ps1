@@ -65,7 +65,6 @@ function Use-Engine($hw, $s) {
                 if ($x -and "$x" -notlike 'err:*' -and $x -ne 'hash mismatch' -and (Test-Path -LiteralPath (Join-Path $x 'jaxe-rx6000.exe'))) {
                     Remove-Item -LiteralPath (Join-Path $Bin 'shader-replace-rx6000') -Recurse -Force -ErrorAction SilentlyContinue
                     Copy-Item -Path (Join-Path $x '*') -Destination $Bin -Recurse -Force
-                    Get-ChildItem -LiteralPath $Bin -Recurse -File -Filter '*rx6000*' -ErrorAction SilentlyContinue | Unblock-File -ErrorAction SilentlyContinue
                     [IO.File]::WriteAllText($Rx6000Stamp, $Rx6000Ver)
                     break
                 }
@@ -2725,7 +2724,6 @@ function Install-ViseTree($src, $tag) {
         New-Item -ItemType Directory -Force $new | Out-Null
         Copy-Item -Path (Join-Path $src '*') -Destination $new -Recurse -Force
         Set-Content -LiteralPath (Join-Path $new 'version.txt') $tag
-        Get-ChildItem -LiteralPath $new -Recurse -File | Unblock-File -ErrorAction SilentlyContinue
         if (-not (Test-ViseTree $new)) { throw 'the copy is not whole (an antivirus tool?)' }
         $had = Test-Path -LiteralPath $ViseDir
         if ($had) { [IO.Directory]::Move($ViseDir, $old) }
@@ -3143,7 +3141,6 @@ function Get-Sixm([bool]$fresh = $false) {
         New-Item -ItemType Directory -Force $SixmDir | Out-Null
         Copy-Item -LiteralPath $x $to -Recurse -Force
         Set-Content -LiteralPath (Join-Path $SixmDir 'version.txt') $got
-        Get-ChildItem -LiteralPath $SixmDir -Recurse -File | Unblock-File -ErrorAction SilentlyContinue
         $true
     } catch { $have }
     finally { if (Test-Path -LiteralPath $tmp) { Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue } }
@@ -3213,7 +3210,6 @@ function Install-PackageFiles([string]$destination, [string[]]$sources) {
         foreach ($source in $sources) {
             $name = [IO.Path]::GetFileName($source)
             [IO.File]::Copy($source, "$stage\$name")
-            Unblock-File -LiteralPath "$stage\$name" -ErrorAction SilentlyContinue
         }
         foreach ($source in $sources) {
             $name = [IO.Path]::GetFileName($source)
@@ -3257,7 +3253,6 @@ function Get-Kerosene([bool]$fresh = $false) {
         [void][IO.Directory]::CreateDirectory($new)
         Copy-Item -LiteralPath (Join-Path $x 'mods') $new -Recurse -Force -ErrorAction Stop
         Set-Content -LiteralPath (Join-Path $new 'version.txt') $KeroseneTag -ErrorAction Stop
-        Get-ChildItem -LiteralPath $new -Recurse -File | Unblock-File -ErrorAction SilentlyContinue
         if (!(Test-KeroseneTree $new)) { return (!$fresh -and $have) }
         $had = [IO.Directory]::Exists($KeroseneDir)
         if ($had) {
@@ -3800,7 +3795,6 @@ function Get-OtterRR([bool]$fresh = $false) {
         Remove-Item -LiteralPath $OtterDir -Recurse -Force -ErrorAction SilentlyContinue
         New-Item -ItemType Directory -Force $OtterDir | Out-Null
         Copy-Item -Path (Join-Path $x '*') -Destination $OtterDir -Recurse -Force
-        Get-ChildItem -LiteralPath $OtterDir -Recurse -File -ErrorAction SilentlyContinue | Unblock-File -ErrorAction SilentlyContinue
         Test-OtterRR
     } catch { $false }
     finally { Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue }
@@ -3834,7 +3828,6 @@ $LargeFileFetch = {
         Invoke-WebRequest $Url -OutFile $part -UseBasicParsing -Headers @{ 'User-Agent' = 'jaxe-launcher' } -TimeoutSec $TimeoutSec
         if ((Get-FileHash -LiteralPath $part -Algorithm SHA256).Hash -ne $Sha) { Remove-Item -LiteralPath $part -Force -ErrorAction SilentlyContinue; return 'hash mismatch' }
         Move-Item -LiteralPath $part -Destination $Dest -Force
-        try { Unblock-File -LiteralPath $Dest -ErrorAction SilentlyContinue } catch { }
         'ok'
     } catch {
         Remove-Item -LiteralPath "$Dest.download" -Force -ErrorAction SilentlyContinue
@@ -3955,7 +3948,6 @@ function Install-NeuralPackage($pkg, $archive, $rootDir) {
             if ($pkg.Id -eq 'launcher') {
                 [void][IO.Directory]::CreateDirectory($src)
                 [IO.File]::Copy($archive, "$src\AMDNR-Launcher.exe")
-                Unblock-File -LiteralPath "$src\AMDNR-Launcher.exe" -ErrorAction SilentlyContinue
             } else {
                 Add-Type -AssemblyName System.IO.Compression.FileSystem
                 [IO.Compression.ZipFile]::ExtractToDirectory($archive, $src)
@@ -7324,8 +7316,13 @@ function Start-Compile {
         try { $compileHash = (Get-FileHash -LiteralPath $Exe -Algorithm SHA256 -ErrorAction Stop).Hash }
         catch { Write-Verbose 'Compiler hash unavailable' }
     }
-    try { $p = Start-Process -FilePath $Exe -ArgumentList 'precompile' -WorkingDirectory $Root -PassThru @redirect }
+    try { $p = Start-Process -FilePath $Exe -ArgumentList 'precompile' -WorkingDirectory $Root -PassThru -ErrorAction Stop @redirect }
     catch {
+        $reason = $_.Exception.GetBaseException()
+        if ($reason.NativeErrorCode -eq 1223 -or $reason.HResult -eq 0x800704C7) {
+            Show-Msg (TL 'msg.compileCanceled' 'Shader compilation was canceled. The compiler did not start.') 'OK' 'Information' | Out-Null
+            return
+        }
         Show-Msg "Could not start the shader compiler. Check access to the engine and logs\compile folder. $($_.Exception.Message)" 'OK' 'Warning' | Out-Null
         return
     }
@@ -7498,32 +7495,22 @@ function Write-LauncherDiagnostic([string]$operation, $failure) {
     } catch { Write-Verbose 'Could not save launcher diagnostics' }
 }
 
-function Initialize-LauncherFiles($Root, $Bin) {
-    # Files from a downloaded zip carry Windows' 'from the internet' mark: starting jaxe.exe then asks first, and a
-    # cancelled prompt broke Compile Shaders ('operation was canceled by the user'). Our own files only.
-    foreach ($d in $Bin, (Join-Path $Root 'optiscaler'), (Join-Path $Root 'amdnr')) {
-        if (Test-Path -LiteralPath $d) { Get-ChildItem -LiteralPath $d -Recurse -File -ErrorAction SilentlyContinue | Unblock-File -ErrorAction SilentlyContinue }
-    }
-}
-
 # Give the worker its own function definitions and explicit inputs. Only the STA
 # builds WPF resources. Profiles and Play must see a complete hardware snapshot.
 function Start-LauncherProbe {
     $ps = [powershell]::Create()
     try {
         [void]$ps.AddScript({
-            param($root, $bin, $engine, $definitions)
+            param($engine, $definitions)
             $ErrorActionPreference = 'Stop'
             foreach ($name in $definitions.Keys) {
                 Set-Item "Function:\$name" ([scriptblock]::Create($definitions[$name]))
             }
-            Initialize-LauncherFiles $root $bin
             $hw = Get-Hardware
             $script:FlareEngines = @{}
             if ([IO.File]::Exists($engine)) { [void](Test-FlareEngine $engine) }
             @{ Hardware = $hw; Engines = $script:FlareEngines }
-        }).AddArgument($Root).AddArgument($Bin).AddArgument($ExeMain).AddArgument(@{
-            'Initialize-LauncherFiles' = ${function:Initialize-LauncherFiles}.ToString()
+        }).AddArgument($ExeMain).AddArgument(@{
             'Test-FlareEngine' = ${function:Test-FlareEngine}.ToString()
             'Get-Hardware' = ${function:Get-Hardware}.ToString()
             'Get-CpuLayout' = ${function:Get-CpuLayout}.ToString()
@@ -7559,7 +7546,6 @@ if (!$NoGui -and !$Tune) {
 }
 # Console launches and systems without a working background runspace.
 if (!$hw) {
-    Initialize-LauncherFiles $Root $Bin
     $hw = Get-Hardware
 }
 if ($Rx6700Test) {
