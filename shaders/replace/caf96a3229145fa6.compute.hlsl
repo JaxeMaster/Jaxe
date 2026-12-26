@@ -1,3 +1,7 @@
+#ifdef JAXE_POLARIS_NO_RT
+#include "polaris_miss.hlsli"
+#endif
+
 // caf96a3229145fa6, compute: CollisionRaytraced, the collision of each record of a buffer of moving
 // points (96 bytes a record, the table at root parameter 1 +0x140) with the scene: one ray from the
 // point's previous position (table +0x20) toward its record position, and on a hit the record is
@@ -4912,7 +4916,14 @@ void comp_main()
     GroupMemoryBarrierWithGroupSync();
     bool _9473 = 0u != _9466;
     uint _9477 = _145 + (_140 >> 5u);
+#ifdef JAXE_POLARIS_NO_RT
+    // Two 32-lane waves each use .x. For a single 64-lane wave, the high
+    // lanes must publish .y to the second word of the group ballot.
+    uint4 active = WaveActiveBallot(true);
+    if ((_140 & 31u) == 0u) _61[_9477] = active[WaveGetLaneIndex() >> 5u];
+#else
     _61[_9477] = WaveActiveBallot(true).x;
+#endif
     GroupMemoryBarrierWithGroupSync();
     uint _9479 = _145 + 1u;
     uint _9482 = _61[_145];
@@ -4920,7 +4931,12 @@ void comp_main()
     GroupMemoryBarrierWithGroupSync();
     uint _9485 = firstbitlow(_9483);
     uint _9493 = (_140 < 32u) ? 0u : (_140 - 32u);
+#ifdef JAXE_POLARIS_NO_RT
+    uint4 removed = WaveActiveBallot(_9473);
+    if ((_140 & 31u) == 0u) _61[_9477] = removed[WaveGetLaneIndex() >> 5u];
+#else
     _61[_9477] = WaveActiveBallot(_9473).x;
+#endif
     GroupMemoryBarrierWithGroupSync();
     uint _9504 = _61[_145];
     uint _9505 = _61[_9479];
@@ -4932,7 +4948,9 @@ void comp_main()
     }
 }
 
+#ifndef JAXE_POLARIS_NO_RT
 [WaveSize(32)]
+#endif
 [numthreads(64, 1, 1)]
 void main(SPIRV_Cross_Input stage_input)
 {

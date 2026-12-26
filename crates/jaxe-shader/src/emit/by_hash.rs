@@ -66,6 +66,7 @@ pub(crate) fn code_rules(code: &[u8]) -> impl Iterator<Item = &'static Code> {
 
 const FOG_CODE: &[Code] = include!("by_hash/fog.rs");
 mod fog_fix;
+pub(super) mod gather_opt;
 pub(super) mod glass_opt;
 pub(super) mod quad_edges;
 pub use fog_fix::fog_coordinate;
@@ -79,61 +80,190 @@ const REFLECTION_CODE: &[Code] = include!("by_hash/reflection_code.rs");
 const GLASS_CODE: &[Code] = include!("by_hash/glass.rs");
 const LDS_BYTES: &[(usize, u64, u32)] = include!("by_hash/lds_bytes.rs");
 
-// RX 7900 XT hangs in Jaxe #213 and Clancy #1123. DominickDuh and panvarg
-// isolated the LOD dither test in VIctoryBogdy #199 and #303. These are the
-// three pixel programs at the six recorded stops in Clancy's dive report.
-// Each range starts at v_cmpx_gt_f32 (noise > fade), followed by s_andn2,
-// the all-dead branch, s_wqm and s_and. Leave the incoming live mask intact
-// throughout shading, including the values selected for the MRT exports.
-// Dropping only the final discards could export undefined colours. The
-// separate quad sample mask and other materials on the mesh still apply.
+// RX 7900 XT hangs in Jaxe #213 and #158. DominickDuh and panvarg traced
+// stops to LOD fades in VIctoryBogdy #199 and #303. Keep the original
+// three-program experiment separate from the RDNA3 modes.
+//
+// Skip the noise > fade comparison and mask update before shading. Removing
+// just the final discards could export undefined colours. Keep unrelated
+// alpha tests and the independent quad mask.
 const fn lod_fade(len: usize, fnv: u64, from: usize) -> Code {
     Code {
         len,
         fnv,
         from,
-        to: from + 5 * 4,
+        to: from + 5 * 4, // v_cmpx_gt_f32, s_andn2, all-dead branch, s_wqm, s_and
         words: &[],       // replace_code pads the range with s_nop
-        every_host: true, // both wave sizes on the selected host
+        every_host: true,
     }
 }
 
+const WATER: (u64, Code) = (
+    0x6590_393e_d93f_f071,
+    lod_fade(4800, 0x2456_e1cd_e348_d8f1, 0xd4),
+);
+const WORLD: (u64, Code) = (
+    0xb564_0b10_7548_3a54,
+    lod_fade(5824, 0x11d6_3dd7_2ffa_835f, 0xd4),
+);
+const TREES: (u64, Code) = (
+    0x271a_87c5_4ac6_48a5,
+    lod_fade(3712, 0x1703_a0fd_01dc_2b91, 0xd4),
+);
+// Ropes and carpet. The first rejection at 0x188 cuts holes in the
+// material. Only the second test, after the noise calculation, is a fade.
+const CUTOUT: (u64, Code) = (
+    0xa565_0efa_ef27_41c6,
+    lod_fade(5632, 0xe325_4e2b_1b42_fba0, 0x480),
+);
 const LOD_FADES: &[(u64, Code)] = &[
-    (
-        0x6590_393e_d93f_f071,
-        lod_fade(4800, 0x2456_e1cd_e348_d8f1, 0xd4),
-    ),
-    (
-        0xb564_0b10_7548_3a54,
-        lod_fade(5824, 0x11d6_3dd7_2ffa_835f, 0xd4),
-    ),
+    WATER,
+    WORLD,
     (
         0xd42a_2d8a_9d2c_954a,
         lod_fade(2240, 0x9843_5f7c_a605_b139, 0x9c),
     ),
 ];
 
+const RDNA3_FADES: &[(u64, Code)] = &[WATER, WORLD, TREES, CUTOUT];
+const ALL_FADES: &[(u64, Code)] = &[
+    WATER,
+    WORLD,
+    TREES,
+    CUTOUT,
+    (
+        0x04c0_3f1f_bca6_e95a,
+        lod_fade(2560, 0xc201_c457_611b_a7d3, 0xc0),
+    ),
+    (
+        0x1b76_a385_9a22_8436,
+        lod_fade(2496, 0x5745_edcb_4a72_0144, 0xc0),
+    ),
+    (
+        0x2631_9e68_357c_ef57,
+        lod_fade(7680, 0x4cc2_3ca6_4c2b_4c7d, 0xc4),
+    ),
+    (
+        0x3562_5827_a266_650a,
+        lod_fade(2624, 0x8fcb_84e2_e6ef_e06c, 0xc0),
+    ),
+    (
+        0x7941_98ca_2f7c_9b67,
+        lod_fade(4800, 0x3497_1610_d6f7_0d66, 0xd4),
+    ),
+    (
+        0x8906_9e13_1eab_ee03,
+        lod_fade(2624, 0x2394_250c_abe2_027e, 0xc0),
+    ),
+    (
+        0xb8df_1385_9358_8098,
+        lod_fade(5824, 0xd2fb_3343_0c79_c81c, 0xd4),
+    ),
+    (
+        0xd5bd_4e47_430e_3b15,
+        lod_fade(2560, 0x5f42_1341_e80b_9030, 0xc0),
+    ),
+    (
+        0xef11_1e39_488b_7561,
+        lod_fade(3712, 0x230e_2452_1e6a_0467, 0xd4),
+    ),
+];
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum LodFix {
+    Off,
+    Legacy,
+    Rdna3,
+    All,
+}
+
+impl LodFix {
+    fn parse(value: &str) -> Self {
+        match value.trim() {
+            "1" => Self::Legacy,
+            "auto" | "rdna3" => Self::Rdna3,
+            "all" => Self::All,
+            _ => Self::Off,
+        }
+    }
+
+    fn for_host(self, amd_windows: bool, rdna3: bool) -> Self {
+        match self {
+            Self::Legacy if amd_windows => self,
+            Self::Rdna3 | Self::All if amd_windows && rdna3 => self,
+            _ => Self::Off,
+        }
+    }
+
+    fn fades(self) -> &'static [(u64, Code)] {
+        match self {
+            Self::Off => &[],
+            Self::Legacy => LOD_FADES,
+            Self::Rdna3 => RDNA3_FADES,
+            Self::All => ALL_FADES,
+        }
+    }
+}
+
+fn lod_fix() -> LodFix {
+    static ASKED: std::sync::OnceLock<LodFix> = std::sync::OnceLock::new();
+    let mode = *ASKED.get_or_init(|| {
+        LodFix::parse(
+            &std::env::var("JAXE_AMD_LOD_FIX")
+                .as_deref()
+                .unwrap_or("auto"),
+        )
+    });
+    if mode == LodFix::Off {
+        return mode;
+    }
+    mode.for_host(
+        super::live_quads_host(),
+        RDNA3.load(std::sync::atomic::Ordering::Relaxed),
+    )
+}
+
+/// The RDNA3 modes keep the cable fade and change only its raster state.
+pub fn rdna3_lod_trial() -> bool {
+    matches!(lod_fix(), LodFix::Rdna3 | LodFix::All)
+}
+
 fn lod_fades() -> &'static [(u64, Code)] {
-    static ASKED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    let enabled = *ASKED
-        .get_or_init(|| std::env::var("JAXE_AMD_LOD_FIX").as_deref().map(str::trim) == Ok("1"));
-    if enabled && super::live_quads_host() {
-        LOD_FADES
-    } else {
-        &[]
+    lod_fix().fades()
+}
+
+#[test]
+fn lod_trials_require_amd_windows_and_the_selected_rdna3_adapter() {
+    use LodFix::*;
+    for (value, mode, count) in [
+        ("", Off, 0),
+        ("0", Off, 0),
+        ("invalid", Off, 0),
+        ("auto", Rdna3, 4),
+        (" 1 ", Legacy, 3),
+        ("rdna3", Rdna3, 4),
+        ("all", All, 13),
+    ] {
+        assert_eq!(LodFix::parse(value), mode);
+        assert_eq!(mode.for_host(false, true), Off);
+        assert_eq!(
+            mode.for_host(true, false),
+            if mode == Legacy { Legacy } else { Off }
+        );
+        assert_eq!(mode.for_host(true, true).fades().len(), count);
     }
 }
 
 #[test]
-fn lod_fix_keys_only_the_three_exact_programs_on_an_opted_in_amd_host() {
-    let expected =
-        std::env::var("JAXE_AMD_LOD_FIX").is_ok_and(|s| s.trim() == "1") && !super::on_wine();
+fn lod_fix_keys_only_exact_programs_on_the_selected_host() {
     let selected = |len, fnv| feed_code(&mut Feed(blake3::Hasher::new()), len, fnv);
     for amd in [false, true] {
         let prior = super::lower::TEST_HOST_AMD.replace(Some(amd));
-        for &(id, ref code) in LOD_FADES {
-            assert_eq!(amd_lod_fix(id), amd && expected);
-            assert_eq!(selected(code.len, code.fnv), amd && expected);
+        for &(id, ref code) in LOD_FADES.iter().chain(ALL_FADES) {
+            let expected = lod_fades().iter().any(|(hash, _)| *hash == id);
+            assert!(!expected || (amd && !super::on_wine()));
+            assert_eq!(amd_lod_fix(id), expected);
+            assert_eq!(selected(code.len, code.fnv), expected);
             assert!(!selected(code.len + 4, code.fnv));
             assert!(!selected(code.len, code.fnv ^ 1));
         }
@@ -750,6 +880,12 @@ pub(super) fn hash(c: &Container) -> u64 {
     u64::from_be_bytes(h.as_bytes()[..8].try_into().expect("8 bytes"))
 }
 
+/// The bedroom carpet uses this alpha-cutout and LOD-fade program (#592).
+/// Only the RX 6000 guarded path demotes pixels early at both cuts.
+pub(super) fn defer_alpha_clip(h: u64) -> bool {
+    h == 0xa565_0efa_ef27_41c6 && super::guard_pixel_lanes()
+}
+
 /// The rule for the program in `c`, if it has one.
 pub(super) fn rule(c: &Container) -> Option<Rule> {
     rule_of(hash(c))
@@ -899,6 +1035,16 @@ pub fn rules_for(container: &[u8]) -> [u8; 32] {
     }
     if super::tinted_glass(h) {
         f.0.update(b"tinted-glass-immediate-discard-v1");
+        any = true;
+    }
+    if defer_alpha_clip(h) {
+        f.0.update(b"rx6000-defer-alpha-clip-v1");
+        any = true;
+    }
+    if let Some(passes) = gather_opt::passes(h) {
+        f.0.update(b"rx6000-gather-opt-v1");
+        f.u32(passes);
+        f.0.update(include_bytes!("by_hash/gather_opt.rs"));
         any = true;
     }
     if let Some(passes) = glass_opt::passes(h) {

@@ -244,7 +244,7 @@ pub(crate) fn tier(device: &ID3D12Device) -> i32 {
         tracing::info!(
             tier,
             "JAXE_RT_WHOLE: ray tracing's structure memory and positions' pool are made whole although the host \
-             device has tiled resources; the buffers of streamed geometry stay reserved from tier 2"
+             device has tiled resources; streamed geometry follows its own policy"
         );
     } else if tier < D3D12_TILED_RESOURCES_TIER_1.0 {
         tracing::warn!(
@@ -256,7 +256,7 @@ pub(crate) fn tier(device: &ID3D12Device) -> i32 {
         tracing::info!(
             tier,
             "tiled resources on the host device: ray tracing's structure memory and positions' pool are reserved buffers, \
-             mapped where they are used; the buffers of streamed geometry too from tier 2"
+             mapped where they are used; streamed geometry eligible from tier 2"
         );
     }
     tier
@@ -273,6 +273,23 @@ pub(crate) fn tier(device: &ID3D12Device) -> i32 {
 fn rt_whole() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| std::env::var_os("JAXE_RT_WHOLE").is_some())
+}
+
+// Avoid reserved geometry copies on legacy AMD drivers. This
+// decision is independent of the tile tier used for textures and RT.
+fn whole_geometry(class: Class) -> bool {
+    if class != Class::Geometry || !crate::barriers::legacy::enabled() {
+        return false;
+    }
+    static WHOLE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *WHOLE.get_or_init(|| {
+        let whole = !matches!(
+            std::env::var("JAXE_POLARIS_WHOLE_GEOMETRY").as_deref(),
+            Ok("0" | "off")
+        );
+        tracing::info!(whole, "Polaris streamed geometry: force committed buffers");
+        whole
+    })
 }
 
 /// Whether a buffer of `class` is a reserved one on a device of tiled resources `tier`, with
@@ -324,7 +341,8 @@ impl Sparse {
         class: Class,
     ) -> Option<Arc<Sparse>> {
         let host = crate::host::host()?;
-        if !reserved_at(class, tier(&host.device), rt_whole())
+        if whole_geometry(class)
+            || !reserved_at(class, tier(&host.device), rt_whole())
             || chunk == 0
             || !chunk.is_multiple_of(TILE)
         {
@@ -864,4 +882,17 @@ mod whole_tests {
             assert!(!reserved_at(class, 0, true));
         }
     }
+}
+
+#[test]
+#[ignore = "isolated D3D12 device with tiled buffers tier 2 or higher"]
+fn polaris_whole_geometry_only_bypasses_legacy_geometry() {
+    let h = crate::host::host().unwrap();
+    assert!(tier(&h.device) >= D3D12_TILED_RESOURCES_TIER_2.0);
+    let whole = crate::barriers::legacy::enabled()
+        && !matches!(std::env::var("JAXE_POLARIS_WHOLE_GEOMETRY").as_deref(), Ok("0" | "off"));
+    let make = |class| Sparse::new(4 * TILE, TILE, D3D12_RESOURCE_STATE_COMMON, class);
+    assert_eq!(make(Class::Geometry).is_none(), whole);
+    assert!(make(Class::Positions).is_some());
+    assert_eq!(h.log_messages(), None);
 }

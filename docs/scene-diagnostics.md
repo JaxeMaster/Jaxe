@@ -2,6 +2,28 @@
 
 The renderer samples automatically. There is no new gameplay overlay. To inspect a problem later, keep the run log and use the **Quick** page in F10. A controller opens that page directly with **LB + RB + View**. Use the D-pad to move, A to choose, B to close and the bumpers to change pages. The existing View + Menu shortcut still opens settings.
 
+## RX 6000 defaults
+
+On the current engine, Auto or the RX 6000 profile requests exact packed BLAS reuse and packed index reads for RT position copies. The engine requires a discrete AMD RX 6000 model and a matching Navi 2x device ID. This works with either Series S or Series X. The RDNA2 build ordering, four-build limit, position fallback, size handling and shader crash guards stay in place.
+
+Auto still prefers direct uploads. Eligible staged transfers can share a copy submission with independent uploads. Upload mode Off skips the batching default. Check `RX 6000 rendering options` in the log for the device and requested options. Use the counters below for actual reuse.
+
+With AMD crash fix on Auto or On, the launcher also requests a narrower optimizer for two classified lighting shaders, #18 and #19. The engine requires the RX 6000 live-lane and first-lane guards and the regular 196863 shader mask. Only these programs receive a new translation key. Other compute shaders keep their existing settings. If lighting changes, shaders fail to prepare or the driver resets, set `JAXE_RX6000_GATHER_OPT=0` and restart. Keep crash protection on Auto.
+
+To disable this group, set `JAXE_RX6000_RENDER_AUTO=0` in Advanced Switches and remove individual forced values. To disable one option, set `JAXE_RT_PACKED_INDICES=0`, `JAXE_RT_EXACT_PACKED_REUSE=0` or `JAXE_STAGED_UPLOAD_BATCH=0`. Restart after changing switches. The separate `JAXE_RX6000_AUTO` shading control is unchanged.
+
+## RX 7000 defaults
+
+The current launcher enables all three options on supported discrete AMD Radeon RX 7000 cards using Auto or the RX 7000 profile. This includes desktop and mobile RX 7000 models with either Series S or Series X settings. The engine verifies the selected DirectX adapter. A forced profile alone does not qualify another card. Integrated Radeon graphics, RX 9000 and the legacy engine do not get these defaults. RX 6000 has its own hardware check above.
+
+Auto still prefers direct uploads. Joint submissions apply only to eligible staged uploads. For a comparison, add `JAXE_RX7000_AUTO=0` to Advanced Switches and restart. Remove any individual forced values as well. To undo just one option, set `JAXE_RT_PACKED_INDICES=0`, `JAXE_RT_EXACT_PACKED_REUSE=0` or `JAXE_STAGED_UPLOAD_BATCH=0`. Remove the override and restart to restore automatic selection. Look for `RX 7000 rendering options` in the engine log. The flags describe eligibility. Check actual hits or combined submissions separately.
+
+## Read the queue clock
+
+Bench CSV files use `NaN` for unavailable GPU queue measurements. Exclude these values when summarizing load. `submit_stood_ms` is measured separately and remains available. A measured 100% means the queue watchers observed no idle time during the interval. It does not measure shader utilization.
+
+For continuous queue samples, set `JAXE_CARD_CLOCK=1` on both sides of a comparison before launch. The clock adds work to submissions. With only the overlay visible, the two cross-queue wait columns are unavailable. The first interval when sampling resumes is incomplete. RX 6000 automatic VRS returns to native shading on missing readings. Manual VRS choices stay unchanged.
+
 ## Revisit a slow area
 
 1. While playing, select **Bookmark this scene**. This records the current world position locally and sends a performance marker. An unreadable player position leaves the previous list intact.
@@ -50,6 +72,8 @@ python -B .agents/skills/jaxe-performance/scripts/compare.py --activity $run --r
 | BC7 uploads | Cache up to 64 MiB or 512 upload-ready entries for 64 KiB to 4 MiB copies. The key includes committed content, layout and footprints. Set `JAXE_BC7_ROWS=0` to skip this cache. |
 | Texture uploads | Prefer shorter jobs within the first eight waiting reads of a frame. Older jobs retain priority. The GPU submission order and drain fallback stay intact. |
 | Geometry and descriptors | By default, the engine can reuse a completed static BLAS across submissions when its destination, geometry and immutable sources still match. Changes or uncertain ownership trigger a rebuild. Set `JAXE_STATIC_BLAS_REUSE=0` to disable cross-call reuse. Within a batch, identical vertex and index decodes can still share output. A command list can reuse an identical descriptor group after view checks. |
+| Packed BLAS inputs | `JAXE_RT_EXACT_PACKED_REUSE=1` checks the aligned reads of the format 53 index decoder against a snapshot of the original placed upload. This can admit a mesh whose worst-case size estimate exceeds the upload. The check costs CPU time and temporary memory. All cross-call reuse conditions still apply. In a bench build, compare `rt_packed_checks` with `rt_packed_hits` for completed reuse. |
+| RT position copies | `JAXE_RT_PACKED_INDICES=1` changes the shader that reads triangle indices for position copies. Keep it fixed when isolating BLAS reuse. |
 | Compiler workers | While a pipeline is awaited, reserve up to a quarter of larger pools from speculative work. Requested pipelines still run. |
 | AVX-512 | Eligible BC6/7 payloads use 16-lane arithmetic on compatible x86-64 CPUs. `JAXE_BCPACK_AVX512=0` disables the path. |
 | GPU decompression | Enabled by default for eligible 256 KiB to 2 MiB BC1 outputs. The CPU decodes entropy and folds long reference chains into checkpoints so GPU reconstruction stays within 64 reads per component. Unsupported streams, queue contention and device errors use the CPU. Set `JAXE_GPU_BCPACK=0` to disable. |

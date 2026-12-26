@@ -7,6 +7,8 @@ description: Design, run or audit Jaxe performance tests. Use before changing or
 
 Use [$jaxe-regression](../jaxe-regression/SKILL.md) for functional coverage. Read [the measurement protocol](references/protocol.md) before collecting or scoring. An analysis-only request uses existing evidence.
 
+Run all live game tests [uncapped](references/protocol.md#uncapped-game-tests) and verify the effective frame interval in each run, including short diagnostic pairs.
+
 ## Choose the checks
 
 Read the integrated diff and trace the changed work, including launcher settings, defaults, shaders and dependencies. Choose by intent and actual cost. A file path or PR label alone cannot settle this.
@@ -35,6 +37,12 @@ When matched benchmarks are required, use the same setup for both builds and ver
 | Shaders, pipeline, rendering or cache | Cold prepare, warm restart, obsolete cache, replacement and fallback. Verify actual draws and pipeline activity, visuals and motion across affected lighting and hardware. |
 | Startup, launcher or offline tool | Measure the actual operation with consistent start and ready markers, cold and warm repeats, failure and cancellation paths. Include responsiveness, CPU or memory as relevant. Add gameplay comparisons when runtime settings or output change. |
 | Frame generation, pacing or latency | Separate base presents, generated/displayed frames and latency. Verify input and motion with an appropriate independent measurement. Include FG off as a control. |
+
+## Diagnostic A/B for ranked reviews
+
+For [process PRs](../jaxe-process-prs/SKILL.md), reuse existing evidence first. If testing is allowed and necessary, default to at most **one A then B pair across the review, without warmup**. Prefer an isolated component check when it answers the question. Use the same workload and build settings, change one variable and measure from the first call. Compare output and include an edge case and a nearby control. For gameplay use one isolated lap per arm and record the starting cache state.
+
+Label the pair diagnostic. Report missing evidence and any observed slowdown. Do not silently add launches, warmups, retries or a full benchmark series. The [merge requirements](#before-merging) still apply. A single pair cannot establish a gameplay gain or clear the timing checks.
 
 ## Collect and evaluate
 

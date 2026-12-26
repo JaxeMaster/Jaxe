@@ -20,6 +20,10 @@ function Show-Msg($text) { $script:message = $text }
 function Set-UiBusy($on) { $script:busy = $on }
 function Start-Process($FilePath,$WorkingDirectory,$ArgumentList,$WindowStyle,
                        $RedirectStandardOutput,$RedirectStandardError,[switch]$PassThru) {
+    if ($script:startError) {
+        $script:attempts++
+        throw [ComponentModel.Win32Exception]::new($script:startError)
+    }
     if ($ArgumentList -ne 'precompile' -or !$PassThru) { throw 'Unexpected command' }
     $redirect = @{}
     if ($RedirectStandardOutput) { $redirect.RedirectStandardOutput = $RedirectStandardOutput }
@@ -61,6 +65,25 @@ try {
     Start-Compile
     if ($message -notmatch 'GPU check' -or [IO.File]::ReadAllText($Exe) -ne 'current' -or
         ![IO.File]::Exists("$Exe.new")) { throw 'Tried to replace the running probe executable' }
+    # Simulate cancelling Windows' prompt on a downloaded engine. Do not execute the fixture.
+    $Exe = "$Root\marked.exe"
+    [IO.File]::WriteAllText($Exe, 'fixture')
+    Set-Content -LiteralPath $Exe -Stream Zone.Identifier -Value 'ZoneId=3' -Encoding ascii -NoNewline
+    $script:attempts = 0
+    $script:startError = 1223
+    Start-Compile
+    if ($script:attempts -ne 1 -or $message -notmatch 'Shader compilation was canceled' -or
+        $script:busy -or $script:bgBusy -or $script:compilePid -or
+        (Get-Content -LiteralPath $Exe -Stream Zone.Identifier -Raw) -ne 'ZoneId=3') {
+        throw "Windows cancellation was not handled safely - $message"
+    }
+    $script:startError = 5
+    Start-Compile
+    if ($script:attempts -ne 2 -or $message -notmatch 'Could not start the shader compiler') {
+        throw 'An access error was mistaken for a canceled prompt'
+    }
+    $script:startError = 0
+    'PASS cancellation preserves the marker and access errors stay distinct'
     $Exe = $engine
     $exitCode = 0
     Start-Compile

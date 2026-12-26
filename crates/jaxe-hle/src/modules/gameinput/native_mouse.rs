@@ -4,10 +4,11 @@
 //! Ported from another GPL-3.0 project (//! GPL-3.0-or-later) and adapted for `jaxe`.
 
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicU64, AtomicUsize, Ordering};
-use std::sync::{LazyLock, Mutex};
+use std::sync::{Arc, LazyLock, Mutex};
 
 use crate::mousehook::VehicleSeat;
 
+use super::mnk::BoundKey;
 use super::{analog, mnk};
 use super::{
     A, B, DOWN, KeyState, LEFT_SHOULDER, LEFT_STICK, PADS, PadState, RIGHT_SHOULDER, RIGHT_STICK,
@@ -195,6 +196,11 @@ static BLEND_LATCH: Mutex<(usize, u64, i32, i32)> = Mutex::new((0, 0, 0, 0));
 
 pub(super) fn note_pad_delivered(ts: u64) {
     PAD_DELIVERED_TS.fetch_max(ts, Ordering::Relaxed);
+}
+
+/// The time of the newest pad reading the title took.
+pub(super) fn pad_delivered() -> u64 {
+    PAD_DELIVERED_TS.load(Ordering::Relaxed)
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -937,11 +943,11 @@ fn control_seat(
 ) -> VehicleSeat {
     if seat == VehicleSeat::Driver
         && matches!(mode, InputMode::Gameplay | InputMode::RadialWheel)
-        && bindings.on_foot_hold.iter().any(|&vk| {
-            if mnk::is_mouse_button(vk) || matches!(vk, mnk::WHEEL_UP | mnk::WHEEL_DOWN) {
-                mouse_held(vk)
+        && bindings.on_foot_hold.iter().any(|&bound| {
+            if mnk::is_mouse_button(bound.vk) || matches!(bound.vk, mnk::WHEEL_UP | mnk::WHEEL_DOWN) {
+                mouse_held(bound.vk)
             } else {
-                keys.iter().any(|key| binding_held(vk, key))
+                keys.iter().any(|key| binding_held(bound, key))
             }
         })
     {
@@ -963,12 +969,15 @@ fn overlay_mouse_mapping(
     wheel_key: Option<u8>,
     held: impl Fn(u8) -> bool + Copy,
 ) -> (u32, f32, f32, bool) {
+    let held = |key: BoundKey| held(key.vk);
     let handbrake_active = seat == VehicleSeat::Driver && !cinematic;
+    // At a pilot's controls a button bound to an aircraft key is that key only: neither its button nor its trigger.
+    let taken = |key: BoundKey| seat == VehicleSeat::AircraftPilot && is_aircraft_key(b, key);
     let mut buttons = b
         .buttons
         .iter()
         .filter(|&&(vk, bit)| !(handbrake_active && bit == X && b.handbrake.contains(&vk)))
-        .filter(|&&(vk, _)| !(seat == VehicleSeat::AircraftPilot && is_aircraft_key(b, vk)))
+        .filter(|&&(vk, _)| !taken(vk))
         .filter(|&&(vk, _)| held(vk))
         .fold(0u32, |acc, &(_, bit)| acc | bit);
 
@@ -979,8 +988,9 @@ fn overlay_mouse_mapping(
         buttons |= LEFT_STICK | RIGHT_STICK;
     }
 
-    let lt_mouse = b.axes[0].iter().copied().any(held);
-    let rt_mouse = b.axes[1].iter().copied().any(held);
+    let trigger = |i: usize| b.axes[i].iter().any(|&vk| !taken(vk) && held(vk));
+    let lt_mouse = trigger(0);
+    let rt_mouse = trigger(1);
 
     // On-foot optics use D-pad zoom, including stick-controlled telescope views.
     let scoped = !wheel_active && !stick_camera && !b.uses_wheel()
@@ -1013,10 +1023,6 @@ fn overlay_mouse_mapping(
         };
     }
 
-    if seat == VehicleSeat::AircraftPilot {
-        // The mouse's triggers do not throttle a pilot: its buttons are the aircraft keys, merged by the caller.
-        return (buttons, 0.0, 0.0, false);
-    }
     if seat == VehicleSeat::Driver {
         if wheel_active {
             // The shoulder that opened the wheel stays held with its mouse button: dropping it closed the wheel,
@@ -1045,6 +1051,33 @@ fn overlay_mouse_mapping(
             lt_mouse,
         )
     }
+}
+
+/// The mouse buttons bound to `Move*` and `Look*`, as [`fallback_with_bindings`] maps their keys.
+fn mouse_sticks(b: &mnk::Bindings, seat: VehicleSeat, held: impl Fn(u8) -> bool) -> PadState {
+    let on = |i: usize| {
+        let down = b.axes[i].iter().any(|k| mnk::is_mouse_button(k.vk) && held(k.vk));
+        f32::from(u8::from(down))
+    };
+    let mut pad = PadState {
+        right_x: on(7) - on(6),
+        right_y: on(9) - on(8),
+        ..Default::default()
+    };
+    match seat {
+        // The aircraft keys are the stick here.
+        VehicleSeat::AircraftPilot => {}
+        VehicleSeat::Driver => {
+            pad.left_x = on(3) - on(2);
+            pad.left_trigger = on(4);
+            pad.right_trigger = on(5);
+        }
+        _ => {
+            pad.left_x = on(3) - on(2);
+            pad.left_y = on(5) - on(4);
+        }
+    }
+    pad
 }
 
 fn ui_phase_ready(start_us: u64, ctx: WheelStepCtx) -> bool {
@@ -1735,9 +1768,7 @@ pub fn apply_effective_capture(
     capture: bool,
     swallow_lmb: bool,
 ) {
-    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-        GetAsyncKeyState, VK_LBUTTON, VK_MBUTTON, VK_RBUTTON,
-    };
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{VK_LBUTTON, VK_MBUTTON, VK_RBUTTON};
     use windows_sys::Win32::UI::WindowsAndMessaging::ClipCursor;
     let capture = capture && native_mouse_enabled();
     let prev = CAPTURED.swap(capture, Ordering::SeqCst);
@@ -1756,14 +1787,11 @@ pub fn apply_effective_capture(
     };
     if capture {
         LAST_LOOK_PULL_US.store(now().max(1), Ordering::Relaxed);
-        // SAFETY: plain virtual key queries so clicking in cannot misfire.
-        let (lmb_down, rmb_down, mmb_down) = unsafe {
-            (
-                GetAsyncKeyState(i32::from(VK_LBUTTON)) < 0,
-                GetAsyncKeyState(i32::from(VK_RBUTTON)) < 0,
-                GetAsyncKeyState(i32::from(VK_MBUTTON)) < 0,
-            )
-        };
+        mnk::forget_released_buttons();
+        mnk::forget_clicks();
+        // So that clicking in cannot misfire.
+        let [lmb_down, rmb_down, mmb_down] =
+            [VK_LBUTTON, VK_RBUTTON, VK_MBUTTON].map(|vk| mnk::button_down(vk as u8));
         let (sw_lmb, sw_rmb, sw_mmb) =
             swallow_on_capture(swallow_lmb, lmb_down, rmb_down, mmb_down);
         SWALLOW_LMB.store(sw_lmb, Ordering::Relaxed);
@@ -1836,6 +1864,11 @@ pub fn toggle_user_mouse_capture(hwnd: windows_sys::Win32::Foundation::HWND) {
     let in_menu = crate::mousehook::is_menu_or_paused();
     apply_effective_capture(hwnd, should_capture_mouse(true, next, true, in_menu), false);
     tracing::info!(user_enabled = next, in_menu, "native mouse F11 toggle");
+}
+
+#[cfg(test)]
+pub(crate) fn user_wants_capture_for_tests() -> bool {
+    USER_WANT_CAPTURE.load(Ordering::Relaxed)
 }
 
 pub fn on_window_unfocused(destroyed_hwnd: windows_sys::Win32::Foundation::HWND) {
@@ -1954,7 +1987,15 @@ pub fn on_raw_input(hwnd: windows_sys::Win32::Foundation::HWND, lparam: isize) {
     }
 }
 
+/// Lets a test play: the title's window then counts as focused.
+#[cfg(test)]
+static TEST_FOCUS: AtomicBool = AtomicBool::new(false);
+
 fn focused_window() -> Option<windows_sys::Win32::Foundation::HWND> {
+    #[cfg(test)]
+    if TEST_FOCUS.load(Ordering::Relaxed) {
+        return Some(std::ptr::null_mut());
+    }
     use windows_sys::Win32::System::Threading::GetCurrentProcessId;
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         GetForegroundWindow, GetWindowThreadProcessId,
@@ -1971,39 +2012,34 @@ fn focused_window() -> Option<windows_sys::Win32::Foundation::HWND> {
     }
 }
 
-fn pad_key(key: &KeyState) -> u8 {
-    match mnk::LETTER_POSITIONS
-        .iter()
-        .find(|(scan, _)| *scan == key.scan_code)
-    {
-        Some(&(_, letter)) => letter,
-        None if key.virtual_key.is_ascii_uppercase() => 0,
-        None => key.virtual_key,
-    }
+fn modifier_pair(a: u8, b: u8) -> bool {
+    a != b && (same_key(a, b) || same_key(b, a))
 }
 
 fn same_key(bound: u8, held: u8) -> bool {
-    bound == held
-        || matches!(
-            (bound, held),
-            (0x10, 0xA0 | 0xA1) | (0x11, 0xA2 | 0xA3) | (0x12, 0xA4 | 0xA5)
-        )
+    bound == held || bound == mnk::normalize_rebind_vk(held)
 }
 
-/// Whether `key` is the key a `bindings.ini` binding `bound` names. A key at one of the
-/// letter places is read by its place only ([`pad_key`]): on AZERTY the key printed Q sits at
-/// the US A place and is A, not also the Q a binding like `RB = Q` names (moving left took
-/// cover too). Other keys by the layout's virtual key, and Shift, Ctrl and Alt either side
-/// ([`same_key`]).
-fn binding_held(bound: u8, key: &KeyState) -> bool {
-    if mnk::LETTER_POSITIONS
-        .iter()
-        .any(|(scan, _)| *scan == key.scan_code)
-    {
-        pad_key(key) == bound
-    } else {
-        same_key(bound, key.virtual_key)
+/// F10 letter and punctuation bindings name exactly one scan. Plain bindings keep the old rule:
+/// a US letter position wins, otherwise use the virtual key (either side for modifiers).
+fn binding_held(bound: BoundKey, key: &KeyState) -> bool {
+    if bound.scan != 0 {
+        return u32::from(bound.scan) == key.scan_code;
     }
+    same_key(bound.vk, mnk::legacy_vk(key))
+}
+
+#[cfg(test)]
+pub(super) fn presses(b: &mnk::Bindings, control: &str, key: KeyState) -> bool {
+    b.bound_keys(control).iter().any(|&vk| binding_held(vk, &key))
+}
+
+/// Whether any control has `key`.
+pub(super) fn is_bound(b: &mnk::Bindings, key: &KeyState) -> bool {
+    mnk::CONTROLS
+        .iter()
+        .flat_map(|c| b.bound_keys(c.key))
+        .any(|vk| binding_held(vk, key))
 }
 
 /// Whether a key bound to the camera (`bindings.ini` `Camera`) is held (`crate::firstperson::camera`).
@@ -2012,6 +2048,15 @@ pub(crate) fn camera_key_held(keys: &[KeyState]) -> bool {
     b.camera
         .iter()
         .any(|&vk| keys.iter().any(|k| binding_held(vk, k)))
+}
+
+/// [`camera_key_held`] for the mouse's buttons, polled where no window messages reach us.
+pub(super) fn camera_button_held() -> bool {
+    mouse_captured()
+        && mnk::current()
+            .camera
+            .iter()
+            .any(|key| mnk::is_mouse_button(key.vk) && mnk::button_down(key.vk))
 }
 
 fn scale_key_sticks(mut pad: PadState, factor: f32, in_menu: bool, scale_right: bool) -> PadState {
@@ -2032,19 +2077,20 @@ fn scale_key_sticks(mut pad: PadState, factor: f32, in_menu: bool, scale_right: 
     pad
 }
 
-/// Whether `vk` is one of the aircraft keys (`bindings.ini` `Aircraft*`); at a pilot's controls these press only
+/// Whether `key` is one of the aircraft keys (`bindings.ini` `Aircraft*`); at a pilot's controls these press only
 /// what [`aircraft_pad`] says, not what the ordinary binding of the same key does.
-fn is_aircraft_key(b: &mnk::Bindings, vk: u8) -> bool {
+fn is_aircraft_key(b: &mnk::Bindings, key: BoundKey) -> bool {
     b.aircraft
         .iter()
         .flatten()
-        .any(|&a| a == vk || same_key(a, vk) || same_key(vk, a))
+        .any(|&a| a.overlaps(key) || modifier_pair(a.vk, key.vk))
 }
 
 /// What the aircraft keys press at a pilot's controls: throttle on the triggers (up the right, down the left),
 /// pitch and roll on the left stick (nose down is up on the stick), yaw on X and B, the landing gear on the stick's
-/// click and the mounted weapons on the right bumper. `held` says which keys, mouse buttons or wheel notches are down.
-fn aircraft_pad(b: &mnk::Bindings, held: impl Fn(u8) -> bool) -> PadState {
+/// click. `held` says which keys, mouse buttons or wheel notches are down. Space and Mouse1 are not among them:
+/// they act as at any seat (A, which a mission uses to drop a package, and the right trigger).
+fn aircraft_pad(b: &mnk::Bindings, held: impl Fn(BoundKey) -> bool) -> PadState {
     let any = |i: usize| b.aircraft[i].iter().any(|&vk| held(vk));
     let axis = |i: usize| f32::from(u8::from(any(i)));
     let mut buttons = 0;
@@ -2052,7 +2098,6 @@ fn aircraft_pad(b: &mnk::Bindings, held: impl Fn(u8) -> bool) -> PadState {
         (mnk::AC_YAW_LEFT, X),
         (mnk::AC_YAW_RIGHT, B),
         (mnk::AC_GEAR, LEFT_STICK),
-        (mnk::AC_FIRE, RIGHT_SHOULDER),
     ] {
         if any(i) {
             buttons |= bit;
@@ -2080,18 +2125,17 @@ fn fallback_with_bindings(
         return PadState::default();
     }
     let driving = seat == VehicleSeat::Driver;
-    // At an aircraft's controls W A S D stay the stick (the nose and the roll, as the title's prompts picture it)
-    // and Shift and Ctrl are the triggers, the throttle and the brake; on foot's sprint keys do not click the stick.
     let flying = seat == VehicleSeat::AircraftPilot;
     let handbrake_active = driving && !cinematic;
-    let held = |vk: u8| {
+    let held = |key: BoundKey| {
+        let vk = key.vk;
         if mnk::is_mouse_button(vk) {
             return false; // Mouse buttons are handled with swallow + seat awareness in `sample_overlay`.
         }
         if matches!(vk, mnk::WHEEL_UP | mnk::WHEEL_DOWN) {
             return wheel_key == Some(vk);
         }
-        keys.iter().any(|k| binding_held(vk, k))
+        keys.iter().any(|k| binding_held(key, k))
     };
     let axis = |i: usize| -> f32 {
         if b.axes[i].iter().any(|&vk| held(vk)) {
@@ -2100,19 +2144,33 @@ fn fallback_with_bindings(
             0.0
         }
     };
-    let is_handbrake_key = |vk: u8| {
-        b.handbrake
-            .iter()
-            .any(|&h| h == vk || same_key(h, vk) || same_key(vk, h))
-    };
     let strip_mod = (driving && !cinematic) || flying;
+    let button_held = |bound: BoundKey, bit| {
+        if strip_mod && mnk::on_foot_modifier(bound.vk, bit) {
+            return false;
+        }
+        let handbrake = handbrake_active && bit == X;
+        if !flying && !handbrake {
+            return held(bound);
+        }
+        let reserved = |key: BoundKey| {
+            (flying && is_aircraft_key(b, key))
+                || (handbrake && b.handbrake.iter().any(|&h| {
+                    h.overlaps(key) || modifier_pair(h.vk, key.vk)
+                }))
+        };
+        // One of a legacy letter's two positions can be reserved while the other still
+        // presses this button. Apply the seat's priority to the actual press.
+        if bound.scan == 0 && bound.vk.is_ascii_uppercase() {
+            return keys.iter().any(|k| binding_held(bound, k) && !reserved(BoundKey::captured(k)));
+        }
+        held(bound) && !reserved(bound)
+    };
     let mut buttons = b
         .buttons
         .iter()
-        .filter(|&&(vk, _)| !(strip_mod && matches!(vk, 0x10 | 0x11 | 0xA0..=0xA3)))
-        .filter(|&&(vk, bit)| !(handbrake_active && bit == X && is_handbrake_key(vk)))
-        .filter(|&&(vk, _)| !(flying && is_aircraft_key(b, vk)))
-        .fold(0, |all, &(vk, bit)| if held(vk) { all | bit } else { all });
+        .filter(|&&(key, bit)| button_held(key, bit))
+        .fold(0, |all, &(_, bit)| all | bit);
     if handbrake_active && b.handbrake.iter().any(|&vk| held(vk)) {
         buttons |= A;
     }
@@ -2128,11 +2186,12 @@ fn fallback_with_bindings(
         let pitch = if cinematic {
             0.0
         } else {
-            f32::from(u8::from(held(0x10))) - f32::from(u8::from(held(0x11)))
+            f32::from(u8::from(held(BoundKey::plain(0x10))))
+                - f32::from(u8::from(held(BoundKey::plain(0x11))))
         };
         (lt.max(down), rt.max(up), pitch)
     } else if flying {
-        // The aircraft keys, not W A S D and Shift / Ctrl, are the stick, the triggers, X, B, the click and RB here.
+        // Aircraft controls supply pitch, roll, throttle, yaw and landing gear.
         let ac = aircraft_pad(b, held);
         buttons |= ac.buttons;
         left_x = ac.left_x;
@@ -2172,7 +2231,10 @@ pub(super) fn fallback_for_seat(keys: &[KeyState], seat: VehicleSeat, cinematic:
     {
         return scale_key_sticks(state, *KEY_STICK_MENU, in_menu, false);
     }
-    let b = mnk::current();
+    let mut b = mnk::current();
+    if seat == VehicleSeat::AircraftPilot && crate::mousehook::flying_drone() {
+        b = Arc::new(drone_bindings(&b));
+    }
     let wheel_key = if !in_menu && !crate::settings::menu_open() && !mouse_captured() {
         mnk::poll_wheel_key()
     } else {
@@ -2194,13 +2256,36 @@ pub(super) fn merged(a: PadState, b: PadState) -> PadState {
     }
 }
 
+/// The drone's keys, in place of the aircraft ones: Mouse1 / Mouse2 the throttle, W A S D the pitch and roll (left
+/// stick), the middle button resets the zoom (stick click) and the wheel zooms (the bumpers). The mouse rotates it.
+fn drone_bindings(b: &mnk::Bindings) -> mnk::Bindings {
+    let mut d = b.clone();
+    for (i, keys) in [
+        (mnk::AC_THROTTLE_UP, &[1][..]),
+        (mnk::AC_THROTTLE_DOWN, &[2]),
+        (mnk::AC_YAW_LEFT, &[]),
+        (mnk::AC_YAW_RIGHT, &[]),
+        (mnk::AC_PITCH_DOWN, b"W"),
+        (mnk::AC_PITCH_UP, b"S"),
+        (mnk::AC_ROLL_LEFT, b"A"),
+        (mnk::AC_ROLL_RIGHT, b"D"),
+        (mnk::AC_GEAR, &[4]),
+    ] {
+        d.aircraft[i] = keys.iter().copied().map(BoundKey::plain).collect();
+    }
+    d.buttons.retain(|&(key, _)| !matches!(key.vk, mnk::WHEEL_UP | mnk::WHEEL_DOWN));
+    d.buttons.push((BoundKey::plain(mnk::WHEEL_UP), RIGHT_SHOULDER));
+    d.buttons.push((BoundKey::plain(mnk::WHEEL_DOWN), LEFT_SHOULDER));
+    d
+}
+
 fn trigger_keys(b: &mnk::Bindings, keys: &[KeyState]) -> analog::Keys {
     let held = |i: usize| {
-        b.analog[i].iter().any(|&vk| {
-            if mnk::is_mouse_button(vk) {
-                mnk::mouse_or_wheel_held(vk, None, false, false, false)
+        b.analog[i].iter().any(|&bound| {
+            if mnk::is_mouse_button(bound.vk) {
+                mnk::mouse_or_wheel_held(bound.vk, None, false, false, false)
             } else {
-                keys.iter().any(|k| binding_held(vk, k))
+                keys.iter().any(|k| binding_held(bound, k))
             }
         })
     };
@@ -2311,7 +2396,7 @@ fn effective_base_triggers(
 /// mouse triggers/buttons, radial weapon wheel, and pause/map UI pulses).
 pub(super) fn sample_overlay(pads: &[Option<PadState>; PADS], keys: &[KeyState]) -> PadOverlay {
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-        GetAsyncKeyState, VK_LBUTTON, VK_MBUTTON, VK_RBUTTON, VK_XBUTTON1, VK_XBUTTON2,
+        VK_LBUTTON, VK_MBUTTON, VK_RBUTTON, VK_XBUTTON1, VK_XBUTTON2,
     };
 
     if !native_mouse_enabled() {
@@ -2369,16 +2454,10 @@ pub(super) fn sample_overlay(pads: &[Option<PadState>; PADS], keys: &[KeyState])
     // Serialize the physical snapshot with button messages so an old "up"
     // sample cannot consume a new press.
     let mut ui = lock(&UI_STATE);
-    // SAFETY: plain async key state queries for button release / entry-exit swallow.
-    let (phys_lmb, phys_rmb, phys_mmb, phys_xb1, phys_xb2) = unsafe {
-        (
-            GetAsyncKeyState(i32::from(VK_LBUTTON)) < 0,
-            GetAsyncKeyState(i32::from(VK_RBUTTON)) < 0,
-            GetAsyncKeyState(i32::from(VK_MBUTTON)) < 0,
-            GetAsyncKeyState(i32::from(VK_XBUTTON1)) < 0,
-            GetAsyncKeyState(i32::from(VK_XBUTTON2)) < 0,
-        )
-    };
+    // For button release / entry-exit swallow.
+    let [phys_lmb, phys_rmb, phys_mmb, phys_xb1, phys_xb2] =
+        [VK_LBUTTON, VK_RBUTTON, VK_MBUTTON, VK_XBUTTON1, VK_XBUTTON2]
+            .map(|vk| mnk::button_down(vk as u8));
 
     let ui_mode = if focused.is_some() {
         resolve_ui_mode(menu_open, menu_mouse_enabled(), map_active, in_menu)
@@ -2412,8 +2491,13 @@ pub(super) fn sample_overlay(pads: &[Option<PadState>; PADS], keys: &[KeyState])
         notify_window_cursor(hwnd);
     }
 
+    // Notches scrolled where the bindings do not act must not act later, back in play.
+    if !matches!(mode, InputMode::Gameplay | InputMode::Idle) {
+        mnk::clear_wheel();
+    }
     if !matches!(mode, InputMode::Gameplay | InputMode::RadialWheel) {
         ON_FOOT_HELD.store(false, Ordering::Relaxed);
+        mnk::forget_clicks();
         if *RADIO_SCROLL {
             *lock(&RADIO) = None;
         }
@@ -2472,16 +2556,30 @@ pub(super) fn sample_overlay(pads: &[Option<PadState>; PADS], keys: &[KeyState])
             let sw_lmb = SWALLOW_LMB.load(Ordering::Relaxed);
             let sw_rmb = SWALLOW_RMB.load(Ordering::Relaxed);
             let sw_mmb = SWALLOW_MMB.load(Ordering::Relaxed);
-            let b = mnk::current();
+            let mut b = mnk::current();
             let wheel_key = if wheel_active {
                 None
             } else {
                 mnk::poll_wheel_key()
             };
-            let held = |vk| mnk::mouse_or_wheel_held(vk, wheel_key, sw_lmb, sw_rmb, sw_mmb);
+            let ignored = |vk| match vk {
+                1 => sw_lmb,
+                2 => sw_rmb,
+                4 => sw_mmb,
+                _ => false,
+            };
+            let clicks = mnk::take_clicks(ignored);
+            let held = |vk: u8| match vk {
+                mnk::WHEEL_UP | mnk::WHEEL_DOWN => wheel_key == Some(vk),
+                _ => mnk::is_mouse_button(vk) && clicks & (1 << vk) != 0,
+            };
             let actual_seat = seat;
             let seat = control_seat(actual_seat, mode, &b, keys, held);
             ON_FOOT_HELD.store(seat != actual_seat, Ordering::Relaxed);
+            let drone = seat == VehicleSeat::AircraftPilot && crate::mousehook::flying_drone();
+            if drone {
+                b = Arc::new(drone_bindings(&b));
+            }
             let now_us = now();
             let last_look = LAST_LOOK_PULL_US.load(Ordering::Relaxed);
             let auto_rs =
@@ -2500,13 +2598,14 @@ pub(super) fn sample_overlay(pads: &[Option<PadState>; PADS], keys: &[KeyState])
             );
             // Mouse buttons and wheel notches bound to the aircraft keys (the others are the keyboard's).
             let aircraft = if seat == VehicleSeat::AircraftPilot && !wheel_active {
-                aircraft_pad(&b, held)
+                aircraft_pad(&b, |key| held(key.vk))
             } else {
                 PadState::default()
             };
             buttons |= aircraft.buttons;
-            let left_trigger = left_trigger.max(aircraft.left_trigger);
-            let right_trigger = right_trigger.max(aircraft.right_trigger);
+            let sticks = mouse_sticks(&b, seat, held);
+            let left_trigger = left_trigger.max(aircraft.left_trigger).max(sticks.left_trigger);
+            let right_trigger = right_trigger.max(aircraft.right_trigger).max(sticks.right_trigger);
             if *RADIO_SCROLL {
                 buttons |= radio_buttons(
                     &mut lock(&RADIO),
@@ -2581,26 +2680,28 @@ pub(super) fn sample_overlay(pads: &[Option<PadState>; PADS], keys: &[KeyState])
                 // The garage door's step steers the right stick with the mouse as if the modifier
                 // were held (so the camera stands down too); holding it works as well.
                 let manual_rs = crate::snapgun::garage_active()
-                    || b.right_stick_mouse.iter().copied().any(|vk| {
-                        if mnk::is_mouse_button(vk) {
-                            mnk::mouse_or_wheel_held(vk, None, sw_lmb, sw_rmb, sw_mmb)
+                    || b.right_stick_mouse.iter().copied().any(|bound| {
+                        if mnk::is_mouse_button(bound.vk) {
+                            held(bound.vk)
                         } else {
-                            keys.iter().any(|k| binding_held(vk, k))
+                            keys.iter().any(|k| binding_held(bound, k))
                         }
                     });
-                RIGHT_STICK_MOUSE_HELD.store(manual_rs || script_look, Ordering::Relaxed);
-                if manual_rs || script_look {
+                // The drone turns on the right stick, so its mouse drives that stick as a scripted camera's does.
+                let stick_look = script_look || drone;
+                RIGHT_STICK_MOUSE_HELD.store(manual_rs || stick_look, Ordering::Relaxed);
+                if manual_rs || stick_look {
                     // Refresh so releasing the modifier returns cleanly to camera aiming
                     // instead of tripping `auto_rs` before the next `look_pull` frame.
                     LAST_LOOK_PULL_US.store(now_us, Ordering::Relaxed);
                 }
-                let active_rs = !snap_gun && (manual_rs || script_look || auto_rs);
+                let active_rs = !snap_gun && (manual_rs || stick_look || auto_rs);
                 let mut rs = lock(&RIGHT_STICK_STATE);
                 if active_rs {
                     let dx = RAW_DX.swap(0, Ordering::AcqRel);
                     let dy = RAW_DY.swap(0, Ordering::AcqRel);
                     *lock(&BLEND_LATCH) = (0, 0, 0, 0);
-                    let rs_sens = if script_look {
+                    let rs_sens = if stick_look {
                         0.065
                     } else {
                         DEFAULT_WHEEL_SENS
@@ -2635,17 +2736,17 @@ pub(super) fn sample_overlay(pads: &[Option<PadState>; PADS], keys: &[KeyState])
                 }
             };
 
+            let pad = PadState {
+                buttons,
+                left_trigger,
+                right_trigger,
+                left_x: aircraft.left_x + snap_x,
+                left_y: aircraft.left_y + snap_y,
+                right_x,
+                right_y,
+            };
             PadOverlay {
-                pad: PadState {
-                    buttons,
-                    left_trigger,
-                    right_trigger,
-                    left_x: aircraft.left_x + snap_x,
-                    left_y: aircraft.left_y + snap_y,
-                    right_x,
-                    right_y,
-                    ..Default::default()
-                },
+                pad: merged(pad, sticks),
                 lt_override: wheel.lt_override,
                 rt_override: wheel.rt_override,
                 seat,
@@ -2736,7 +2837,162 @@ mod tests {
     }
 
     #[test]
+    fn notches_scrolled_in_the_pause_menu_do_not_act_back_in_play() {
+        const NAME: &str = concat!(
+            "modules::gameinput::native_mouse::tests::",
+            "notches_scrolled_in_the_pause_menu_do_not_act_back_in_play"
+        );
+        if mnk::alone(NAME, Some(b"RB = WheelUp\n"), &[]).is_none() {
+            return;
+        }
+        let poll = || sample_overlay(&[None; PADS], &[]);
+        crate::mousehook::test_pause(true);
+        mnk::queue_wheel(3 * 120);
+        poll();
+        crate::mousehook::test_pause(false);
+        poll();
+        assert_eq!(mnk::poll_wheel_key(), None);
+        // In play, not over a menu, a notch waits for the poll that maps it.
+        mnk::queue_wheel(120);
+        poll();
+        assert_eq!(mnk::poll_wheel_key(), Some(mnk::WHEEL_UP));
+    }
+
+    #[test]
+    fn a_button_released_outside_the_window_is_up_when_play_goes_on() {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{WM_LBUTTONDOWN, WM_RBUTTONDOWN};
+        const NAME: &str = concat!(
+            "modules::gameinput::native_mouse::tests::",
+            "a_button_released_outside_the_window_is_up_when_play_goes_on"
+        );
+        if mnk::alone(NAME, None, &[]).is_none() {
+            return;
+        }
+        let held = |vk| mnk::mouse_or_wheel_held(vk, None, false, false, false);
+        // Both pressed in the menu, the right one let go where the window gets no message.
+        mnk::note_button(WM_LBUTTONDOWN, 0);
+        mnk::note_button(WM_RBUTTONDOWN, 0);
+        mnk::TEST_MOUSE.1.store(1 << 1, Ordering::Relaxed);
+        assert!(held(1) && held(2));
+        apply_effective_capture(std::ptr::null_mut(), true, false);
+        assert!(!held(2), "let go");
+        assert!(held(1), "still down");
+        // A press in play latches as before.
+        mnk::note_button(WM_RBUTTONDOWN, 0);
+        assert!(held(2));
+    }
+
+    #[test]
+    fn mouse_buttons_move_look_and_switch_the_camera_like_keys() {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{WM_XBUTTONDOWN, WM_XBUTTONUP};
+        const NAME: &str = concat!(
+            "modules::gameinput::native_mouse::tests::",
+            "mouse_buttons_move_look_and_switch_the_camera_like_keys"
+        );
+        const FILE: &[u8] = b"Focus = none\nMoveUp = Mouse4\nLookLeft = Mouse5\n\
+            Camera = Mouse3, WheelUp\nRS = C\n";
+        if mnk::alone(NAME, Some(FILE), &[]).is_none() {
+            return;
+        }
+        TEST_FOCUS.store(true, Ordering::Relaxed);
+        let poll = || sample_overlay(&[None; PADS], &[]).pad;
+        poll();
+        mnk::note_button(WM_XBUTTONDOWN, 1 << 16);
+        assert_eq!((poll().left_y, poll().right_x), (1.0, 0.0));
+        mnk::note_button(WM_XBUTTONDOWN, 2 << 16);
+        let pad = poll();
+        assert_eq!((pad.left_y, pad.right_x, pad.buttons), (1.0, -1.0, 0));
+        mnk::note_button(WM_XBUTTONUP, 1 << 16);
+        mnk::note_button(WM_XBUTTONUP, 2 << 16);
+        note_pad_delivered(now());
+        assert_eq!(poll(), PadState::default());
+
+        // In a car the same bindings are the pedals, and a pilot has keys of their own.
+        let b = mnk::parse("MoveUp = Mouse4\nMoveDown = Mouse5\nMoveLeft = Mouse3").unwrap();
+        let sticks = |seat, down: &[u8]| mouse_sticks(&b, seat, |vk| down.contains(&vk));
+        let car = sticks(VehicleSeat::Driver, &[4, 5]);
+        assert_eq!((car.right_trigger, car.left_trigger, car.left_y), (1.0, 0.0, 0.0));
+        assert_eq!(car.left_x, -1.0);
+        assert_eq!(sticks(VehicleSeat::Driver, &[6]).left_trigger, 1.0);
+        assert_eq!(sticks(VehicleSeat::AircraftPilot, &[4, 5, 6]), PadState::default());
+
+        // One press or notch, one step of the camera. None from the pause menu.
+        use windows_sys::Win32::UI::WindowsAndMessaging::{WM_MBUTTONDOWN, WM_MBUTTONUP};
+        use crate::firstperson::take_presses;
+        take_presses();
+        mnk::note_button(WM_MBUTTONDOWN, 0);
+        mnk::note_button(WM_MBUTTONUP, 0);
+        assert_eq!(take_presses(), 1);
+        mnk::queue_wheel(60);
+        assert_eq!(take_presses(), 0);
+        mnk::queue_wheel(60);
+        assert_eq!(take_presses(), 1);
+        mnk::queue_wheel(-120);
+        assert_eq!(take_presses(), 0);
+        crate::mousehook::test_pause(true);
+        poll();
+        mnk::note_button(WM_MBUTTONDOWN, 0);
+        mnk::queue_wheel(120);
+        assert_eq!(take_presses(), 0);
+    }
+
+    #[test]
+    fn a_click_between_two_polls_acts_until_the_title_reads_it_and_once() {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            WM_LBUTTONDOWN, WM_LBUTTONUP, WM_RBUTTONDOWN, WM_RBUTTONUP,
+        };
+        const NAME: &str = concat!(
+            "modules::gameinput::native_mouse::tests::",
+            "a_click_between_two_polls_acts_until_the_title_reads_it_and_once"
+        );
+        if mnk::alone(NAME, None, &[]).is_none() {
+            return;
+        }
+        TEST_FOCUS.store(true, Ordering::Relaxed);
+        let fire = || sample_overlay(&[None; PADS], &[]).pad.right_trigger;
+        // The click that takes the mouse back does not fire.
+        assert!(!mouse_captured());
+        mnk::note_button(WM_LBUTTONDOWN, 0);
+        on_client_lbutton_down(std::ptr::null_mut(), 0, 0, None);
+        mnk::note_button(WM_LBUTTONUP, 0);
+        on_lbutton_up(std::ptr::null_mut());
+        assert_eq!(fire(), 0.0);
+        assert!(mouse_captured());
+
+        mnk::note_button(WM_LBUTTONDOWN, 0);
+        mnk::note_button(WM_LBUTTONUP, 0);
+        assert_eq!([fire(), fire()], [1.0; 2], "not read yet");
+        note_pad_delivered(now());
+        assert_eq!([fire(), fire()], [0.0; 2], "read");
+
+        // A hold lasts as long as the button is down, its message handled late.
+        mnk::TEST_MOUSE.1.store(1 << 1, Ordering::Relaxed);
+        assert_eq!(fire(), 1.0);
+        note_pad_delivered(now());
+        assert_eq!(fire(), 1.0);
+        mnk::TEST_MOUSE.1.store(0, Ordering::Relaxed);
+        mnk::note_button(WM_LBUTTONDOWN, 0);
+        mnk::note_button(WM_LBUTTONUP, 0);
+        assert_eq!(fire(), 0.0);
+
+        // A click in the pause menu does not act in play.
+        crate::mousehook::test_pause(true);
+        fire();
+        mnk::note_button(WM_RBUTTONDOWN, 0);
+        mnk::note_button(WM_RBUTTONUP, 0);
+        crate::mousehook::test_pause(false);
+        assert_eq!(sample_overlay(&[None; PADS], &[]).pad.left_trigger, 0.0);
+    }
+
+    #[test]
     fn quick_space_tap_maps_to_one_pad_press() {
+        const NAME: &str = concat!(
+            "modules::gameinput::native_mouse::tests::",
+            "quick_space_tap_maps_to_one_pad_press"
+        );
+        if mnk::alone(NAME, None, &[]).is_none() {
+            return;
+        }
         let bindings = mnk::Bindings::default();
         let poll = || {
             let mut keys = Vec::new();
@@ -2754,6 +3010,8 @@ mod tests {
         mnk::note_key(b' ', true, false);
         mnk::note_key(b' ', false, false);
         assert_eq!(poll(), A);
+        assert_eq!(poll(), A, "until the title has read it");
+        note_pad_delivered(now());
         assert_eq!(poll(), 0);
         mnk::note_key(b' ', true, false);
         mnk::note_key(b' ', false, false);
@@ -3032,6 +3290,62 @@ mod tests {
     }
 
     #[test]
+    fn azerty_m_and_comma_bound_together_send_separate_pad_buttons() {
+        let Some(path) = mnk::alone(
+            concat!(
+                "modules::gameinput::native_mouse::tests::",
+                "azerty_m_and_comma_bound_together_send_separate_pad_buttons"
+            ),
+            Some(b"Y = F\nX = R\n"),
+            &[],
+        ) else {
+            return;
+        };
+        let m = super::super::message_key(b'M', 0x27 << 16);
+        let comma = super::super::message_key(0xBC, 0x32 << 16);
+        for (control, key) in [("Y", m), ("X", comma)] {
+            crate::settings::listen_for_rebind(control);
+            super::super::menu_input([None; PADS], vec![key]);
+            super::super::menu_input([None; PADS], Vec::new());
+        }
+        let file = std::fs::read_to_string(path).unwrap();
+        let b = mnk::parse(&file).unwrap();
+        let press = |keys: &[KeyState]| {
+            fallback_with_bindings(&b, keys, VehicleSeat::None, false, false, None).buttons
+        };
+        assert_eq!(press(&[m]), super::super::Y);
+        assert_eq!(press(&[comma]), X);
+        assert_eq!(press(&[m, comma]), super::super::Y | X);
+        assert!(b.conflicts("Y").is_empty());
+    }
+
+    #[test]
+    fn a_rebound_handbrake_leaves_the_other_legacy_key_for_x() {
+        let Some(path) = mnk::alone(
+            concat!(
+                "modules::gameinput::native_mouse::tests::",
+                "a_rebound_handbrake_leaves_the_other_legacy_key_for_x"
+            ),
+            Some(b"X = M\n"),
+            &[],
+        ) else {
+            return;
+        };
+        let m = super::super::message_key(b'M', 0x27 << 16);
+        let comma = super::super::message_key(0xBC, 0x32 << 16);
+        crate::settings::listen_for_rebind("Handbrake");
+        super::super::menu_input([None; PADS], vec![m]);
+        super::super::menu_input([None; PADS], Vec::new());
+        let b = mnk::parse(&std::fs::read_to_string(path).unwrap()).unwrap();
+        let press = |keys: &[KeyState]| {
+            fallback_with_bindings(&b, keys, VehicleSeat::Driver, false, false, None).buttons
+        };
+        assert_eq!(press(&[m]), A);
+        assert_eq!(press(&[comma]), X);
+        assert_eq!(press(&[m, comma]), A | X);
+    }
+
+    #[test]
     fn azerty_keys_match_bindings_by_place_only() {
         let key = |scan_code, vk: u8| KeyState {
             scan_code,
@@ -3039,11 +3353,11 @@ mod tests {
             ..Default::default()
         };
         // AZERTY: printed Q at the US A place, printed A at the US Q place.
-        assert!(binding_held(b'A', &key(0x1E, b'Q')));
-        assert!(!binding_held(b'Q', &key(0x1E, b'Q')));
-        assert!(binding_held(b'Q', &key(0x10, b'A')));
+        assert!(binding_held(BoundKey::plain(b'A'), &key(0x1E, b'Q')));
+        assert!(!binding_held(BoundKey::plain(b'Q'), &key(0x1E, b'Q')));
+        assert!(binding_held(BoundKey::plain(b'Q'), &key(0x10, b'A')));
         // Shift either side.
-        assert!(binding_held(0x10, &key(0x2A, 0xA0)));
+        assert!(binding_held(BoundKey::plain(0x10), &key(0x2A, 0xA0)));
     }
 
     #[test]
@@ -3097,6 +3411,119 @@ mod tests {
     }
 
     #[test]
+    fn space_stays_a_and_mouse1_stays_the_trigger_at_an_aircraft_pilots_controls() {
+        let b = mnk::Bindings::default();
+        // A mission asks the pilot to drop a package with A, which is Space.
+        let space = [KeyState { virtual_key: 0x20, ..Default::default() }];
+        let pad = fallback_with_bindings(&b, &space, VehicleSeat::AircraftPilot, false, false, None);
+        assert_eq!(pad.buttons & (A | RIGHT_SHOULDER), A);
+        // Mouse1 is the right trigger, as in every other seat.
+        let mouse1 = |seat| overlay_mouse_mapping(&b, seat, false, false, false, None, |vk| vk == 1);
+        let (buttons, _, rt, _) = mouse1(VehicleSeat::AircraftPilot);
+        assert_eq!((buttons & RIGHT_SHOULDER, rt), (0, 1.0));
+    }
+
+    #[test]
+    fn a_mouse_button_remapped_to_an_aircraft_key_no_longer_pulls_its_trigger_when_piloting() {
+        // LT = Mouse2 and RT = Mouse1 are the defaults; the roll takes over one button at a time.
+        for (action, vk, roll) in [("AircraftRollLeft", 2, -1.0), ("AircraftRollRight", 1, 1.0)] {
+            let mut b = mnk::Bindings::default();
+            assert!(b.set_keys_for(action, vec![vk]));
+            let mouse = |seat| overlay_mouse_mapping(&b, seat, false, false, false, None, |k| k == vk);
+            let (_, lt, rt, _) = mouse(VehicleSeat::AircraftPilot);
+            let ac = aircraft_pad(&b, |key| key.vk == vk);
+            assert_eq!(
+                (ac.left_x, lt.max(ac.left_trigger), rt.max(ac.right_trigger)),
+                (roll, 0.0, 0.0),
+                "{action}"
+            );
+            // On foot the button is still its trigger.
+            let (_, lt, rt, _) = mouse(VehicleSeat::None);
+            assert_eq!((lt, rt), if vk == 2 { (1.0, 0.0) } else { (0.0, 1.0) }, "{action}");
+        }
+    }
+
+    #[test]
+    fn one_bad_line_keeps_a_legacy_pilots_gear_and_confirm_buttons() {
+        const NAME: &str = concat!(
+            "modules::gameinput::native_mouse::tests::",
+            "one_bad_line_keeps_a_legacy_pilots_gear_and_confirm_buttons"
+        );
+        let file = b"A = Space, Enter\nAircraftGear = P\nAircraftFire = Mouse1, Space\nY = badkey\n";
+        let Some(path) = mnk::alone(NAME, Some(file), &[]) else {
+            return;
+        };
+        let b = mnk::current();
+        let press = |vk| {
+            let keys = [KeyState { virtual_key: vk, ..Default::default() }];
+            fallback_with_bindings(&b, &keys, VehicleSeat::AircraftPilot, false, false, None).buttons
+        };
+        assert_eq!(press(0x20) & (A | RIGHT_SHOULDER), A);
+        assert_eq!(press(0x0d) & (A | RIGHT_SHOULDER), A);
+        assert_eq!(press(b'P') & LEFT_STICK, LEFT_STICK);
+        assert_eq!(press(b'G') & LEFT_STICK, 0);
+        mnk::update(|live| live.invert_y = true).unwrap();
+        let saved = std::fs::read_to_string(path).unwrap();
+        assert!(!saved.contains("AircraftFire"));
+        assert_eq!(mnk::parse(&saved).unwrap().keys_for("AircraftGear"), b"P");
+    }
+
+    #[test]
+    fn legacy_fire_profile_keeps_both_confirm_keys_and_custom_gear_while_piloting() {
+        let b = mnk::parse(
+            "A = Space, Enter\nAircraftGear = P\nAircraftFire = Mouse1, Space\n",
+        )
+        .unwrap();
+        let press = |vk, seat| {
+            let keys = [KeyState { virtual_key: vk, ..Default::default() }];
+            fallback_with_bindings(&b, &keys, seat, false, false, None).buttons
+        };
+        let pilot = VehicleSeat::AircraftPilot;
+        assert_eq!(press(b'P', pilot) & LEFT_STICK, LEFT_STICK);
+        assert_eq!(press(0x20, VehicleSeat::None) & (A | RIGHT_SHOULDER), A);
+        assert_eq!(press(0x0d, pilot) & (A | RIGHT_SHOULDER), A);
+        assert_eq!(press(0x20, pilot) & (A | RIGHT_SHOULDER), A);
+    }
+
+    #[test]
+    fn the_drone_flies_on_the_mouse_buttons_and_wasd() {
+        let b = drone_bindings(&mnk::Bindings::default());
+        let key = |vk: u8| {
+            let keys = [KeyState { virtual_key: vk, ..Default::default() }];
+            fallback_with_bindings(&b, &keys, VehicleSeat::AircraftPilot, false, false, None)
+        };
+        for (vk, stick) in [(b'W', (0.0, 1.0)), (b'S', (0.0, -1.0)), (b'A', (-1.0, 0.0)), (b'D', (1.0, 0.0))] {
+            let p = key(vk);
+            assert_eq!((p.left_x, p.left_y), stick, "{vk}");
+            assert_eq!((p.left_trigger, p.right_trigger, p.buttons), (0.0, 0.0, 0), "{vk}");
+        }
+        // The drone keeps the US W position, labelled Z on AZERTY.
+        for (vk, scan, pitch) in [(b'Z', 0x11, 1.0), (b'W', 0x2C, 0.0)] {
+            let keys = [super::super::message_key(vk, scan << 16)];
+            let pad = fallback_with_bindings(&b, &keys, VehicleSeat::AircraftPilot, false, false, None);
+            assert_eq!(pad.left_y, pitch);
+        }
+        // Mouse and wheel, merged as `sample_overlay` does.
+        let mouse = |vk: u8| {
+            let held = |k| k == vk;
+            let (buttons, lt, rt, _) =
+                overlay_mouse_mapping(&b, VehicleSeat::AircraftPilot, false, false, false, None, held);
+            let ac = aircraft_pad(&b, |key| held(key.vk));
+            (buttons | ac.buttons, lt.max(ac.left_trigger), rt.max(ac.right_trigger))
+        };
+        assert_eq!(mouse(1), (0, 0.0, 1.0));
+        assert_eq!(mouse(2), (0, 1.0, 0.0));
+        assert_eq!(mouse(4), (LEFT_STICK, 0.0, 0.0));
+        assert_eq!(mouse(mnk::WHEEL_UP), (RIGHT_SHOULDER, 0.0, 0.0));
+        assert_eq!(mouse(mnk::WHEEL_DOWN), (LEFT_SHOULDER, 0.0, 0.0));
+        assert_eq!(key(0x20).buttons, A);
+        // A plane keeps W for the throttle.
+        let w = [KeyState { virtual_key: b'W', ..Default::default() }];
+        let plane = fallback_with_bindings(&mnk::Bindings::default(), &w, VehicleSeat::AircraftPilot, false, false, None);
+        assert_eq!((plane.right_trigger, plane.left_y), (1.0, 0.0));
+    }
+
+    #[test]
     fn both_default_confirm_keys_send_a_in_menus() {
         let b = mnk::Bindings::default();
         for (virtual_key, scan_code) in [(0x20, 0x39), (0x0d, 0x1c)] {
@@ -3107,6 +3534,41 @@ mod tests {
             }];
             let pad = fallback_with_bindings(&b, &keys, VehicleSeat::None, false, true, None);
             assert_eq!(pad.buttons, A);
+        }
+    }
+
+    #[test]
+    fn shift_and_ctrl_leave_the_car_but_do_not_sprint_or_crouch_in_a_vehicle() {
+        use jaxe_game::prompts::PadControl as C;
+        use VehicleSeat::{AircraftPilot, Driver};
+        const CTRL: u8 = 0xA2;
+        const SHIFT: u8 = 0xA0;
+        let press = |b: &mnk::Bindings, seat, virtual_key| {
+            let key = KeyState { virtual_key, ..Default::default() };
+            fallback_with_bindings(b, &[key], seat, false, false, None).buttons
+        };
+        let own = mnk::parse("Y = Ctrl\nX = Shift\nLB = Shift, Tab\nMenu = Ctrl").unwrap();
+        for seat in [Driver, AircraftPilot] {
+            assert_eq!(press(&own, seat, CTRL), super::super::Y | super::super::MENU, "{seat:?}");
+            assert_eq!(press(&own, seat, SHIFT), X | LEFT_SHOULDER, "{seat:?}");
+            // The pairs of on foot: sprint, and crouch in both presets.
+            for b in [mnk::Bindings::default(), mnk::standard_fps()] {
+                assert_eq!(press(&b, seat, CTRL), 0, "{seat:?}");
+                assert_eq!(press(&b, seat, SHIFT), 0, "{seat:?}");
+            }
+        }
+        // The key caps in the car name what works there.
+        let caps = |b: &mnk::Bindings, control| {
+            let caps = mnk::prompt_keys_driving_for(b);
+            caps.into_iter().find(|c| c.0 == control).unwrap().1
+        };
+        assert_eq!(caps(&own, C::Y), [0x11]);
+        assert_eq!(caps(&own, C::X), [0x10]);
+        assert_eq!(caps(&own, C::LeftShoulder), [0x10, 9]);
+        for b in [mnk::Bindings::default(), mnk::standard_fps()] {
+            for control in [C::A, C::B, C::LeftStick] {
+                assert!(!caps(&b, control).iter().any(|vk| matches!(vk, 0x10 | 0x11)));
+            }
         }
     }
 
@@ -3175,19 +3637,13 @@ mod tests {
         assert_eq!(pilot(0x64).left_x, -1.0);
         assert_eq!(pilot(0x66).left_x, 1.0);
         assert_eq!(pilot(b'G').buttons & LEFT_STICK, LEFT_STICK);
-        // Space fires (RB) and no longer jumps (A); Mouse1 does it from the overlay.
-        assert_eq!(pilot(0x20).buttons & (A | RIGHT_SHOULDER), RIGHT_SHOULDER);
-        let mut mouse_fire = |seat| {
-            overlay_mouse_mapping(&b, seat, false, false, false, None, |vk| vk == 1)
-        };
-        let (buttons, lt, rt, _) = mouse_fire(VehicleSeat::AircraftPilot);
-        assert_eq!((buttons & RIGHT_SHOULDER, lt, rt), (0, 0.0, 0.0));
-        assert_eq!(
-            aircraft_pad(&b, |vk| vk == 1).buttons & RIGHT_SHOULDER,
-            RIGHT_SHOULDER
-        );
-        // On foot Mouse1 is still the right trigger.
-        assert_eq!(mouse_fire(VehicleSeat::None).2, 1.0);
+        // Space is still A (a mission's drop a package) and nothing fires on RB; Mouse1 is the right trigger.
+        assert_eq!(pilot(0x20).buttons & (A | RIGHT_SHOULDER), A);
+        let mouse1 = |seat| overlay_mouse_mapping(&b, seat, false, false, false, None, |vk| vk == 1);
+        let (buttons, _, rt, _) = mouse1(VehicleSeat::AircraftPilot);
+        assert_eq!((buttons & RIGHT_SHOULDER, rt), (0, 1.0));
+        assert_eq!(aircraft_pad(&b, |key| matches!(key.vk, 1 | 0x20)), PadState::default());
+        assert_eq!(mouse1(VehicleSeat::None).2, 1.0);
         // Every other seat is what it was: the aircraft keys do nothing there, the ordinary keys act as before.
         let keys_of = |vks: &[u8]| -> Vec<KeyState> {
             vks.iter()
@@ -3205,7 +3661,7 @@ mod tests {
                 assert_eq!(space.buttons & A, A, "{seat:?}");
             }
             // A and D do not press X and B (yaw) outside an aircraft: they are the stick.
-            let a = fallback_with_bindings(&b, &keys_of(&[b'A']), seat, false, false, None);
+            let a = fallback_with_bindings(&b, &keys_of(b"A"), seat, false, false, None);
             assert_eq!((a.left_x, a.buttons & (X | B)), (-1.0, 0), "{seat:?}");
         }
         // The mouse's trigger buttons are untouched on foot and in a driver seat (Mouse1 is RT, not RB, on foot).

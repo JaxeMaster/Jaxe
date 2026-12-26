@@ -274,7 +274,10 @@ pub(crate) fn with_recording<R>(
     // SAFETY: the title passes a command list, ours or not: an object whose first field is
     // its function table.
     let table = unsafe { this.cast::<*const ()>().read() };
-    let ours = [&LIST_FUNCTIONS, &NEWER_LIST_FUNCTIONS, &noted::FUNCTIONS, &noted::NEWER_FUNCTIONS];
+    let ours = [
+        &LIST_FUNCTIONS, &NEWER_LIST_FUNCTIONS, &noted::FUNCTIONS, &noted::NEWER_FUNCTIONS,
+        &noted::PAIR_FUNCTIONS, &noted::NEWER_PAIR_FUNCTIONS,
+    ];
     if !ours.iter().any(|f| table == f.0.as_ptr().cast()) {
         return None;
     }
@@ -1288,8 +1291,7 @@ fn new_list(
         object: Object::new(match (crate::device::newer(), noted::on()) {
             (true, false) => &NEWER_LIST_FUNCTIONS,
             (false, false) => &LIST_FUNCTIONS,
-            (true, true) => &noted::NEWER_FUNCTIONS,
-            (false, true) => &noted::FUNCTIONS,
+            (newer, true) => noted::functions(newer),
         }),
         kind,
         put: [0; 5],

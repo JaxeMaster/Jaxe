@@ -569,6 +569,13 @@ fn lay_out(
                 range.1 - range.0
             )
         });
+        tracing::debug!(
+            pool = range.0,
+            heap_index = n,
+            bytes = desc.SizeInBytes,
+            alignment,
+            "alias pool: placed heap created"
+        );
         held += desc.SizeInBytes;
         heaps.push(heap);
     }
@@ -778,9 +785,8 @@ mod alias_guard_tests {
     }
 }
 
-/// Default upper bound for each placed alias-pool heap (512 MiB). Prevents
-/// monolithic multi-GiB `CreateHeap` calls from silently spilling into system
-/// RAM under WDDM physical VRAM fragmentation.
+/// Limit individual placed alias-pool heap requests. Actual residency still
+/// depends on the WDDM budget and memory pressure.
 const DEFAULT_PLACED_HEAP_MAX_BYTES: u64 = 512 << 20;
 
 fn parse_heap_max_bytes(raw: Option<&str>) -> u64 {
@@ -897,14 +903,15 @@ where
             if heap_kinds[h] != item.kind {
                 continue;
             }
+            // CreateHeap rounds the entire allocation to the strictest alignment.
+            let old_size = heap_tops[h].next_multiple_of(heap_aligns[h]);
+            let new_align = heap_aligns[h].max(align);
             for &end in &ends[h] {
                 let at = end.next_multiple_of(align);
                 let end_at = at + item.size;
                 let new_top = heap_tops[h].max(end_at);
-                let new_align = heap_aligns[h].max(align);
-                let within_cap = new_top.next_multiple_of(new_align) <= max_heap_bytes
-                    || (end_at <= heap_tops[h] && new_align <= heap_aligns[h]);
-                if !within_cap {
+                let new_size = new_top.next_multiple_of(new_align);
+                if new_size > max_heap_bytes && new_size > old_size {
                     // `ends[h]` is ascending and `new_align` is constant for `(h, item)`,
                     // so no later offset in this heap can satisfy the cap.
                     break;
@@ -915,7 +922,7 @@ where
                         || can_overlap(i, j, to.min(end_at) - from.max(at))
                 });
                 if ok {
-                    let growth = new_top.saturating_sub(heap_tops[h]);
+                    let growth = new_size - old_size;
                     if best.is_none_or(|(bg, _, _)| growth < bg) {
                         best = Some((growth, h, at));
                     }
@@ -1067,6 +1074,55 @@ mod split_heap_tests {
         assert_eq!(heap_of[0], heap_of[1]);
         assert_eq!(offsets[1], 0);
         assert_ne!(heap_of[2], heap_of[0]);
+    }
+
+    #[test]
+    fn oversized_heap_accepts_stricter_alignment_only_without_growth() {
+        for (size, count) in [(600, 1), (601, 2)] {
+            let items = [
+                PlacedItem {
+                    size: size * MIB,
+                    alignment: PAGE as u64,
+                    kind: 0,
+                    address: 0,
+                },
+                PlacedItem {
+                    size: 304 * MIB,
+                    alignment: 4 * MIB,
+                    kind: 0,
+                    address: 1,
+                },
+            ];
+            let (_, _, placed, _) = pack_placed(&items, 1, 512 * MIB, |_, _, _| true);
+            assert_eq!(placed.len(), count, "size {size} MiB");
+        }
+    }
+
+    #[test]
+    fn zero_growth_choice_compares_aligned_heap_bytes() {
+        let items = [
+            PlacedItem {
+                size: 301 * MIB,
+                alignment: PAGE as u64,
+                kind: 0,
+                address: 0,
+            },
+            PlacedItem {
+                size: 300 * MIB,
+                alignment: PAGE as u64,
+                kind: 0,
+                address: 1,
+            },
+            PlacedItem {
+                size: 4 * MIB,
+                alignment: 4 * MIB,
+                kind: 0,
+                address: 2,
+            },
+        ];
+        let (_, heap_of, _, _) = pack_placed(&items, 1, 512 * MIB, |i, _, _| i == 2);
+        // Heap 0 would round up to 304 MiB. Heap 1 already fits at 300 MiB.
+        assert_eq!(heap_of, [0, 1, 1]);
     }
 
     #[test]

@@ -23,6 +23,8 @@ Stub only dependencies outside the behavior being tested. A test that bypasses t
 
 ## Select and run checks
 
+Use [uncapped game settings](../jaxe-performance/references/protocol.md#uncapped-game-tests) for every live reproduction, smoke test and control.
+
 From the repository root, use the read-only planner. No arguments covers local staged, unstaged and untracked changes. Use `--base origin/main` for the whole branch after verifying that ref, or pass explicit paths to isolate one task.
 
 ```powershell

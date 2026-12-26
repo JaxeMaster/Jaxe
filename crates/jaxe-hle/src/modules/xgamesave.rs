@@ -32,6 +32,7 @@ use super::xgameruntime::{
 use super::{storage, xuser};
 use crate::runtime;
 
+pub(crate) mod slots;
 mod startup;
 use startup::StartupProfile;
 
@@ -284,13 +285,18 @@ fn load_version(dir: PathBuf, highest: u64, linked: bool) -> std::io::Result<Opt
 
 /// Recovery ported from a fork of this layer (GPL-3.0-or-later). Only prune below a complete version.
 fn current(dir: &Path) -> std::io::Result<Option<Version>> {
+    latest(dir, true)
+}
+
+/// Browsing slot names must never clean up staged or older versions.
+fn latest(dir: &Path, prune: bool) -> std::io::Result<Option<Version>> {
     let mut committed = Vec::new();
     let mut highest = 0;
     for entry in std::fs::read_dir(dir)? {
         let entry = entry?;
         let file = entry.file_name();
         let file = file.to_string_lossy();
-        if file.ends_with(".new") {
+        if prune && file.ends_with(".new") {
             std::fs::remove_dir_all(entry.path())?;
         } else if let Some(n) = file.strip_prefix('v').and_then(|n| n.parse::<u64>().ok())
             && n > 0
@@ -332,6 +338,9 @@ fn current(dir: &Path) -> std::io::Result<Option<Version>> {
                     std::io::ErrorKind::InvalidData,
                     "save container name mismatch",
                 ));
+            }
+            if !prune {
+                return Ok(Some(version));
             }
             // A junction can refer to an older sibling, or to this version.
             // Keep the latter alive across the next update, too.
@@ -807,7 +816,11 @@ fn read(c: &Container, names: Option<Vec<String>>) -> Result<Vec<(String, Vec<u8
         .version()
         .map_err(|e| io_error(&c.dir, &e))?
         .ok_or(BLOB_NOT_FOUND)?;
-    read_version(&version, names)
+    let blobs = read_version(&version, names)?;
+    if c.name.starts_with("SARC") && blobs.iter().any(|(name, _)| name == "Save Game Header") {
+        crate::settings::story_read(&c.dir, &c.name);
+    }
+    Ok(blobs)
 }
 
 fn read_version(

@@ -3,7 +3,7 @@
 //! (`renderfast.rs` `rt_flags`/`rt_built`, GPL-3.0-or-later as ours), which
 //! took it from a newer tree's `rt.rs` `fast_trace_flags`.
 //!
-//! - unset: the title's flags, nothing counted (one cached load a build).
+//! - unset: the title's flags. Only bench builds count commands in this mode.
 //! - `0` / `report`: the title's flags, builds counted by kind.
 //! - `1`: `PREFER_FAST_TRACE` in place of `PREFER_FAST_BUILD` on top levels and
 //!   on bottom levels built without `ALLOW_UPDATE` (never refitted, so built once).
@@ -96,11 +96,12 @@ fn fast_trace_flags(mode: u8, top: bool, flags: u32) -> u32 {
     }
 }
 
-/// Builds by kind: top full, top update, bottom refittable full, bottom
-/// never-refitted full, bottom update.
-static BUILDS: [AtomicU64; 5] = [const { AtomicU64::new(0) }; 5];
+const KINDS: [&str; 7] = [
+    "tlas_build", "tlas_update", "blas_dynamic", "blas_fixed", "blas_refit",
+    "blas_rehydrate", "blas_fallback",
+];
+static BUILDS: [AtomicU64; KINDS.len()] = [const { AtomicU64::new(0) }; KINDS.len()];
 static CHANGED: AtomicU64 = AtomicU64::new(0);
-static FIRST_FRAME: AtomicU64 = AtomicU64::new(u64::MAX);
 
 /// The flags the host is given for a structure of level `top` the title
 /// asked `flags` of (prebuild and build alike).
@@ -112,26 +113,59 @@ pub(crate) fn flags(top: bool, flags: u32) -> u32 {
     }
 }
 
-/// A build (or update) recorded on the host with the title's `flags`.
-pub(crate) fn built(top: bool, flags: u32) {
-    let Some(mode) = mode() else { return };
-    let _ = FIRST_FRAME.compare_exchange(u64::MAX, crate::frame::current(), Relaxed, Relaxed);
-    let kind = match (top, flags & PERFORM_UPDATE != 0, flags & ALLOW_UPDATE != 0) {
+fn build_kind(top: bool, requested: u32, recorded: u32, rehydrate: bool) -> usize {
+    match (top, recorded & PERFORM_UPDATE != 0, recorded & ALLOW_UPDATE != 0) {
         (true, false, _) => 0,
         (true, true, _) => 1,
+        (false, false, _) if rehydrate => 5,
+        (false, false, _) if requested & PERFORM_UPDATE != 0 => 6,
         (false, false, true) => 2,
         (false, false, false) => 3,
         (false, true, _) => 4,
-    };
+    }
+}
+
+/// Count the actual command, including an update recorded as a full build.
+pub(crate) fn built(top: bool, requested: u32, recorded: u32, rehydrate: bool) {
+    if !cfg!(feature = "bench") && mode().is_none() {
+        return;
+    }
+    let kind = build_kind(top, requested, recorded, rehydrate);
     BUILDS[kind].fetch_add(1, Relaxed);
-    if fast_trace_flags(mode, top, flags) != flags {
+    if (requested ^ recorded) & (PREFER_FAST_BUILD | PREFER_FAST_TRACE) != 0 {
         CHANGED.fetch_add(1, Relaxed);
     }
+}
+
+#[cfg(feature = "bench")]
+pub(crate) fn append_profile(counts: &mut String) {
+    use std::fmt::Write;
+    for (name, value) in KINDS.iter().zip(&BUILDS) {
+        let _ = write!(counts, " rt_{name}={}", value.load(Relaxed));
+    }
+    let _ = write!(counts, " rt_preference_changed={}", CHANGED.load(Relaxed));
 }
 
 #[cfg(test)]
 mod tests {
     use super::fast_trace_flags;
+
+    #[test]
+    fn classify_the_recorded_build_after_update_fallback() {
+        use super::{ALLOW_UPDATE, KINDS, PERFORM_UPDATE, build_kind};
+        let update = ALLOW_UPDATE | PERFORM_UPDATE;
+        for (top, ask, actual, rehydrate, expected) in [
+            (false, 0, 0, true, "blas_rehydrate"),
+            (false, 0, 4, false, "blas_fixed"),
+            (false, ALLOW_UPDATE, ALLOW_UPDATE, false, "blas_dynamic"),
+            (false, update, ALLOW_UPDATE, false, "blas_fallback"),
+            (false, update, update, false, "blas_refit"),
+            (true, update, update, false, "tlas_update"),
+            (true, update, ALLOW_UPDATE, false, "tlas_build"),
+        ] {
+            assert_eq!(KINDS[build_kind(top, ask, actual, rehydrate)], expected);
+        }
+    }
 
     #[test]
     fn fast_trace_rewrite() {

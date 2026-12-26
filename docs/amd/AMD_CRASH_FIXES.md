@@ -34,12 +34,13 @@ For an indirect compute stop at `6d7fe7745ab9c6d8`, see [Radeon GPU hangs at ray
 
 | GPU | Required check |
 |---|---|
-| RX 6000 / RDNA 2 | heap first lane, byte offset views fallback, breakable glass |
+| RX 6000 / RDNA 2 | heap first lane, byte offset views fallback, breakable glass, bedroom carpet during a pan |
 | RX 7000 / RDNA 3 | mesh counts, float max/min, precompile, removed-device report |
 | RX 9000 / RDNA 4 | wave32 mesh, ray tracing, precompile, removed-device report |
 
 ## Verification
 
+- For [#592](https://github.com/JaxeMaster/Jaxe/issues/592), keep AMD crash fix on Auto and clear any `JAXE_RX6000_LIVE_LANES` override. Restart and pan across the pink bedroom carpet, then hold still. Check for bright and dark specks. The RX 6000 guard defers rejection in `a5650efaef2741c6` while keeping the alpha cutout and distance fade. Check that thin cutouts and fading objects still look right.
 - Start with a clean pipeline cache.
 - Warm the pipeline cache and repeat the same scene.
 - Run with the crash workaround disabled only in an isolated A/B copy.

@@ -67,7 +67,7 @@ use crate::structure::{Atom, Bool, Bools, Structured};
 /// Whether the sites with a candidate body count their lanes, candidates, commits and hits
 /// and keep samples of the hits ([`SLOT_RT_COUNTS`]; diagnostics builds).
 pub fn counted() -> bool {
-    cfg!(feature = "diagnostics")
+    cfg!(feature = "diagnostics") && !super::polaris()
 }
 
 /// D3D12 ray flags.
@@ -3775,10 +3775,14 @@ pub fn substituted(
                 None
             }
             Ok(q) => {
-                note(
-                    hash,
-                    &format!("{} sites as host ray queries, {}", plan.len(), plan.mode()),
-                );
+                if super::polaris() {
+                    note(hash, &format!("{} sites as Polaris ray misses", plan.len()));
+                } else {
+                    note(
+                        hash,
+                        &format!("{} sites as host ray queries, {}", plan.len(), plan.mode()),
+                    );
+                }
                 Some(q)
             }
             Err(e) => {

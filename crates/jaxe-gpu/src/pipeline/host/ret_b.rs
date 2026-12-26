@@ -307,7 +307,7 @@ fn signature(device: &ID3D12Device, t: &HostShader, compute: bool) -> Option<ID3
     let mut samplers = Vec::new();
     for (n, s) in t.static_samplers.iter().enumerate() {
         samplers.push(D3D12_STATIC_SAMPLER_DESC {
-            Filter: D3D12_FILTER(s.filter as i32),
+            Filter: crate::barriers::legacy::filter(D3D12_FILTER(s.filter as i32)),
             AddressU: D3D12_TEXTURE_ADDRESS_MODE(s.address[0] as i32),
             AddressV: D3D12_TEXTURE_ADDRESS_MODE(s.address[1] as i32),
             AddressW: D3D12_TEXTURE_ADDRESS_MODE(s.address[2] as i32),

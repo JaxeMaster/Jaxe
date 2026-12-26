@@ -9,11 +9,12 @@
 //! count buffers untouched.
 //!
 //! Each clamp of a recording writes a place of the list's scratch buffer
-//! of its own (`HostList::indirect_slot`), which stays in the common state
-//! as the host copies do: what orders the record's write before the
-//! clamp's read is the title's barrier to execute-indirect, widened to the
-//! clamp's compute read (`crate::barriers` `Read::widen`), and the clamp's
-//! write before the fetch one global barrier after it
+//! of its own (`HostList::indirect_slot`). Enhanced barriers keep it in
+//! COMMON. Legacy lists track the whole scratch buffer through UAV writes
+//! and indirect reads, including reuse at a different offset. The title's
+//! barrier to execute-indirect orders the record's write before the
+//! clamp's compute read (`crate::barriers` `Read::widen`). A global barrier
+//! orders the clamp's write before the fetch
 //! (`crate::barriers::Wait::ClampAfter`). The budget's words are touched
 //! by atomics only (in the source below), between clamps unordered. The
 //! executions that read the scratch record no barrier of their own.
@@ -869,9 +870,9 @@ pub(crate) static EXEMPT_ASKED: [std::sync::atomic::AtomicU64; 3] =
 
 /// The clamp into `list`'s scratch buffer `dst` from `at` bytes on, a place
 /// no earlier clamp of the recording wrote (`HostList::indirect_slot`):
-/// the scratch stays common, nothing orders the clamp's write after earlier
-/// work (the title's barrier, widened, orders the record it reads), and one
-/// global barrier orders it before the fetch.
+/// the title's widened barrier orders the record it reads. The global
+/// barrier orders the clamp before the fetch. On legacy lists it cannot
+/// change the scratch buffer's state, so track both accesses as well.
 #[allow(clippy::too_many_arguments)]
 fn clamp_into_at(
     list: &HostList,
@@ -883,12 +884,28 @@ fn clamp_into_at(
     spec: (u32, u32, u32),
     how: u32,
 ) -> bool {
-    let recorded = record_clamp_at(c, &list.list, (dst, at), budget, src, count, spec, how);
+    let recorded = with_clamp_access(
+        |who| list.legacy_buffer_use(dst, who),
+        || record_clamp_at(c, &list.list, (dst, at), budget, src, count, spec, how),
+    );
     if recorded {
         list.note_gpu_work();
         crate::barriers::wait(list, crate::barriers::Wait::ClampAfter);
     }
     recorded
+}
+
+fn with_clamp_access(
+    mut access: impl FnMut(crate::askwhy::Who),
+    record: impl FnOnce() -> bool,
+) -> bool {
+    use crate::askwhy::Who;
+    access(Who::RootUav);
+    if !record() {
+        return false;
+    }
+    access(Who::Indirect);
+    true
 }
 
 /// Records the clamp, the records written from `dst_at` bytes into `dst`,
@@ -983,9 +1000,8 @@ fn record_passes(c: &Clamp, l: &ID3D12GraphicsCommandList, budget: u64, passes: 
     #[cfg(feature = "diagnostics")]
     crate::copystat::add(crate::copystat::C::IndirectBounded, 1);
     // SAFETY: an open list; our root signature and pipeline; live source,
-    // count, scratch destination, and budget buffers. `src` and `count` stay
-    // in `COMMON` / `GENERIC_READ` via implicit buffer promotion, and the
-    // scratch destination stays `COMMON`, as the host copies do.
+    // count, scratch destination, and budget buffers. The caller handles
+    // scratch transitions on the legacy path.
     unsafe {
         let mut bound = false;
         for &(src_gpu, count_gpu, dst_gpu, constants, records) in passes {
@@ -1021,6 +1037,191 @@ mod clamp_shader_tests {
         BOUNDED, Bound, IN_PARTS, MESH, MeshWatch, OVER, PART, REFLECTION_FILTERS, SOURCE, SPLIT,
         bounded_at, filter_groups, make_for, mesh_bytes, parts_at, record_clamp_at,
     };
+
+    #[test]
+    #[ignore = "isolated WARP device with the D3D12 debug layer"]
+    fn legacy_split_dispatch_reuses_argument_buffer_without_state_errors() {
+        use crate::askwhy::Who;
+        use crate::barriers::legacy::Buffers;
+        use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory1, IDXGIAdapter, IDXGIFactory4};
+
+        // SAFETY: the fixture keeps all objects alive until the fence completes.
+        unsafe {
+            let mut debug: Option<ID3D12Debug> = None;
+            D3D12GetDebugInterface(&mut debug).unwrap();
+            let debug = debug.unwrap().cast::<ID3D12Debug1>().unwrap();
+            debug.EnableDebugLayer();
+            debug.SetEnableGPUBasedValidation(true);
+            let adapter: IDXGIAdapter = CreateDXGIFactory1::<IDXGIFactory4>()
+                .unwrap()
+                .EnumWarpAdapter()
+                .unwrap();
+            let mut device: Option<ID3D12Device> = None;
+            D3D12CreateDevice(&adapter, D3D_FEATURE_LEVEL_12_0, &mut device).unwrap();
+            let device = device.unwrap();
+            let info: ID3D12InfoQueue = device.cast().unwrap();
+            let clamp = make_for(&device).unwrap();
+            let alloc: ID3D12CommandAllocator = device
+                .CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT)
+                .unwrap();
+            let list: ID3D12GraphicsCommandList = device
+                .CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, &alloc, None)
+                .unwrap();
+            let queue: ID3D12CommandQueue = device
+                .CreateCommandQueue(&D3D12_COMMAND_QUEUE_DESC {
+                    Type: D3D12_COMMAND_LIST_TYPE_DIRECT,
+                    ..Default::default()
+                })
+                .unwrap();
+            let buffer = |kind, state, flags| {
+                let mut resource: Option<ID3D12Resource> = None;
+                device
+                    .CreateCommittedResource(
+                        &D3D12_HEAP_PROPERTIES {
+                            Type: kind,
+                            ..Default::default()
+                        },
+                        D3D12_HEAP_FLAG_NONE,
+                        &D3D12_RESOURCE_DESC {
+                            Dimension: D3D12_RESOURCE_DIMENSION_BUFFER,
+                            Width: 256,
+                            Height: 1,
+                            DepthOrArraySize: 1,
+                            MipLevels: 1,
+                            Flags: flags,
+                            SampleDesc: DXGI_SAMPLE_DESC {
+                                Count: 1,
+                                Quality: 0,
+                            },
+                            Layout: D3D12_TEXTURE_LAYOUT_ROW_MAJOR,
+                            ..Default::default()
+                        },
+                        state,
+                        None,
+                        &mut resource,
+                    )
+                    .unwrap();
+                resource.unwrap()
+            };
+            let upload = buffer(
+                D3D12_HEAP_TYPE_UPLOAD,
+                D3D12_RESOURCE_STATE_GENERIC_READ,
+                D3D12_RESOURCE_FLAG_NONE,
+            );
+            let back = buffer(
+                D3D12_HEAP_TYPE_READBACK,
+                D3D12_RESOURCE_STATE_COPY_DEST,
+                D3D12_RESOURCE_FLAG_NONE,
+            );
+            let scratch = || {
+                buffer(
+                    D3D12_HEAP_TYPE_DEFAULT,
+                    D3D12_RESOURCE_STATE_COMMON,
+                    D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
+                )
+            };
+            let (args, output, budget) = (scratch(), scratch(), scratch());
+            let mut ptr = std::ptr::null_mut();
+            upload.Map(0, None, Some(&mut ptr)).unwrap();
+            std::ptr::write_bytes(ptr.cast::<u8>(), 0, 256);
+            std::ptr::copy_nonoverlapping([1u32, 1, 1].as_ptr(), ptr.cast::<u32>(), 3);
+            upload.Unmap(0, None);
+            let mut states = Buffers::default();
+            states.use_buffer(&list, &budget, Who::CopyDest);
+            list.CopyBufferRegion(&budget, 0, &upload, 16, 128);
+            states.use_buffer(&list, &budget, Who::RootUav);
+            states.use_buffer(&list, &output, Who::RootUav);
+            let desc = D3D12_INDIRECT_ARGUMENT_DESC {
+                Type: D3D12_INDIRECT_ARGUMENT_TYPE_DISPATCH,
+                ..Default::default()
+            };
+            let mut signature: Option<ID3D12CommandSignature> = None;
+            device
+                .CreateCommandSignature(
+                    &D3D12_COMMAND_SIGNATURE_DESC {
+                        ByteStride: 12,
+                        NumArgumentDescs: 1,
+                        pArgumentDescs: &desc,
+                        NodeMask: 0,
+                    },
+                    None::<&ID3D12RootSignature>,
+                    &mut signature,
+                )
+                .unwrap();
+            let signature = signature.unwrap();
+            // The second clamp begins at byte 0x60. Both the write and the
+            // eight indirect reads use the same resource in a single list.
+            let check: ID3D12DebugCommandList = list.cast().unwrap();
+            for at in [0u64, 0x60] {
+                let mut uses = Vec::new();
+                assert!(super::with_clamp_access(
+                    |who| {
+                        states.use_buffer(&list, &args, who);
+                        uses.push(who);
+                    },
+                    || record_clamp_at(
+                        &clamp,
+                        &list,
+                        (&args, at),
+                        budget.GetGPUVirtualAddress(),
+                        (&upload, 0),
+                        None,
+                        (2, 12, 1),
+                        IN_PARTS
+                    ),
+                ));
+                list.ResourceBarrier(&[crate::barriers::legacy::uav()]);
+                assert!(
+                    check
+                        .AssertResourceState(
+                            &args,
+                            0,
+                            D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT.0 as u32
+                        )
+                        .as_bool()
+                );
+                assert_eq!(uses, [Who::RootUav, Who::Indirect]);
+                // Reuse the clamp PSO as a harmless consumer. A successful
+                // indirect dispatch writes [1, 1, 1] to a different buffer.
+                list.SetComputeRootUnorderedAccessView(3, output.GetGPUVirtualAddress() + at);
+                for part in 0..SPLIT {
+                    list.ExecuteIndirect(&signature, 1, &args, at + u64::from(part) * 12, None, 0);
+                }
+            }
+            states.use_buffer(&list, &output, Who::CopySource);
+            list.CopyBufferRegion(&back, 0, &output, 0, 192);
+            states.finish(&list);
+            list.Close().unwrap();
+            queue.ExecuteCommandLists(&[Some(list.cast().unwrap())]);
+            let fence: ID3D12Fence = device.CreateFence(0, D3D12_FENCE_FLAG_NONE).unwrap();
+            queue.Signal(&fence, 1).unwrap();
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            while fence.GetCompletedValue() < 1 {
+                assert!(std::time::Instant::now() < deadline);
+                std::thread::yield_now();
+            }
+            device.GetDeviceRemovedReason().unwrap();
+            for i in 0..info.GetNumStoredMessages() {
+                let mut len = 0;
+                info.GetMessage(i, None, &mut len).unwrap();
+                let mut storage = vec![0u64; len.div_ceil(8)];
+                let msg = storage.as_mut_ptr().cast::<D3D12_MESSAGE>();
+                info.GetMessage(i, Some(msg), &mut len).unwrap();
+                let msg = &*msg;
+                let data = std::slice::from_raw_parts(msg.pDescription, msg.DescriptionByteLength);
+                assert!(
+                    msg.Severity.0 > D3D12_MESSAGE_SEVERITY_ERROR.0,
+                    "{}",
+                    String::from_utf8_lossy(data)
+                );
+            }
+            back.Map(0, None, Some(&mut ptr)).unwrap();
+            let words = std::slice::from_raw_parts(ptr.cast::<u32>(), 48);
+            assert_eq!(&words[0..3], &[1, 1, 1]);
+            assert_eq!(&words[24..27], &[1, 1, 1]);
+            back.Unmap(0, None);
+        }
+    }
 
     /// The groups of x that part `part` of a dispatch of `x` groups runs, as the clamp makes them.
     fn part_groups(x: u32, part: u32) -> u32 {
