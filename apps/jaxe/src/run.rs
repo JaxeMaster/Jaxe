@@ -301,6 +301,7 @@ pub fn run(
     let expanded = crate::hooks::capacities(&hash, image.base(), native.as_ref());
     // SAFETY: the title image is mapped and no title thread has started.
     unsafe {
+        crate::hooks::loading_stream::install(&hash, &image);
         crate::hooks::console_preset(
             console,
             &hash,
