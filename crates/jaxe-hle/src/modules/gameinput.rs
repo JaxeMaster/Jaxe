@@ -199,15 +199,13 @@ fn install_console_ctrl_handler() {
     });
 }
 
-pub use mnk::{printed_letters, prompt_keys, prompt_keys_driving, want_key_prompts};
+pub use mnk::{printed_letters, prompt_keys, prompt_keys_driving, prompt_style};
 
-pub(super) fn camera_key_down(vk: u8, lparam: isize) {
-    if lparam & (1 << 30) != 0 || !(mnk::enabled() || native_mouse_enabled()) {
-        return;
-    }
+/// The key a window message is about.
+fn message_key(vk: u8, lparam: isize) -> KeyState {
     let scan = ((lparam >> 16) & 0xff) as u32;
     let extended = lparam & (1 << 24) != 0;
-    let key = KeyState {
+    KeyState {
         scan_code: if extended { 0xe000 | scan } else { scan },
         virtual_key: match vk {
             0x10 => if scan == 0x36 { 0xa1 } else { 0xa0 },
@@ -216,13 +214,27 @@ pub(super) fn camera_key_down(vk: u8, lparam: isize) {
             _ => vk,
         },
         ..Default::default()
-    };
+    }
+}
+
+/// Whether the player bound the key of a window message: it then has no function of ours.
+pub(super) fn key_is_bound(vk: u8, lparam: isize) -> bool {
+    native_mouse::is_bound(&mnk::current(), &message_key(vk, lparam))
+}
+
+pub(super) fn camera_key_down(vk: u8, lparam: isize) {
+    if lparam & (1 << 30) != 0 || !(mnk::enabled() || native_mouse_enabled()) {
+        return;
+    }
+    let key = message_key(vk, lparam);
     if native_mouse::camera_key_held(&[key]) {
         crate::firstperson::camera_press();
     }
 }
 
 pub(crate) use native_mouse::on_foot_held;
+#[cfg(test)]
+pub(crate) use native_mouse::user_wants_capture_for_tests;
 pub use native_mouse::{
     MapDragStep, adjust_mouse_sensitivity, apply_effective_capture, cached_radial_wheel_active,
     has_pending_menu_hover, is_map_dragging, is_ui_map_button_held, map_drag_invert,
@@ -785,6 +797,85 @@ fn record_keys(mut keys: Vec<KeyState>) -> Vec<KeyState> {
     keys
 }
 
+/// Alt+Enter switches the window ([`jaxe_gpu::alt_enter`]) and presses nothing: an Enter pressed
+/// with Alt down stays out until it is let go. Enter alone, or Alt added to a held Enter, passes.
+/// Windows reports Enter with Ctrl and Alt (AltGr) as an ordinary key, which switches nothing.
+fn without_alt_enter(mut keys: Vec<KeyState>) -> Vec<KeyState> {
+    const ENTER: u8 = 0x0D;
+    /// Up, down for the title, or down for the window.
+    static ENTER_IS: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+    let down = |any: &[u8]| keys.iter().any(|k| any.contains(&k.virtual_key));
+    let was = ENTER_IS.load(Ordering::Relaxed);
+    let is = match (down(&[ENTER]), was) {
+        (false, _) => 0,
+        (true, 0) if down(&[0xA4, 0xA5]) && !down(&[0xA2, 0xA3]) => 2,
+        (true, 0) => 1,
+        (true, was) => was,
+    };
+    if is != was {
+        ENTER_IS.store(is, Ordering::Relaxed);
+    }
+    if is == 2 {
+        keys.retain(|k| k.virtual_key != ENTER);
+    }
+    keys
+}
+
+#[test]
+fn alt_enter_presses_nothing_until_enter_is_let_go() {
+    if mnk::alone(
+        "modules::gameinput::alt_enter_presses_nothing_until_enter_is_let_go",
+        None,
+        &[],
+    )
+    .is_none()
+    {
+        return;
+    }
+    static DOWN: Mutex<Vec<u8>> = Mutex::new(Vec::new());
+    struct Host;
+    impl Source for Host {
+        fn playstation(&self, _: usize) -> bool {
+            false
+        }
+        fn pad(&mut self, _: usize) -> Option<PadState> {
+            None
+        }
+        fn keys(&mut self) -> Vec<KeyState> {
+            let key = |&virtual_key: &u8| KeyState { virtual_key, ..Default::default() };
+            lock(&DOWN).iter().map(key).collect()
+        }
+        fn rumbler(&self) -> Rumbler {
+            Box::new(|_, _, _, _| {})
+        }
+    }
+    let hub = Hub::new(Box::new(Host));
+    let a = |down: &[u8]| {
+        *lock(&DOWN) = down.to_vec();
+        hub.poll();
+        let state = hub.state();
+        match &state.slots[FALLBACK].history.back().unwrap().value {
+            Value::Pad(pad) => pad.buttons & A != 0,
+            Value::Keys(_) => unreachable!(),
+        }
+    };
+    const ENTER: u8 = 0x0D;
+    const ALT: u8 = 0xA4;
+    const ALT_GR: [u8; 2] = [0xA2, 0xA5];
+    assert!(!a(&[ALT]));
+    assert!(!a(&[ALT, ENTER]));
+    assert!(!a(&[ENTER]), "Alt let go first");
+    assert!(!a(&[]));
+    assert!(!a(&[ENTER, ALT]), "both in one poll");
+    assert!(!a(&[]));
+    assert!(a(&[ENTER]), "Enter alone confirms");
+    assert!(a(&[ENTER, ALT]), "Alt later steers the stick");
+    assert!(!a(&[ALT]));
+    assert!(a(&[ALT, 0x20]), "Space with Alt still jumps");
+    assert!(!a(&[]));
+    assert!(a(&[ALT_GR[0], ALT_GR[1], ENTER]), "AltGr switches nothing");
+}
+
 fn menu_chord(buttons: u32) -> u32 {
     use crate::settings::{QUICK, TOGGLE};
     const QUICK_CHORD: u32 = LEFT_SHOULDER | RIGHT_SHOULDER | VIEW;
@@ -873,7 +964,9 @@ fn menu_input(
     let anything = !keys.is_empty() || pads.iter().flatten().any(PadState::pressed);
     padcfg::set_menu_raw(pads.iter().flatten().fold(0, |b, p| b | p.buttons));
     let was_open = menu::menu_open();
-    let taken = menu::input_with_keys(held, anything, &raw_vks);
+    let taken = menu::input_with_rebind(held, anything, &raw_vks, |i| {
+        mnk::BoundKey::captured(&keys[i])
+    });
     // Closed: the title gets its input back at once, but buttons and keys still held as the menu closed (its
     // chord, confirm, back) wait for their release; sticks and triggers pass (a drifting stick no longer kept
     // the pad from the title after F10 closed).
@@ -888,6 +981,117 @@ fn menu_input(
     let (mut pads, mut keys) = (pads, keys);
     keep_held_at_close(&mut pads, &mut keys, &mut held_at_close);
     (pads, keys)
+}
+
+#[test]
+fn azerty_comma_and_m_only_trigger_the_selected_key_after_reload() {
+    let Some(path) = mnk::alone(
+        "modules::gameinput::azerty_comma_and_m_only_trigger_the_selected_key_after_reload",
+        Some(b"Y = M\n"),
+        &[],
+    ) else {
+        return;
+    };
+    let key = |scan_code, virtual_key| KeyState {
+        scan_code,
+        virtual_key,
+        ..Default::default()
+    };
+    let comma = key(0x32, 0xBC);
+    let m = key(0x27, b'M');
+    // An old M has no record of which of the two the player pressed.
+    let old = mnk::current();
+    assert_eq!(old.keys_for("Y"), [b'M']);
+    for k in [comma, m] {
+        assert!(native_mouse::presses(&old, "Y", k));
+    }
+    for (layout, pressed, other) in [
+        ("US M", key(0x32, b'M'), key(0x33, 0xBC)),
+        ("US comma", key(0x33, 0xBC), key(0x32, b'M')),
+        ("QWERTZ Z", key(0x15, b'Z'), key(0x2C, b'Y')),
+        ("QWERTZ Y", key(0x2C, b'Y'), key(0x15, b'Z')),
+        ("AZERTY comma", comma, m),
+        ("AZERTY M", m, comma),
+    ] {
+        crate::settings::listen_for_rebind("Y");
+        menu_input([None; PADS], vec![pressed]);
+        menu_input([None; PADS], Vec::new());
+        let b = mnk::parse(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        let acts = |key: KeyState| native_mouse::presses(&b, "Y", key);
+        assert!(acts(pressed), "{layout}: {:?}", b.keys_for("Y"));
+        assert!(!acts(other), "{layout}: {:?}", b.keys_for("Y"));
+        assert!(native_mouse::presses(&mnk::current(), "Y", pressed));
+        assert!(!native_mouse::presses(&mnk::current(), "Y", other));
+    }
+}
+
+#[test]
+fn a_letter_outside_the_us_letter_rows_does_not_steal_another_key() {
+    let Some(path) = mnk::alone(
+        "modules::gameinput::a_letter_outside_the_us_letter_rows_does_not_steal_another_key",
+        None,
+        &[],
+    ) else {
+        return;
+    };
+    // On Dvorak, O is at the US S position, and S at the semicolon position.
+    let o = message_key(b'O', 0x1F << 16);
+    let s = message_key(b'S', 0x27 << 16);
+    let num = message_key(0x62, 0x50 << 16);
+    let down = message_key(0x28, (0x50 << 16) | (1 << 24));
+    for (selected, other) in [(num, down), (down, num), (s, o), (o, s)] {
+        crate::settings::listen_for_rebind("Camera");
+        menu_input([None; PADS], vec![selected]);
+        menu_input([None; PADS], Vec::new());
+        let b = mnk::parse(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert!(native_mouse::presses(&b, "Camera", selected));
+        assert!(!native_mouse::presses(&b, "Camera", other));
+        assert!(native_mouse::camera_key_held(&[selected]));
+        assert!(!native_mouse::camera_key_held(&[other]));
+    }
+}
+
+#[test]
+fn a_rebound_key_is_the_one_pressed_on_every_keyboard_layout() {
+    if mnk::alone(
+        "modules::gameinput::a_rebound_key_is_the_one_pressed_on_every_keyboard_layout",
+        None,
+        &[],
+    )
+    .is_none()
+    {
+        return;
+    }
+    let key = |scan_code, virtual_key| KeyState {
+        scan_code,
+        virtual_key,
+        ..Default::default()
+    };
+    // The key pressed (scan code and the layout's virtual key), and another whose place or
+    // letter it could be taken for.
+    for (layout, pressed, other) in [
+        ("US Z", key(0x2C, b'Z'), key(0x15, b'Y')),
+        ("QWERTZ Z", key(0x15, b'Z'), key(0x2C, b'Y')),
+        ("QWERTZ Y", key(0x2C, b'Y'), key(0x15, b'Z')),
+        ("AZERTY A", key(0x10, b'A'), key(0x1E, b'Q')),
+        ("AZERTY W", key(0x2C, b'W'), key(0x11, b'Z')),
+        ("AZERTY comma", key(0x32, 0xBC), key(0x31, b'N')),
+        ("AZERTY M", key(0x27, b'M'), key(0x26, b'L')),
+        ("Space", key(0x39, 0x20), key(0x32, b'M')),
+    ] {
+        crate::settings::listen_for_rebind("Y");
+        menu_input([None; PADS], vec![pressed]);
+        menu_input([None; PADS], Vec::new());
+        let b = mnk::current();
+        let acts = |key: KeyState| native_mouse::presses(&b, "Y", key);
+        assert!(acts(pressed), "{layout}: {:?}", b.keys_for("Y"));
+        assert!(!acts(other), "{layout}: {:?}", b.keys_for("Y"));
+    }
+    // The menu's own keys while it listens.
+    mnk::rebind_control("Y", mnk::BoundKey::plain(b'F')).unwrap();
+    crate::settings::listen_for_rebind("Y");
+    menu_input([None; PADS], vec![key(1, 0x1B)]);
+    assert_eq!(mnk::current().keys_for("Y"), [b'F']);
 }
 
 /// Takes from `pads` and `keys` what `held` (held at the menu's close) still holds; forgets what was let go.
@@ -1450,6 +1654,7 @@ impl Hub {
         };
         #[cfg(feature = "diagnostics")]
         let keys = record_keys(keys);
+        let keys = without_alt_enter(keys);
         let sampled = Instant::now();
         let (mut pads, keys) = held_at_menu(menu_input(pads, perf_key(keys)));
         // JAXE_DRIVE_BENCH's presses (off: one load). With no pad plugged in (keyboard players) the bench's presses
@@ -1561,7 +1766,8 @@ impl State {
         let confirm = crate::mousehook::confirm_wanted();
         // Only poll fallback windows. The title window handles even sub-frame taps directly.
         crate::firstperson::camera(
-            mnk_active && native_mouse::camera_key_held(&keys)
+            mnk_active
+                && (native_mouse::camera_key_held(&keys) || native_mouse::camera_button_held())
                 && !super::lifecycle::foreground_receives_key_messages(),
         );
         let mut pad = match host {

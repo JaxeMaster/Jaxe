@@ -263,6 +263,7 @@ fn key_label(virtual_key: u8) -> Option<&'static str> {
         0x04 => "MMB",
         0x05 => "M4",
         0x06 => "M5",
+        0xBC => ",",
         VK_BACK => "\u{232B}",
         VK_TAB => "Tab",
         VK_RETURN => "\u{21B5}",
@@ -1589,6 +1590,12 @@ mod tests {
         assert_eq!(key_label(0x1B), Some("Esc"));
         assert_eq!(key_label(b'Q'), Some("Q"));
         assert_eq!(key_label(0x70), None);
+    }
+
+    #[test]
+    fn a_bound_comma_has_a_key_cap() {
+        let bound = [(PadControl::Y, vec![0xBC])];
+        assert_eq!(super::labels_for(Some(&bound), &[PadControl::Y]), Some(vec![","]));
     }
 
     #[test]

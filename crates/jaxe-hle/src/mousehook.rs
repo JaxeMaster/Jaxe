@@ -268,6 +268,11 @@ pub fn vehicle_auto_center_disabled() -> bool {
     AUTO_CENTER_MODE.load(Ordering::Relaxed) == AUTO_CENTER_MODE_OFF
 }
 
+#[cfg(test)]
+pub(crate) fn vehicle_auto_center_mode_for_tests() -> u8 {
+    AUTO_CENTER_MODE.load(Ordering::Relaxed)
+}
+
 /// Re-reads the live vehicle auto-center preference into the fast atomic flag.
 pub fn sync_vehicle_auto_center_from_env() {
     let mode = crate::modules::gameinput::mnk::current()
@@ -2116,6 +2121,19 @@ pub fn menu_or_paused_cause() -> Option<&'static str> {
         return Some("f1_menu");
     }
     menu_or_paused_cause_with_map(is_map_active())
+}
+
+/// Puts zeroed title data behind [`is_menu_or_paused`], with a player and paused or not.
+#[cfg(test)]
+pub(crate) fn test_pause(paused: bool) {
+    static DATA: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    let base = *DATA.get_or_init(|| vec![0u8; 0x0c00_0000].leak().as_mut_ptr() as usize);
+    // SAFETY: both lie within the block above, which lives as long as the process.
+    unsafe {
+        ((base + LOCAL_PLAYER) as *mut u64).write_unaligned(1);
+        *((base + USER_PAUSE) as *mut u8) = u8::from(paused);
+    }
+    BASE.store(base, Ordering::Release);
 }
 
 /// Fast path for the 8 ms poll loop when `map_active` was already checked.

@@ -183,25 +183,13 @@ pub fn run(
     }
     // Native PlayStation button prompts (Cross / Circle / Square / Triangle / L1-R2 / Touchpad)
     // and PC Keyboard key-cap prompts:
-    //   JAXE_PROMPTS=auto (default): follow the last active physical input device
+    //   JAXE_PROMPTS unset: as chosen in F10 > Controls (`Prompts` in bindings.ini, default auto)
+    //   JAXE_PROMPTS=auto: follow the last active physical input device
     //   JAXE_PROMPTS=playstation|ps|dualsense: force PlayStation prompts
     //   JAXE_PROMPTS=keys|keycaps|keyboard|kb: force PC keyboard key-cap prompts
     //   JAXE_PROMPTS=xbox: keep stock Xbox prompts
     {
-        let prompts_env = std::env::var("JAXE_PROMPTS").ok();
-        let env_lc = prompts_env
-            .as_deref()
-            .map(|s| s.trim().to_ascii_lowercase());
-        let style = match env_lc.as_deref() {
-            Some("xbox") => None,
-            Some("playstation" | "ps" | "dualsense") => {
-                Some(jaxe_game::prompts::Style::PlayStation)
-            }
-            Some("keys" | "keycaps" | "keyboard" | "kb") => {
-                Some(jaxe_game::prompts::Style::KeyCaps)
-            }
-            _ => Some(jaxe_game::prompts::Style::Auto),
-        };
+        let style = jaxe_hle::modules::gameinput::prompt_style();
         // Key caps name the keys `bindings.ini` binds (first choice of each control) as the
         // player's layout prints them, not the stand-in pad's fixed keys.
         if matches!(
@@ -214,7 +202,6 @@ pub fn run(
             jaxe_game::prompts::use_driving_keys(
                 jaxe_hle::modules::gameinput::prompt_keys_driving(),
             );
-            jaxe_game::prompts::use_printed_letters(jaxe_hle::modules::gameinput::printed_letters());
             jaxe_game::prompts::use_mouse_stick(
                 &jaxe_hle::modules::gameinput::mnk::right_stick_mouse_keys(),
             );

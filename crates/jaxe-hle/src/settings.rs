@@ -36,6 +36,9 @@ pub use menu::{
     BACK, CONFIRM, DOWN, FIRST_PERSON, LEFT, NEXT_PAGE, PREV_PAGE, QUICK, RIGHT, TOGGLE, UP,
     ask_quit, input, input_with_keys, is_open, reset_frame, reset_test_thread,
 };
+pub(crate) use menu::input_with_rebind;
+#[cfg(test)]
+pub(crate) use menu::listen_for_rebind;
 
 /// An option's value: one of its choices, or `None`, the title's own (the
 /// layer's, for one of the layer's options).

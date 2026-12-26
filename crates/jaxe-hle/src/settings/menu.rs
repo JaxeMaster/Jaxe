@@ -334,6 +334,19 @@ pub fn ask_quit() {
 /// and `raw_vks` (currently held keyboard virtual keys for live key rebinding).
 /// Returns true if the title is to get no input from this poll.
 pub fn input_with_keys(held: u32, anything: bool, raw_vks: &[u8]) -> bool {
+    input_with_rebind(held, anything, raw_vks, |i| {
+        mnk::BoundKey::plain(mnk::normalize_rebind_vk(raw_vks[i]))
+    })
+}
+
+/// Keep shortcuts and release tracking on raw virtual keys. Only the key chosen for a
+/// binding needs its scan code, which the game input poll supplies by index.
+pub(crate) fn input_with_rebind(
+    held: u32,
+    anything: bool,
+    raw_vks: &[u8],
+    capture: impl FnOnce(usize) -> mnk::BoundKey,
+) -> bool {
     let mut guard = state();
     let Some(s) = guard.as_mut() else {
         return false;
@@ -394,14 +407,20 @@ pub fn input_with_keys(held: u32, anything: bool, raw_vks: &[u8]) -> bool {
             s.menu.held = held;
             return true;
         }
-        let mouse_vk = mnk::take_rebind_mouse_vk();
-        let key_vk = raw_vks.iter().copied().find(|&vk| vk != 0x79); // Ignore F10 itself during rebind.
-        if let Some(vk) = mouse_vk.or(key_vk) {
+        let mouse = mnk::take_rebind_mouse_vk().map(mnk::BoundKey::plain);
+        let keyboard = || raw_vks.iter().position(|&vk| vk != 0x79).map(capture); // Skip F10.
+        if let Some(key) = mouse.or_else(keyboard) {
+            let vk = key.vk;
+            let meta = control_meta(rb.control_idx);
+            if matches!(vk, mnk::WHEEL_UP | mnk::WHEEL_DOWN) && !mnk::wheel_works(meta.key) {
+                s.menu.note = Some(jaxe_core::i18n::text("menu.binding.no_wheel").to_owned());
+                show(s);
+                return true;
+            }
             s.menu.rebind = None;
             mnk::set_capturing_rebind(false);
             s.menu.rebind_swallow = true;
             s.menu.held = held;
-            let meta = control_meta(rb.control_idx);
             if vk == 0x1B {
                 s.menu.note = Some("Rebind cancelled.".to_owned());
             } else if vk == 0x2E {
@@ -420,7 +439,7 @@ pub fn input_with_keys(held: u32, anything: bool, raw_vks: &[u8]) -> bool {
                     }
                 }
             } else {
-                match mnk::rebind_control(meta.key, vk) {
+                match mnk::rebind_control(meta.key, key) {
                     Ok((name, path)) => {
                         println!(
                             "mnk            rebound {} -> {} (written to {})",
@@ -601,6 +620,28 @@ fn close(s: &mut State) {
     s.menu.repeat = None;
     s.menu.note = None;
     overlay::hide();
+}
+
+/// F10 > Controls listening for the next press for `control`.
+#[cfg(test)]
+pub(crate) fn listen_for_rebind(control: &str) {
+    let mut guard = super::state();
+    if guard.is_none() {
+        drop(guard);
+        super::load(mnk::bindings_path().with_file_name("settings.ini"));
+        guard = super::state();
+    }
+    let s = guard.as_mut().unwrap();
+    let control_idx = mnk::CONTROLS.iter().position(|c| c.key == control).unwrap();
+    s.menu.open = true;
+    super::set_menu_open(true);
+    s.menu.page = TAB_CONTROLS;
+    s.menu.rebind_swallow = false;
+    s.menu.rebind = Some(Rebind {
+        control_idx,
+        wait_release: false,
+    });
+    mnk::set_capturing_rebind(true);
 }
 
 fn keep_cursor_in_view(s: &mut State) {
@@ -1614,7 +1655,7 @@ fn control_row_info(item: ControlRow) -> (&'static str, String, &'static str, &'
             "Button prompts",
             b.prompts.as_str().to_owned(),
             "next start",
-            "On-screen HUD/menu button icons: auto (keycaps when MnK is on), keyboard, or stock xbox.",
+            "On-screen HUD/menu button icons: auto (the device used last), keyboard, or stock xbox.",
         ),
         ControlRow::Bind(i) => {
             let m = control_meta(i);
@@ -1668,7 +1709,7 @@ fn control_row_info(item: ControlRow) -> (&'static str, String, &'static str, &'
     }
 }
 
-fn show_controls(s: &State) {
+fn controls_panel(s: &State) -> Panel {
     let list = control_rows();
     let at = s.menu.cursor[TAB_CONTROLS].min(list.len().saturating_sub(1));
     let top = s.menu.top[TAB_CONTROLS];
@@ -1745,17 +1786,25 @@ fn show_controls(s: &State) {
     } else if let Some(ControlRow::Bind(i)) = list.get(at).copied() {
         let meta = mnk::CONTROLS[i];
         let conflicts = mnk::current().conflicts(meta.key);
-        let mut text = jaxe_core::i18n::format("menu.binding.home", &[&meta.default_text]);
+        let default = match mnk::Bindings::default().bound_keys(meta.key) {
+            keys if keys.is_empty() => meta.default_text.to_owned(),
+            keys => mnk::key_text(&keys),
+        };
+        let mut text = jaxe_core::i18n::format("menu.binding.home", &[&default]);
         if !conflicts.is_empty() {
             let shared = conflicts
                 .into_iter()
-                .map(|(vk, other)| format!("{} ({})", control_meta(other).label, mnk::vk_name(vk)))
+                .map(|(vk, other)| format!("{} ({})", control_meta(other).label, mnk::key_text(&[vk])))
                 .collect::<Vec<_>>()
                 .join(", ");
             text.push(' ');
             text.push_str(&jaxe_core::i18n::format("menu.binding.shared", &[&shared]));
         }
+        text.push(' ');
+        text.push_str(jaxe_core::i18n::text("menu.binding.icons"));
         text
+    } else if list.get(at) == Some(&ControlRow::Prompts) {
+        jaxe_core::i18n::text("menu.binding.icons").to_owned()
     } else {
         "Takes effect immediately and saves to bindings.ini. Hotkeys: F8 auto-center, F11 lock, [/] sens.".to_owned()
     };
@@ -1781,8 +1830,9 @@ fn show_controls(s: &State) {
         .menu
         .note
         .clone()
+        .or_else(mnk::file_notice)
         .unwrap_or_else(|| format!("File: {}", mnk::bindings_path().display()));
-    if status.len() > max_status {
+    if jaxe_core::i18n::display_width(&status) > max_status {
         let keep = max_status.saturating_sub(3);
         let tail: String = status
             .chars()
@@ -1804,10 +1854,10 @@ fn show_controls(s: &State) {
         "Up/Down move  Left/Right tab  Enter edit/rebind  Esc close  F10 hide"
     };
     rows.push(row(Band::Plain, vec![span(1, hints, Tone::Dim)]));
-    present(Panel {
+    Panel {
         columns: COLUMNS,
         rows,
-    });
+    }
 }
 
 /// The panel for the menu as it stands, shown from the next present.
@@ -1818,7 +1868,7 @@ fn show(s: &State) {
     }
     let page = s.menu.page;
     if page == TAB_CONTROLS {
-        show_controls(s);
+        present(controls_panel(s));
         return;
     }
     if page == TAB_HUD {
@@ -3454,6 +3504,95 @@ mod flare_tests {
 mod display_tests {
     use super::*;
     use crate::settings::{load, parse, requested_resolution, state, ultrawide_requested};
+
+    /// The text of F10 > Controls with the cursor on `row`.
+    fn controls_text(s: &mut State, row: ControlRow) -> String {
+        s.menu.page = TAB_CONTROLS;
+        s.menu.cursor[TAB_CONTROLS] = control_rows().iter().position(|&r| r == row).unwrap();
+        keep_cursor_in_view(s);
+        let lines = controls_panel(s).rows.into_iter().map(|row| {
+            let spans: Vec<_> = row.spans.iter().map(|s| s.text.to_string()).collect();
+            spans.join(" ")
+        });
+        lines.collect::<Vec<_>>().join(" ")
+    }
+
+    fn bind_row(key: &str) -> ControlRow {
+        ControlRow::Bind(mnk::CONTROLS.iter().position(|c| c.key == key).unwrap())
+    }
+
+    #[test]
+    fn f10_refuses_the_wheel_for_held_controls_and_goes_on_listening() {
+        use windows_sys::Win32::UI::WindowsAndMessaging::WM_XBUTTONDOWN;
+        const NAME: &str = concat!(
+            "settings::menu::display_tests::",
+            "f10_refuses_the_wheel_for_held_controls_and_goes_on_listening"
+        );
+        if mnk::alone(NAME, None, &[]).is_none() {
+            return;
+        }
+        jaxe_core::i18n::set_language(Some("en"));
+        let poll = || crate::settings::input_with_keys(0, false, &[]);
+        for (control, works) in [
+            ("MoveUp", false),
+            ("LookLeft", false),
+            ("RightStickMouse", false),
+            ("LightRT", false),
+            ("RTMore", false),
+            ("FullRT", false),
+            ("Camera", true),
+            ("RT", true),
+            ("DpadUp", true),
+            ("AircraftGear", true),
+        ] {
+            let before = mnk::current().keys_for(control);
+            listen_for_rebind(control);
+            mnk::wheel_scroll(std::ptr::null_mut(), 120);
+            poll();
+            let keys = mnk::current().keys_for(control);
+            if works {
+                assert_eq!(keys, [mnk::WHEEL_UP], "{control}");
+                continue;
+            }
+            assert_eq!(keys, before, "{control}");
+            let text = controls_text(state().as_mut().unwrap(), bind_row(control));
+            assert!(text.contains("This control is held. The wheel cannot do that."), "{text}");
+            // Still listening: a mouse button is taken.
+            mnk::note_button(WM_XBUTTONDOWN, 1 << 16);
+            poll();
+            assert_eq!(mnk::current().keys_for(control), [5], "{control}");
+        }
+    }
+
+    #[test]
+    fn a_rebind_row_says_the_button_icons_follow_at_the_next_start() {
+        let Some(path) = mnk::alone(
+            concat!(
+                "settings::menu::display_tests::",
+                "a_rebind_row_says_the_button_icons_follow_at_the_next_start"
+            ),
+            Some(b"Y = T\nLB = T\nnonsense\n"),
+            &[],
+        ) else {
+            return;
+        };
+        jaxe_core::i18n::set_language(Some("en"));
+        load(path.with_file_name("settings.ini"));
+        let mut locked = state();
+        let s = locked.as_mut().unwrap();
+        const NEXT_START: &str = "Button icons change at the next start.";
+        const NOW: &str = "Takes effect immediately";
+        for row in [bind_row("Y"), ControlRow::Prompts] {
+            let text = controls_text(s, row);
+            assert!(text.contains(NEXT_START) && !text.contains(NOW), "{text}");
+        }
+        let text = controls_text(s, bind_row("Y"));
+        assert!(text.contains("Shared with Weapon wheel (LB) (T)."), "{text}");
+        // The page also shows what of the file did not count.
+        assert!(text.contains("not understood and skipped: 3"), "{text}");
+        let text = controls_text(s, ControlRow::InvertY);
+        assert!(text.contains(NOW) && !text.contains(NEXT_START), "{text}");
+    }
 
     #[test]
     fn camera_taps_and_reconfirming_the_saved_choice_change_the_live_view() {
