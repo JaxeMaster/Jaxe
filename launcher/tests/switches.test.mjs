@@ -22,9 +22,18 @@ function box(saved) {
 
 test("plain switches are saved as they are typed", () => {
   const { picks, type } = box("");
-  type("JAXE_VSYNC=");
+  type("JAXE_VSYNC=0");
   type("JAXE_VSYNC=1 ");
-  assert.deepEqual(picks, ["JAXE_VSYNC=", "JAXE_VSYNC=1"]);
+  assert.deepEqual(picks, ["JAXE_VSYNC=0", "JAXE_VSYNC=1"]);
+});
+
+test("an empty value waits for confirmation and clearing the box still saves", () => {
+  const { picks, type, press } = box("JAXE_VSYNC=1");
+  type("JAXE_VSYNC=");
+  assert.deepEqual(picks, []);
+  press("F5");
+  type("");
+  assert.deepEqual(picks, ["JAXE_VSYNC=", ""]);
 });
 
 test("a switch that names a file is saved once it is complete, not at every letter", () => {
@@ -54,11 +63,12 @@ test("a file that is saved already does not hold back other changes", () => {
 const rust = (value) => value.split(";").filter((entry) => entry && !/^\s*JAXE_INPUT_SCRIPT=/i.test(entry)).join(";").trim();
 
 /** The box on settings whose saves clean the value as schema.rs does, each a pause after the edit. */
-function typing(context, saved = "") {
+function typing(context, saved = "", allow = () => true) {
   context.mock.timers.enable({ apis: ["setTimeout"] });
   const file = { Extra: saved };
   let serial = 1;
   const settings = new Settings({ serial, state: "ready", values: { ...file } }, async ({ Extra }) => {
+    if (!allow(Extra)) throw "refused";
     // accept_switches for the file, then Settings::read for the snapshot: schema.rs and settings.rs.
     file.Extra = rust(rust(Extra));
     return { serial: ++serial, state: "ready", values: { ...file } };
@@ -71,6 +81,7 @@ function typing(context, saved = "") {
   return {
     input,
     file,
+    flush: () => settings.flush(),
     /** Types at the end of the box, then pauses until the save is done. */
     async type(text) {
       for (const letter of text) {
@@ -82,6 +93,32 @@ function typing(context, saved = "") {
     },
   };
 }
+
+test("refusing a drive path typed one letter at a time leaves the previous switches intact", async (context) => {
+  const saved = "JAXE_VSYNC=1";
+  const writes = [];
+  const { input, file, type, flush } = typing(context, saved, (value) => {
+    writes.push(value);
+    return !value.includes(":");
+  });
+  const entry = ";JAXE_LOG=Q:example.log";
+  for (const letter of entry) await type(letter);
+  assert.deepEqual([writes, file.Extra, input.value], [[], saved, saved + entry]);
+  input.dispatchEvent(Object.assign(new Event("keydown"), { key: "Enter" }));
+  await flush();
+  assert.deepEqual([writes, file.Extra, input.value], [[saved + entry], saved, saved]);
+});
+
+test("a single letter can be committed and a longer word still saves automatically", async (context) => {
+  const { input, file, type, flush } = typing(context);
+  await type("JAXE_LOG=d");
+  assert.equal(file.Extra, "");
+  input.dispatchEvent(new Event("blur"));
+  await flush();
+  assert.equal(file.Extra, "JAXE_LOG=d");
+  await type("ebug");
+  assert.equal(file.Extra, "JAXE_LOG=debug");
+});
 
 test("a pause after the ; does not take it away: the next switch stays a switch of its own", async (context) => {
   const { input, file, type } = typing(context);

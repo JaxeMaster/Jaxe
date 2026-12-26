@@ -4,6 +4,19 @@ import { newPlaces, savedSwitches } from "../state/values.ts";
 import { button } from "./button.ts";
 import type { Control, ControlOptions } from "./types.ts";
 
+// An unfinished name or a single letter after '=' can still become a drive path.
+// Leave it in the box until the next character, Enter, F5 or blur. Otherwise a
+// pause before ':' can save the letter even if the player refuses the path.
+function unfinished(saved: string, typed: string): boolean {
+  const known = saved.split(";").map((entry) => entry.trim());
+  return typed.split(";").some((entry) => {
+    entry = entry.trim();
+    if (!entry || known.includes(entry)) return false;
+    const at = entry.indexOf("=");
+    return at < 0 || /^[a-z]?$/i.test(entry.slice(at + 1).trim());
+  });
+}
+
 /** The box for Advanced switches, with the button that opens their reference. */
 export function switchesBox({ labelledBy, describedBy, pick }: ControlOptions, openGuide: () => void): Control {
   // Files and folders are saved once they are complete: Rust asks about them, and not at every letter.
@@ -18,7 +31,7 @@ export function switchesBox({ labelledBy, describedBy, pick }: ControlOptions, o
     class: "text mono",
     attrs: { type: "text", spellcheck: "false", autocomplete: "off", placeholder: "KEY=value;KEY=value", "aria-labelledby": labelledBy, "aria-describedby": describedBy },
     oninput: () => {
-      waiting = newPlaces(saved, input.value).length > 0;
+      waiting = newPlaces(saved, input.value).length > 0 || unfinished(saved, input.value);
       if (!waiting) pick(savedSwitches(input.value));
     },
     onblur: () => {
