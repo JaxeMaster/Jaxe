@@ -26,8 +26,6 @@ function Open-NextLauncher([string]$Program, [int]$Seconds = 25) {
             $spent = ([DateTime]::Now - [Diagnostics.Process]::GetCurrentProcess().StartTime).TotalSeconds
             $Seconds = [Math]::Max(5, $Seconds - [Math]::Ceiling($spent))
         }
-        # As Initialize-LauncherFiles does for the engine: a downloaded zip marks our own files too.
-        Unblock-File -LiteralPath $Program -ErrorAction SilentlyContinue
         $id = 'Local\JaxeReady-' + [guid]::NewGuid().ToString('N')
         $ready = [Threading.EventWaitHandle]::new($false, 'ManualReset', $id)
         $env:JAXE_LAUNCHER_READY = $id

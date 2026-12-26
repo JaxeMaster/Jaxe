@@ -2,6 +2,40 @@
 # Starts the real script beside a stand-in program. Windows PowerShell 5.1.
 param([string]$Launcher = "$PSScriptRoot\..\release\jaxe.ps1")
 $ErrorActionPreference = 'Stop'
+
+function Test-BlockedStart($source, $fixture) {
+    $node = [scriptblock]::Create($source).Ast.Find({param($n)
+        $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Open-NextLauncher'
+    }, $true)
+    . ([scriptblock]::Create($node.Extent.Text))
+    # Only mark inert text. Simulate cancellation and access denied without starting a process.
+    $file = "$fixture\marked.txt"
+    [IO.File]::WriteAllText($file, 'inert')
+    $marker = '[ZoneTransfer]' + [Environment]::NewLine + 'ZoneId=3'
+    function Start-Process($FilePath, $WorkingDirectory, [switch]$PassThru) {
+        $attempt.Calls++
+        $attempt.Marker = Get-Content -LiteralPath $FilePath -Stream Zone.Identifier -Raw -ErrorAction SilentlyContinue
+        throw [ComponentModel.Win32Exception]::new($code)
+    }
+    $previous = $env:JAXE_LAUNCHER_READY
+    $id = 'Local\JaxeReady-' + [guid]::NewGuid().ToString('N')
+    $event = [Threading.EventWaitHandle]::new($false, 'ManualReset', $id)
+    try {
+        $env:JAXE_LAUNCHER_READY = $id
+        foreach ($code in 1223, 5) {
+            Set-Content -LiteralPath $file -Stream Zone.Identifier -Value $marker -Encoding ascii -NoNewline
+            $attempt = @{ Calls = 0 }
+            if ((Open-NextLauncher $file) -or $attempt.Calls -ne 1 -or $event.WaitOne(0) -or $env:JAXE_LAUNCHER_READY -ne $id) {
+                throw "Start error $code did not leave the updater waiting for the classic window"
+            }
+            if ($attempt.Marker -cne $marker -or (Get-Content -LiteralPath $file -Stream Zone.Identifier -Raw) -cne $marker) {
+                throw "Start error $code lost the download marker"
+            }
+            "PASS start error $code preserves the marker and leaves the updater waiting for classic"
+        }
+    } finally { $event.Dispose(); $env:JAXE_LAUNCHER_READY = $previous }
+}
+
 $fixture = Join-Path $env:TEMP ('jaxe-handover-' + [guid]::NewGuid().ToString('N'))
 [void][IO.Directory]::CreateDirectory($fixture)
 $program = "$fixture\jaxe-launcher.exe"
@@ -10,6 +44,7 @@ $classicSaid = "$fixture\classic.txt"
 $keep = $env:JAXE_LAUNCHER_READY, $env:STANDIN
 try {
     $source = & "$PSScriptRoot\Export-Launcher.ps1" -Launcher $Launcher
+    Test-BlockedStart $source $fixture
     # Keep the real startup event capture. Only the clean exit after an update needs to render the classic window.
     $at = $source.IndexOf('$Bin = Join-Path $Root')
     $render = [regex]::Match($source, '(?ms)^\$script:uiWin\.Add_ContentRendered\(\{.*?^\}\)').Value
