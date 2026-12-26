@@ -103,7 +103,7 @@ const UPSCALER: &str = "Upscaler";
 
 /// Whether F10 can change this setting of the launcher: whatever `compare` takes over.
 pub fn is_picked(key: &str) -> bool {
-    key == UPSCALER || LINKS.iter().any(|link| link.pick == key)
+    matches!(key, UPSCALER | "Taa") || LINKS.iter().any(|link| link.pick == key)
 }
 
 /// The launcher shows a star in front of the best choice of these.
@@ -186,6 +186,13 @@ pub fn compare(
         let default = same(Some(value), Some("default"));
         // The line for FSR also picks the upscaler: off is the game's own.
         if *key == "fsr_version" {
+            // A newer manual choice can leave FsrVersion itself unchanged.
+            let edited = |key| noted(key).is_some_and(|was| !same(pick(key), Some(was)));
+            let native = one_of(settings.get("Taa"), &["Native TAA (no upscaler)", "Off"]);
+            if edited(UPSCALER) || native && edited("Taa") {
+                continue;
+            }
+            let first = taken.picks.len();
             if same(Some(value), Some("off")) {
                 taken.picks.push((UPSCALER, "Game"));
             } else if default {
@@ -194,6 +201,13 @@ pub fn compare(
                 taken
                     .picks
                     .extend([(UPSCALER, "FSR"), ("FsrVersion", version)]);
+                if native {
+                    taken.picks.push(("Taa", "Default"));
+                }
+            }
+            for (name, choice) in &taken.picks[first..] {
+                taken.noted.set(key, raw);
+                taken.noted.set(&format!("pick_{name}"), *choice);
             }
             continue;
         }
@@ -229,7 +243,7 @@ pub fn sync_from_game(ctx: &Ctx) {
 pub fn noted_as(own: &str) -> [String; 2] {
     let linked = LINKS.iter().find(|link| link.pick == own);
     let key = match (own, linked) {
-        (UPSCALER, _) => "fsr_version",
+        (UPSCALER | "Taa", _) => "fsr_version",
         (_, Some(link)) => link.key,
         (_, None) => own.strip_prefix("D_").unwrap_or(own),
     };

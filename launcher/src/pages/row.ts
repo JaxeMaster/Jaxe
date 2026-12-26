@@ -88,7 +88,7 @@ export function settingRow(app: App, row: Row): View {
     choices: row.choices,
     labelledBy: label,
     describedBy: about,
-    pick: (choice) => app.edit(picked(row, choice)),
+    pick: (choice) => app.edit(picked(row, choice, app.settings.values)),
   });
   const dot = h("span", { class: "dot", attrs: { role: "img", "aria-label": t("ui.changed") } });
   setTip(dot, t("ui.changed"));

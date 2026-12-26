@@ -24,10 +24,11 @@ use super::linked::{self, FLARE, SHARPENING, one_of, plain, same};
 use super::sync;
 
 /// Settings of the launcher that `launcher-wrote.ini` notes as they were when it was written.
-const PICKS: [&str; 19] = [
+const PICKS: [&str; 20] = [
     "UpscaleQuality",
     "FsrVersion",
     "Upscaler",
+    "Taa",
     "FrameGen",
     "Resolution",
     "Ultrawide",

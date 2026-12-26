@@ -256,3 +256,55 @@ fn a_sync_waits_until_a_start_has_written_both_files() {
     sync.join().unwrap();
     assert_eq!(test.settings().get("CameraFov"), "Default");
 }
+
+#[test]
+fn the_latest_upscaler_or_taa_edit_wins_across_f10_and_play() {
+    let test = place("fsr");
+    test.machine.set(Hardware::default());
+    test.change(&[
+        ("Upscaler", "FSR"),
+        ("FsrVersion", "Auto"),
+        ("FrameGen", "Off"),
+        ("Taa", "Default"),
+    ])
+    .unwrap();
+    let play = || {
+        let (settings, unsaved) = after_f10(&test, &test.settings());
+        assert!(unsaved.is_empty());
+        let plan = launch::plan(&test, &Hardware::default(), &settings, Run::Play, None);
+        basis(&test, settings)
+            .launch(&test.ctx, &Script::default(), &How::new(Run::Play), plan)
+            .unwrap()
+            .unwrap()
+    };
+    test.file(
+        WROTE,
+        "fsr_version=4.1\r\npick_FsrVersion=Auto\r\npick_Upscaler=Profile\r\npick_Taa=Default\r\n",
+    );
+    test.file(SETTINGS, "fsr_version = off\r\n");
+    assert_eq!(play().env.text("JAXE_UPSCALER"), "fsr");
+    assert!(!read(&test, SETTINGS).contains("fsr_version = off"));
+    assert!(read(&test, WROTE).contains("pick_Taa=Default"));
+    test.file(SETTINGS, "fsr_version = off\r\n");
+    assert_eq!(play().env.text("JAXE_UPSCALER"), "off");
+    assert_eq!(test.settings().get("Upscaler"), "Game");
+    test.file(SETTINGS, "fsr_version = 3.1\r\n");
+    test.change(&[("Taa", "Off")]).unwrap();
+    assert_eq!(play().plan.game.text("taa"), "0");
+    test.file(SETTINGS, "fsr_version = 3.1\r\n");
+    sync_from_game(&test);
+    let noted = read(&test, WROTE);
+    for line in [
+        "fsr_version=3.1",
+        "pick_Upscaler=FSR",
+        "pick_FsrVersion=3.1 (FSR 3)",
+        "pick_Taa=Default",
+    ] {
+        assert!(noted.lines().any(|entry| entry == line), "{line}");
+    }
+    let launch = play();
+    assert_eq!(launch.plan.game.text("taa"), "default");
+    assert_eq!(launch.plan.game.text("fsr_version"), "3.1");
+    assert_eq!(launch.env.text("JAXE_UPSCALER"), "fsr");
+    assert!(read(&test, "jaxe/jaxe.ini").contains("Taa=Default"));
+}

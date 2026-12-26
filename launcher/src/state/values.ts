@@ -76,8 +76,16 @@ function linkedFrameGen(key: string, choice: string): string {
  * The keys to save when the player picks `choice` in the row itself: Invoke-RowChanged also moves the settings that go
  * with it. Going back to the default changes only the row's own.
  */
-export function picked(row: Row, choice: string): Changes {
+export function picked(row: Row, choice: string, values: Values): Changes {
   const own = changesFor(row, choice);
+  if (row.key === "Upscaler" || row.key === "Taa") {
+    const upscaler = own.Upscaler ?? values.Upscaler ?? "";
+    const taa = own.Taa ?? values.Taa ?? "";
+    if ((same(upscaler, "FSR") || same(upscaler, "XeSS")) && (same(taa, "Native TAA (no upscaler)") || same(taa, "Off"))) {
+      if (row.key === "Upscaler") return { ...own, Taa: "Default" };
+      if (same(values.FrameGen ?? defaults.FrameGen!, "Off")) return { ...own, Upscaler: "Off" };
+    }
+  }
   if (row.key === "FrameGen") return { ...own, AmdNrFgMode: linkedFrameGen(row.key, choice) };
   if (row.key === "AmdNrFgMode") return { ...own, FrameGen: linkedFrameGen(row.key, choice) };
   // A runtime picked by hand would go on without the quick selector.

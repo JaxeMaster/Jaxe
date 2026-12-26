@@ -70,7 +70,7 @@ test("every pick saves the same values, also those of the rows that go with it",
     assert.ok(picks.length > 300);
     differences(
       picks.map(({ key, choice, changes }) => {
-        const ours = Object.fromEntries(Object.entries(picked(row(key), choice)).filter(([name, value]) => values[name] !== value));
+        const ours = Object.fromEntries(Object.entries(picked(row(key), choice, values)).filter(([name, value]) => values[name] !== value));
         return { key, choice, ours: sorted(ours), real: sorted(changes) };
       }),
     );
@@ -131,4 +131,17 @@ test("the same rows are there, can be used and count as changed in mixed situati
   });
   assert.ok(list.some(({ real }) => !real[1]) && list.some(({ real }) => real[3]));
   differences(list);
+});
+
+test("the last explicit upscaler or TAA pick resolves only incompatible choices", () => {
+  for (const Upscaler of ["FSR", "XeSS"]) {
+    for (const Taa of ["Native TAA (no upscaler)", "Off"]) {
+      const values = { Upscaler, Taa, FrameGen: "Off" };
+      assert.deepEqual(picked(row("Upscaler"), Upscaler, values), { Upscaler, Taa: "Default" });
+      assert.deepEqual(picked(row("Taa"), Taa, values), { Taa, Upscaler: "Off" });
+      assert.deepEqual(picked(row("Taa"), Taa, { ...values, FrameGen: "FSR 2x" }), { Taa });
+      assert.deepEqual(picked(row("Upscaler"), Upscaler, { Taa: "On (TAA 2)" }), { Upscaler });
+      assert.deepEqual(picked(row("FrameRate"), "60", values), { FrameRate: "60" });
+    }
+  }
 });
