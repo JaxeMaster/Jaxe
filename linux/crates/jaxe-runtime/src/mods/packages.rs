@@ -327,7 +327,7 @@ pub struct ModFile {
 }
 
 /// The non-blank `name` of a parsed `mod.toml`, whether or not the rest of it is valid.
-fn manifest_table_name(table: &toml::Table) -> Option<String> {
+pub(super) fn manifest_table_name(table: &toml::Table) -> Option<String> {
     Some(table.get("name")?.as_str()?.to_owned()).filter(|name| !name.trim().is_empty())
 }
 

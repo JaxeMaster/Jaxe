@@ -14,7 +14,7 @@ use zip::ZipArchive;
 
 use super::packages::{
     DiscoveredMod, Manifest, ModStatus, STATE_DIR, StateFile, discover, is_valid_mod_id, legacy_library, load_state,
-    read_manifest, validate_package_library, windows_library,
+    manifest_table_name, read_manifest, validate_package_library, windows_library,
 };
 
 const PREVIOUS: &str = "previous";
@@ -64,7 +64,8 @@ pub fn install_zip(root: &Path, zip: &Path) -> Result<Installed> {
     unpack(&mut archive, &files, &package, &staged)?;
     let (manifest, library) = check(&staged)?;
 
-    let id = choose_id(root, &package, &manifest, &library)?;
+    let new = Identity::of(&staged);
+    let id = choose_id(root, &package, &new, &library)?;
     let target = root.join(&id);
     let plan = discover(root);
     let current = plan.all.iter().find(|found| found.id == id);
@@ -95,15 +96,16 @@ pub fn install_zip(root: &Path, zip: &Path) -> Result<Installed> {
         id: id.clone(),
     };
     // Before the files are in place, and always written down, so a mod that asks to start on never does by itself.
-    switch(root, &id, current.is_some_and(|found| found.enabled))?;
+    // Only the same mod takes over the switch: what is in the folder may not say what it is.
+    switch(root, &id, current.is_some_and(|found| found.enabled && new.same_as(&Identity::of(&target)) == Some(true)))?;
     if there && fs::read_dir(&target).is_ok_and(|mut entries| entries.next().is_none()) {
         fs::remove_dir(&target).map_err(failed(target.display()))?;
     } else if there {
         set_aside(root, &id, &target, work.path())?;
     }
     if let Err(error) = fs::rename(&staged, &target) {
-        if there && let Some(old) = previous_entry(root, &id) {
-            let _ = fs::rename(old, &target);
+        if there {
+            put_back(root, &id, &target, work.path());
         }
         return Err(failed(target.display())(error));
     }
@@ -115,14 +117,20 @@ pub fn remove(root: &Path, id: &str) -> Result<()> {
     let _lock = StateFile::lock(root).map_err(|error| format!("{error:#}"))?;
     let place = place(root, id)?.ok_or("it is no longer in the mods folder")?;
     let work = work_folder(root)?;
-    set_aside(root, id, &place, work.path())?;
-    switch(root, id, false)
+    // First, so that a switch that can't be saved leaves the mod and its previous copy where they are.
+    let before = load_state(root);
+    switch(root, id, false)?;
+    set_aside(root, id, &place, work.path()).inspect_err(|_| {
+        let _ = before.save(root);
+    })
 }
 
 /// Puts the previous copy of a mod back. A copy in the folder now becomes the previous one, so doing it again undoes it.
 pub fn restore(root: &Path, id: &str) -> Result<()> {
     let _lock = StateFile::lock(root).map_err(|error| format!("{error:#}"))?;
-    let place = place(root, id)?;
+    // A folder with only a mod's settings is no mod, but is swapped like one.
+    let folder = || Some(root.join(id)).filter(|folder| holds_something(folder));
+    let place = place(root, id)?.or_else(folder);
     let old = previous_entry(root, id).ok_or("there is no previous copy")?;
     let name = old.file_name().ok_or("there is no previous copy")?.to_owned();
     let work = work_folder(root)?;
@@ -234,27 +242,28 @@ fn too_big() -> String {
 }
 
 /// Where in the zip its one mod is, empty for the top: beside the topmost `mod.toml`, else beside the topmost `.so`.
+/// Another `mod.toml` or `.so` inside that folder is part of the mod; one beside the folder is another mod.
 fn find_package(files: &[Entry]) -> Result<PathBuf> {
-    let folders = |wanted: &dyn Fn(&Path) -> bool| -> BTreeSet<PathBuf> {
-        let found: Vec<&Path> = files.iter().filter(|file| wanted(&file.path)).filter_map(|file| file.path.parent()).collect();
-        let top = found.iter().map(|folder| folder.components().count()).min();
-        found.into_iter().filter(|folder| Some(folder.components().count()) == top).map(Path::to_owned).collect()
+    let manifest = |path: &Path| path.file_name().is_some_and(|name| name == MANIFEST);
+    let library = |path: &Path| path.extension().is_some_and(|ext| ext == "so");
+    let folders = |wanted: &dyn Fn(&Path) -> bool| -> BTreeSet<&Path> {
+        files.iter().filter(|file| wanted(&file.path)).filter_map(|file| file.path.parent()).collect()
     };
+    let topmost = |found: BTreeSet<&Path>| found.into_iter().min_by_key(|folder| folder.components().count()).map(Path::to_owned);
     let has = |extension: &str| files.iter().any(|file| file.path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case(extension)));
-    let mut found = folders(&|path| path.file_name().is_some_and(|name| name == MANIFEST));
-    if found.is_empty() {
-        found = folders(&|path| path.extension().is_some_and(|ext| ext == "so"));
-    }
-    match (found.pop_first(), found.is_empty()) {
-        (Some(folder), true) => Ok(folder),
-        (Some(_), false) => Err("it holds more than one mod. Install them one zip at a time".to_owned()),
-        (None, _) if has("asi") || has("dll") => {
+    let found = topmost(folders(&manifest)).or_else(|| topmost(folders(&library)));
+    match found {
+        Some(found) if folders(&|path| manifest(path) || library(path)).iter().any(|folder| !folder.starts_with(&found)) => {
+            Err("it holds more than one mod. Install them one zip at a time".to_owned())
+        }
+        Some(found) => Ok(found),
+        None if has("asi") || has("dll") => {
             Err("this mod is made for Windows. Jaxe on Linux needs the mod's Linux version (.so)".to_owned())
         }
-        (None, _) if has("luau") || has("lua") => {
+        None if has("luau") || has("lua") => {
             Err("this is a script for VISE. Put it in the VISE scripts folder instead".to_owned())
         }
-        (None, _) => Err("there is no Linux mod (.so) in it".to_owned()),
+        None => Err("there is no Linux mod (.so) in it".to_owned()),
     }
 }
 
@@ -320,28 +329,77 @@ fn check(dir: &Path) -> Result<(Manifest, PathBuf)> {
     }
 }
 
+/// What tells one mod from another: the `name` in its `mod.toml` and its library.
+#[derive(Debug, Default)]
+struct Identity {
+    name: Option<String>,
+    library: Option<String>,
+}
+
+impl Identity {
+    /// Of the package folder or loose library at `path`, even if it can't run.
+    fn of(path: &Path) -> Self {
+        let library = |path: &Path| Some(library_name(path)).filter(|name| !name.is_empty());
+        if !path.is_dir() {
+            return Self { name: None, library: library(path) };
+        }
+        match read_manifest(&path.join(MANIFEST)) {
+            Ok(raw) => {
+                let table = toml::from_str::<toml::Table>(&raw).unwrap_or_default();
+                let named = table.get("library").and_then(|name| name.as_str()).map(Path::new);
+                Self { name: manifest_table_name(&table), library: named.and_then(library) }
+            }
+            Err(_) => Self { name: None, library: legacy_library(path).as_deref().and_then(library) },
+        }
+    }
+
+    /// `None` if one of them does not say, such as a folder with only settings or the Windows build.
+    fn same_as(&self, other: &Self) -> Option<bool> {
+        let same = |a: &Option<String>, b: &Option<String>| Some(a.as_ref()?.trim().eq_ignore_ascii_case(b.as_ref()?.trim()));
+        same(&self.name, &other.name).or_else(|| same(&self.library, &other.library))
+    }
+}
+
+/// "liblamp_mod.so" is "lamp-mod".
+fn library_name(library: &Path) -> String {
+    let stem = library.file_stem().and_then(|name| name.to_str()).unwrap_or_default();
+    stem.strip_prefix("lib").filter(|rest| !rest.is_empty()).unwrap_or(stem).replace('_', "-")
+}
+
 /// The folder the mod goes to. A mod that is already there under another folder name is updated where it is, since many
-/// zips name their folder after the version.
-fn choose_id(root: &Path, package: &Path, manifest: &Manifest, library: &Path) -> Result<String> {
+/// zips name their folder after the version. Others name it "release", so a folder that another mod has, or had before
+/// it was removed, is never taken: the mod is then named after its library.
+fn choose_id(root: &Path, package: &Path, new: &Identity, library: &Path) -> Result<String> {
     let folder = package.file_name().and_then(|name| name.to_str()).filter(|id| is_valid_mod_id(id));
     let plan = discover(root);
-    let packaged = |found: &&DiscoveredMod| found.dir != root;
-    if folder.is_some_and(|id| plan.all.iter().filter(packaged).any(|found| found.id == id)) {
-        return Ok(folder.unwrap_or_default().to_owned());
+    let there: Vec<(&DiscoveredMod, Identity)> = plan.all.iter().map(|found| {
+        let path = if found.dir == root { found.library.clone().unwrap_or_else(|| root.join(&found.id)) } else { found.dir.clone() };
+        (found, Identity::of(&path))
+    }).collect();
+    if let Some(id) = folder && there.iter().any(|(found, old)| found.id == id && new.same_as(old) == Some(true)) {
+        return Ok(id.to_owned());
     }
-    if manifest.name.is_some() {
-        let mut same = plan.all.iter().filter(packaged).filter(|found| {
-            found.manifest_name == manifest.name
-                && found.library.as_deref().and_then(Path::file_name) == library.file_name()
-        });
-        if let (Some(found), None) = (same.next(), same.next()) {
+    if new.name.is_some() {
+        let mut same = there.iter().filter(|(found, old)| found.dir != root && old.name == new.name && old.library == new.library);
+        if let (Some((found, _)), None) = (same.next(), same.next()) {
             return Ok(found.id.clone());
         }
     }
-    let stem = library.file_stem().and_then(|name| name.to_str()).unwrap_or_default();
-    let named = stem.strip_prefix("lib").filter(|rest| !rest.is_empty()).unwrap_or(stem).replace('_', "-");
-    let id = folder.map_or(named, str::to_owned);
-    if is_valid_mod_id(&id) { Ok(id) } else { Err(format!("invalid mod id '{id}'")) }
+    let named = library_name(library);
+    let mut taken = None;
+    for id in folder.into_iter().chain([named.as_str()]) {
+        if !is_valid_mod_id(id) {
+            return Err(format!("invalid mod id '{id}'"));
+        }
+        let before = previous_entry(root, id).map(|old| Identity::of(&old));
+        let mut others = there.iter().filter(|(found, _)| found.id == id).map(|(_, old)| old).chain(&before);
+        if !others.any(|old| new.same_as(old) == Some(false)) {
+            return Ok(id.to_owned());
+        }
+        taken = Some(id);
+    }
+    let id = taken.unwrap_or_default();
+    Err(format!("another mod has the folder name {id}. Remove that mod and delete its previous copy first"))
 }
 
 /// Copies what `from` has and `to` lacks into `to`, but not the mod itself: at the top its manifest, its `library`
@@ -407,6 +465,22 @@ fn previous_entry(root: &Path, id: &str) -> Option<PathBuf> {
     }
     let mut entries = fs::read_dir(previous_folder(root, id)).ok()?.flatten();
     entries.next().map(|entry| entry.path())
+}
+
+fn holds_something(folder: &Path) -> bool {
+    folder.symlink_metadata().is_ok_and(|meta| meta.is_dir())
+        && fs::read_dir(folder).is_ok_and(|mut entries| entries.next().is_some())
+}
+
+/// Undoes [`set_aside`], with the older copy it took out.
+fn put_back(root: &Path, id: &str, place: &Path, work: &Path) {
+    let folder = previous_folder(root, id);
+    if let Some(old) = previous_entry(root, id)
+        && fs::rename(old, place).is_ok()
+        && fs::remove_dir(&folder).is_ok()
+    {
+        let _ = fs::rename(work.join("older"), &folder);
+    }
 }
 
 /// Moves the mod at `place` to where [`restore`] finds it. An older copy there goes to `work`, to be deleted with it.
@@ -653,6 +727,167 @@ mod tests {
             assert_eq!(walk(mods.dir.path()), before, "{why}");
             assert_eq!(mods.version().as_deref(), Some("1.0"));
         }
+    }
+
+    fn fog(folder: &str) -> Vec<(String, Vec<u8>)> {
+        let toml = "name = 'Fog'\nversion = '3.0'\nlibrary = 'libfog.so'\n";
+        vec![(format!("{folder}libfog.so"), LIBRARY.to_vec()), (format!("{folder}mod.toml"), toml.into())]
+    }
+
+    fn install_all(mods: &Folder, files: &[(String, Vec<u8>)]) -> Result<Installed> {
+        let files: Vec<(&str, &[u8])> = files.iter().map(|(name, bytes)| (name.as_str(), bytes.as_slice())).collect();
+        mods.install(&files)
+    }
+
+    /// Each file in the mods folder and what it holds, `.jaxe/` with it.
+    fn contents(mods: &Folder) -> Vec<(String, Vec<u8>)> {
+        let root = mods.root();
+        walk(&root).into_iter().map(|file| (file.clone(), fs::read(root.join(file)).unwrap())).collect()
+    }
+
+    #[test]
+    fn another_mod_from_a_folder_of_the_same_name_is_put_beside_the_first_and_stays_off() {
+        let mods = Folder::new();
+        let root = mods.root();
+        assert_eq!(mods.lights("release/", "1.0").unwrap().id, "release");
+        save_enabled_override(&root, "release", true).unwrap();
+        fs::write(root.join("release/settings.ini"), "bright").unwrap();
+
+        let done = install_all(&mods, &fog("release/")).unwrap();
+        assert_eq!((done.id.as_str(), done.replaced, done.kept), ("fog", None, 0));
+        let plan = discover(&root);
+        let on: Vec<_> = plan.all.iter().map(|found| (found.id.as_str(), found.name(), found.enabled)).collect();
+        assert_eq!(on, [("fog", "Fog", false), ("release", "Lights", true)]);
+        assert_eq!(plan.load_order.iter().map(|&at| plan.all[at].id.as_str()).collect::<Vec<_>>(), ["release"]);
+        assert_eq!(previous(&root), []);
+
+        // Each is still updated where it is, with its own switch.
+        assert_eq!(install_all(&mods, &fog("release/")).unwrap().id, "fog");
+        let done = mods.lights("release/", "2.0").unwrap();
+        assert_eq!((done.id.as_str(), done.replaced.as_deref(), done.kept), ("release", Some("1.0"), 1));
+        assert!(switched_on(&root, "release") && !switched_on(&root, "fog"));
+    }
+
+    #[test]
+    fn another_mod_never_gets_the_settings_or_the_previous_copy_of_a_removed_one() {
+        let mods = Folder::new();
+        let root = mods.root();
+        mods.lights("release/", "1.0").unwrap();
+        fs::write(root.join("release/settings.ini"), "bright").unwrap();
+        remove(&root, "release").unwrap();
+        let done = install_all(&mods, &fog("release/")).unwrap();
+        assert_eq!((done.id.as_str(), done.kept), ("fog", 0));
+        restore(&root, "release").unwrap();
+        assert_eq!(mods.read("release/settings.ini").as_deref(), Some("bright"));
+        assert_eq!(discover(&root).all.len(), 2);
+    }
+
+    #[test]
+    fn a_mod_with_no_free_folder_name_is_refused_and_changes_nothing() {
+        let mods = Folder::new();
+        mods.lights("fog/", "1.0").unwrap();
+        save_enabled_override(&mods.root(), "fog", true).unwrap();
+        let before = contents(&mods);
+        for folder in ["fog/", ""] {
+            assert!(install_all(&mods, &fog(folder)).unwrap_err().contains("another mod has the folder name fog"));
+            assert_eq!(contents(&mods), before);
+        }
+    }
+
+    #[test]
+    fn a_folder_that_does_not_say_what_it_was_gives_no_switch() {
+        let mods = Folder::new();
+        fs::create_dir_all(mods.root().join("lights")).unwrap();
+        fs::write(mods.root().join("lights/Lights.asi"), "MZ").unwrap();
+        save_enabled_override(&mods.root(), "lights", true).unwrap();
+        mods.lights("lights/", "1.0").unwrap();
+        assert!(!switched_on(&mods.root(), "lights"));
+    }
+
+    #[test]
+    fn a_zip_with_two_mods_at_any_depth_changes_nothing_and_one_nested_mod_is_installed() {
+        let mods = Folder::new();
+        let root = mods.root();
+        mods.lights("lights/", "1.0").unwrap();
+        mods.lights("lights/", "1.1").unwrap();
+        save_enabled_override(&root, "lights", true).unwrap();
+        let before = contents(&mods);
+        let lights = |folder: &str| {
+            vec![(format!("{folder}liblights.so"), LIBRARY.to_vec()), (format!("{folder}mod.toml"), about("2.0").into_bytes())]
+        };
+        let loose = vec![("extra/fog/libfog.so".to_owned(), LIBRARY.to_vec())];
+        for (one, other) in [
+            (lights("lights/"), fog("extra/fog/")),
+            (lights("extra/more/lights/"), fog("fog/")),
+            (lights("lights/"), loose.clone()),
+            (vec![("lights/lights.so".to_owned(), LIBRARY.to_vec())], loose),
+        ] {
+            let error = install_all(&mods, &[one, other].concat()).unwrap_err();
+            assert!(error.contains("more than one mod"), "{error}");
+            assert_eq!(contents(&mods), before);
+        }
+
+        // What lies inside the mod's own folder is part of it.
+        let nested = [lights("pack/deep/lights/"), fog("pack/deep/lights/examples/fog/")].concat();
+        assert_eq!(install_all(&mods, &nested).unwrap().id, "lights");
+        assert_eq!(mods.version().as_deref(), Some("2.0"));
+        assert!(mods.read("lights/examples/fog/mod.toml").is_some() && switched_on(&root, "lights"));
+    }
+
+    #[test]
+    fn restore_swaps_a_folder_that_held_only_settings_both_ways() {
+        let mods = Folder::new();
+        let root = mods.root();
+        fs::create_dir_all(root.join("lights")).unwrap();
+        fs::write(root.join("lights/settings.ini"), "bright").unwrap();
+        assert_eq!(mods.lights("lights/", "1.0").unwrap().kept, 1);
+        let installed = mods.all();
+        for _ in 0..2 {
+            restore(&root, "lights").unwrap();
+            assert_eq!(mods.all(), ["lights/settings.ini"]);
+            assert_eq!(mods.read("lights/settings.ini").as_deref(), Some("bright"));
+            assert_eq!(previous(&root)[0].version, "1.0");
+            restore(&root, "lights").unwrap();
+            assert_eq!(mods.all(), installed);
+            assert_eq!(mods.read("lights/settings.ini").as_deref(), Some("bright"));
+            assert_eq!(mods.version().as_deref(), Some("1.0"));
+        }
+    }
+
+    #[test]
+    fn a_switch_that_cannot_be_saved_leaves_the_mod_and_its_previous_copy() {
+        let mods = Folder::new();
+        let root = mods.root();
+        mods.lights("lights/", "1.0").unwrap();
+        mods.lights("lights/", "2.0").unwrap();
+        let state = root.join(".jaxe/state.toml");
+        fs::remove_file(&state).unwrap();
+        fs::create_dir(&state).unwrap();
+        let before = contents(&mods);
+        assert!(remove(&root, "lights").is_err());
+        assert_eq!(contents(&mods), before);
+        assert!(mods.lights("lights/", "3.0").is_err());
+        assert_eq!(contents(&mods), before);
+        assert_eq!((mods.version().as_deref(), previous(&root)[0].version.as_str()), (Some("2.0"), "1.0"));
+
+        fs::remove_dir(&state).unwrap();
+        remove(&root, "lights").unwrap();
+        assert_eq!(previous(&root)[0].version, "2.0");
+    }
+
+    #[test]
+    fn putting_a_mod_back_brings_back_the_copy_before_it_too() {
+        let mods = Folder::new();
+        let root = mods.root();
+        mods.lights("lights/", "1.0").unwrap();
+        mods.lights("lights/", "2.0").unwrap();
+        let before = contents(&mods);
+        let work = work_folder(&root).unwrap();
+        set_aside(&root, "lights", &root.join("lights"), work.path()).unwrap();
+        assert_eq!(previous(&root)[0].version, "2.0");
+        put_back(&root, "lights", &root.join("lights"), work.path());
+        drop(work);
+        assert_eq!(contents(&mods), before);
     }
 
     #[test]
