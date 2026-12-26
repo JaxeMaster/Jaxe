@@ -180,6 +180,22 @@ fn pandamart_checks_the_deployed_bundle_and_migrates_only_missing_settings() {
 }
 
 #[test]
+fn pandamart_first_play_reads_a_windows_utf8_bundle_with_mods_off() {
+    let mut place = Place::new("first-phone");
+    offer(&mut place, "AddPandaMart", "v8", "PandaMart-v8.zip", PHONE);
+    bundle(&place, "0.9.8");
+    let base = place.base();
+    let on = &["AddPandaMart", "ModMenu", "Mods=Off"];
+    let live = base.bin().join("plugins/phonemod.asi");
+    for (version, works) in [("0.9.8", true), ("0.9.7", false)] {
+        let json = format!("\u{feff}{{\"version\":\"{version}\"}}");
+        fs::write(place.root().join("vise/vise-bundle.json"), json).unwrap();
+        let said = play(&base, on);
+        assert_eq!(live.exists(), works, "{version}: {said:?}");
+    }
+}
+
+#[test]
 fn pandamart_keeps_legacy_until_an_automatic_upgrade_can_load() {
     let mut place = Place::new("upgrade");
     offer(

@@ -136,7 +136,10 @@ pub fn set_for_play(base: &Base, ui: &dyn Ui, on: bool, multiplayer: bool) -> Do
     }
     let version = fs::read(bundle.join("vise-bundle.json"))
         .ok()
-        .and_then(|text| serde_json::from_slice::<Value>(&text).ok())
+        .and_then(|text| {
+            let json = text.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&text);
+            serde_json::from_slice::<Value>(json).ok()
+        })
         .and_then(|all| Some(all["version"].as_str()?.to_owned()))
         .unwrap_or_default();
     // A patch for another bundle cannot make the unpatched core safe for multiplayer.
