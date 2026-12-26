@@ -9,7 +9,7 @@ foreach ($helper in $ast.FindAll({param($n)
     $n.Name -in 'Test-WantOldEngine','Set-RadeonLighting','Test-RadeonLightingFiles','Set-LensEffects','Test-FlareEngine','Get-LensEffectsIssue','Test-Rx6000Package','Test-OldEngine','Select-PlayEngine','Set-StreamPolicy','Test-MeshGuardGpu',
         'Get-LinkedFrameGen','Set-UploadPolicy','Get-Launch','Set-ReflectionSettings','Resolve-AmdNrQuick','Get-Profile','Get-ProfileDisplay','Get-Series','Get-SeriesProfile',
         'Remove-Star','Get-GameResolution','Get-GameUltrawide','Get-GameQuality','Get-GameDisplay',
-        'Get-GameFsrVersion','Set-FrameGenKey','Get-ThemeHex','Set-GameSettings','Use-Engine',
+        'Get-GameFsrVersion','Set-FrameGenKey','Get-ThemeHex','Set-GameSettings','Reset-GameSettings','Use-Engine',
         'Load-Settings','Save-Settings','Get-UserSwitches','Update-ProfileAdapter','Get-GpuGeneration'
 },$true)) { . ([scriptblock]::Create($helper.Extent.Text)) }
 foreach ($node in $ast.EndBlock.Statements) {
@@ -106,6 +106,85 @@ try {
         if ($Exe -ne $ExeRx6000 -or $calls.Warn -ne 2 -or !(Test-Path $shader) -or
             (Get-Content $Rx6000Stamp) -ne '2') { throw 'Broken refresh replaced a usable rollback package' }
         Set-Content $Rx6000Stamp $Rx6000Ver
+    }
+    & {
+        $TitleId = 'f10-fixture'
+        $DataRoot = $Bin
+        $dir = Join-Path $Bin $TitleId
+        $file = Join-Path $dir 'settings.ini'
+        $stamp = Join-Path $dir 'launcher-wrote.ini'
+        $script:Ini = Join-Path $Bin 'jaxe.ini'
+        function Set-Title { $true }
+        function Get-Process {}
+        function Show-Msg {}
+        $hw = $hw.Clone()
+        $hw.Gpu = 'AMD Radeon RX 6700 XT'
+        $s = [ordered]@{}
+        foreach ($k in $Defaults.Keys) { $s[$k] = $Defaults[$k] }
+        $s.GameDir = $Bin
+        $s.Profile = 'RX 6000'
+        $s.Console = 'Series X'
+        function Test-F10Launch($distance, $shadow, [switch]$TuneStep) {
+            $s = Load-Settings
+            $launch = Get-Launch $hw $s -ForGame
+            Set-GameSettings $launch.Game -TuneStep:$TuneStep
+            $lines = [IO.File]::ReadAllLines($file)
+            if ($lines -notcontains "tex_lod_scale_global = $distance" -or $lines -notcontains "local_shadow_quality = $shadow") {
+                throw "F10 on $($s.Console) expected $distance/$shadow, got $($launch.Game.tex_lod_scale_global)/$($launch.Game.local_shadow_quality)"
+            }
+        }
+        function Set-F10Fixture($distance, $shadow) {
+            $text = [IO.File]::ReadAllText($file) -replace 'tex_lod_scale_global = [^\r\n]+',"tex_lod_scale_global = $distance" -replace 'local_shadow_quality = [^\r\n]+',"local_shadow_quality = $shadow"
+            [IO.File]::WriteAllText($file,$text)
+        }
+        try {
+            Save-Settings $s
+            Test-F10Launch '1.5' 'medium'
+            # Upgrade a stamp from before the launcher recorded the preset.
+            [IO.File]::WriteAllLines($stamp,[string[]]((Get-Content $stamp) -notmatch '^pick_(Console|Profile)='))
+            Set-F10Fixture '1' 'high'
+            Test-F10Launch '1' 'high'
+            Test-F10Launch '1' 'high'
+            Set-F10Fixture '2' 'low'
+            $preview = Get-Launch $hw $s -ForGame
+            $before = [IO.File]::ReadAllText($stamp)
+            Set-GameSettings $preview.Game -PreviewOnly
+            if ($preview.Game.tex_lod_scale_global -ne '2' -or $preview.Game.local_shadow_quality -ne 'low' -or
+                [IO.File]::ReadAllText($stamp) -ne $before) { throw 'F10 preview disagreed with Play or wrote its stamp' }
+            Test-F10Launch '2' 'low'
+            Set-F10Fixture 'default' 'default'
+            Test-F10Launch 'default' 'default'
+            Test-F10Launch 'default' 'default'
+            Set-F10Fixture '0.75' 'ultra'
+            Test-F10Launch '0.75' 'ultra'
+            $s.Console = 'Series S'
+            Save-Settings $s
+            Test-F10Launch '1.5' 'medium'
+            Set-F10Fixture '1' 'low'
+            Test-F10Launch '1' 'low'
+            $s.Profile = 'Auto'
+            Save-Settings $s
+            Test-F10Launch '1.5' 'medium'
+            Set-F10Fixture 'invalid' 'bogus'
+            Test-F10Launch '1.5' 'medium'
+            Set-F10Fixture '0.5' 'ultra'
+            Test-F10Launch '1.5' 'medium' -TuneStep
+            Set-F10Fixture '0.25' 'high'
+            Test-F10Launch '0.25' 'high'
+            Reset-GameSettings
+            if (!(Test-Path -LiteralPath "$file.old")) { throw 'Missing reset backup' }
+            Test-F10Launch '1.5' 'medium'
+            $s.Console = 'PS5 Pro'
+            Save-Settings $s
+            Test-F10Launch 'default' 'default'
+            Set-F10Fixture '4' 'low'
+            Test-F10Launch '4' 'low'
+            Test-F10Launch '4' 'low'
+        } finally {
+            foreach ($path in $file,"$file.old",$stamp,$Ini,$dir) {
+                if (Test-Path -LiteralPath $path) { Remove-Item -LiteralPath $path }
+            }
+        }
     }
     # Exercise the actual Play settings file across profile, explicit choices and rollback.
     & {
