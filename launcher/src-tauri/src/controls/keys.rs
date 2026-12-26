@@ -105,17 +105,26 @@ pub fn fits(control: &str, vk: u8) -> bool {
 
 /// What the key without a name of its own has printed on it, with the keyboard layout of now.
 #[cfg(windows)]
-pub fn printed(vk: u8) -> Option<String> {
-    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{MAPVK_VK_TO_CHAR, MapVirtualKeyW};
+pub fn printed(vk: u8, scan: u16) -> Option<String> {
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+        MAPVK_VK_TO_CHAR, MAPVK_VSC_TO_VK, MapVirtualKeyW,
+    };
     // SAFETY: only asks the keyboard layout.
-    let found = unsafe { MapVirtualKeyW(vk.into(), MAPVK_VK_TO_CHAR) };
+    let found = unsafe {
+        let vk = if scan == 0 {
+            vk.into()
+        } else {
+            MapVirtualKeyW(scan.into(), MAPVK_VSC_TO_VK)
+        };
+        MapVirtualKeyW(vk, MAPVK_VK_TO_CHAR)
+    };
     // The highest bit marks a key that waits for the next letter, such as an accent.
     let letter = char::from_u32(found & 0xFFFF)?;
     (!letter.is_control() && !letter.is_whitespace()).then(|| letter.to_uppercase().collect())
 }
 
 #[cfg(not(windows))]
-pub fn printed(_: u8) -> Option<String> {
+pub fn printed(_: u8, _: u16) -> Option<String> {
     None
 }
 

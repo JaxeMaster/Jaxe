@@ -32,6 +32,9 @@ export const wheelKey = (deltaY: number): string | undefined => (deltaY ? (delta
 
 /** Undefined for what is no key of its own, such as a letter an input method is still making. */
 export function keyOf({ code, keyCode }: Pick<KeyboardEvent, "code" | "keyCode">): string | undefined {
+  // Both positions give the engine M on AZERTY. Use F10's exact positions only for this pair.
+  if (code === "KeyM" && keyCode === 0xbc) return "M:32";
+  if (code === "Semicolon" && keyCode === 0x4d) return "M:27";
   // Letters are places on a US keyboard to the game: Z is the key left of X, whatever is printed on it.
   const [, plain] = /^(?:Key([A-Z])|Digit(\d))$/.exec(code)?.filter(Boolean) ?? [];
   if (plain) return plain;
@@ -62,6 +65,9 @@ export async function readLetters(keyboard = (navigator as { keyboard?: Layouts 
   // Two places can have the same capital: the Greek W and S are both a sigma.
   const isTwice = (text: string) => texts.filter(([, other]) => other === text).length > 1;
   const next = Object.fromEntries(texts.map(([place, text]) => [place, isTwice(text) ? `${text} / ${place}` : text]));
+  for (const [code, text] of map ?? []) {
+    if ((code === "KeyM" || code === "Semicolon") && text.trim()) next[code === "KeyM" ? ":32" : ":27"] = text.toLocaleUpperCase();
+  }
   const changed = JSON.stringify(next) !== JSON.stringify(printed);
   printed = next;
   return changed;
@@ -71,6 +77,8 @@ const keypad: Readonly<Record<string, string>> = { "0x6A": "*", "0x6B": "+", "0x
 
 /** A key as the player knows it. `own`: what the backend found printed on keys without a name. */
 export function keyText(key: string, own: Readonly<Record<string, string>> = {}): string {
+  const at = key.indexOf(":");
+  if (at >= 0) return printed[key.slice(at)] ?? own[key] ?? key;
   const digit = /^Num(\d)$/.exec(key)?.[1] ?? keypad[key];
   if (digit) return t("controls.key.Num", digit);
   if (has(`controls.key.${key}`)) return t(`controls.key.${key}`);

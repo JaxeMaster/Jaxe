@@ -53,13 +53,28 @@ export function fits(action: string, key: string): boolean {
 export const same = (a: readonly string[] = [], b: readonly string[] = []) => a.join() === b.join();
 export const isChanged = (keys: Keys, action: string) => !same(keys[action], defaults[action]);
 
+/** BoundKey::overlaps compares positions when both are exact and plain names otherwise. */
+export function overlaps(a: string, b: string): boolean {
+  if (a === b) return true;
+  if (!a.includes(":") && !b.includes(":")) return false;
+  const [left, scan] = a.split(":");
+  const [right, other] = b.split(":");
+  return scan && other ? scan === other : left === right;
+}
+
 /**
  * The other actions a key has where `action` counts too: `Bindings::conflicts` of the engine. What the standard keys
  * share on purpose, such as Space for jumping and the handbrake, is none.
  */
 export function sharedWith(keys: Keys, action: string, key: string): string[] {
-  const isStandard = (name: string) => defaults[name]?.includes(key) ?? false;
-  return Object.keys(defaults).filter((other) => other !== action && (contexts[action]! & contexts[other]!) !== 0 && keys[other]?.includes(key) && !(isStandard(action) && isStandard(other)));
+  return Object.keys(defaults).filter((other) => {
+    if (other === action || !(contexts[action]! & contexts[other]!)) return false;
+    return keys[other]?.some((bound) => {
+      if (!overlaps(key, bound)) return false;
+      const plain = bound.split(":")[0]!;
+      return !(defaults[action]?.includes(plain) && defaults[other]?.includes(plain));
+    });
+  });
 }
 
 /** Keys that do something of their own while the game runs, which a binding does not end. */

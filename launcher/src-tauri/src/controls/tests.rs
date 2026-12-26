@@ -31,7 +31,7 @@ fn said(reply: &Reply) -> &str {
 fn keys(content: &str, control: &str) -> Vec<String> {
     file::read(content).keys[control]
         .iter()
-        .map(|vk| keys::name(*vk))
+        .map(|binding| keys::name(binding.vk))
         .collect()
 }
 
@@ -101,6 +101,66 @@ fn changing_a_key_and_back_drops_its_old_scan() {
 }
 
 #[test]
+fn both_french_positions_survive_replacement_and_reload() {
+    let other = "Camera = V\r\n  A=Q # jaxe-scan Q:10\r\n";
+    let (t, file) = with_file(
+        "controls-positions",
+        &format!("{other}Y = M # my M:32  \r\n"),
+    );
+    for id in ["M:32", "M:27", "M:32"] {
+        run(&t, "keys", json!({ "Y": [id] })).unwrap();
+        let expected = format!("{other}Y = M # jaxe-scan {id} # my M:32  \r\n");
+        assert_eq!(text(&file), expected);
+        run(&t, "look", Value::Null).unwrap();
+        assert_eq!(t.facts()["controls"]["keys"]["Y"], json!([id]));
+        assert_eq!(text(&file), expected);
+    }
+    run(&t, "keys", json!({ "Y": ["M"] })).unwrap();
+    assert_eq!(text(&file), format!("{other}Y = M # my M:32  \r\n"));
+}
+
+#[test]
+fn opposite_positions_can_be_swapped_between_actions() {
+    let (t, file) = with_file("controls-swap-positions", "Camera = V\nY = H\nX = J\n");
+    for (y, x) in [("M:27", "M:32"), ("M:32", "M:27")] {
+        run(&t, "keys", json!({ "Y": [y], "X": [x] })).unwrap();
+        let expected = format!("Camera = V\nY = M # jaxe-scan {y}\nX = M # jaxe-scan {x}\n");
+        assert_eq!(text(&file), expected);
+        run(&t, "look", Value::Null).unwrap();
+        let saved = &t.facts()["controls"]["keys"];
+        assert_eq!(saved["Y"], json!([y]));
+        assert_eq!(saved["X"], json!([x]));
+    }
+    run(&t, "reset", Value::Null).unwrap();
+    assert!(!text(&file).contains("jaxe-scan"));
+}
+
+#[test]
+fn editing_one_slot_keeps_the_other_positions_and_realigns_the_tags() {
+    let old = "Camera = V\nY = H, M, N # jaxe-scan h:23 M:27 X:2D\n";
+    let (t, file) = with_file("controls-slots", old);
+    run(&t, "look", Value::Null).unwrap();
+    let keys = || t.facts()["controls"]["keys"]["Y"].clone();
+    assert_eq!(keys(), json!(["H:23", "M:27", "N"]));
+    assert_eq!(
+        run(&t, "keys", json!({ "X": ["H:23"] })),
+        Err(Refusal::Unknown)
+    );
+    assert_eq!(text(&file), old);
+    let both = json!(["H:23", "M:27", "N", "M:32"]);
+    run(&t, "keys", json!({ "Y": both })).unwrap();
+    assert_eq!(keys(), both);
+    assert_eq!(
+        text(&file),
+        "Camera = V\nY = H, M, N, M # jaxe-scan H:23 M:27 - M:32\n"
+    );
+    run(&t, "keys", json!({ "Y": ["N", "M:32"] })).unwrap();
+    assert_eq!(text(&file), "Camera = V\nY = N, M # jaxe-scan - M:32\n");
+    run(&t, "keys", json!({ "Y": ["F"] })).unwrap();
+    assert_eq!(text(&file), "Camera = V\nY = F\n");
+}
+
+#[test]
 fn a_change_keeps_the_other_scans_and_the_players_words() {
     let other = "Camera = V\r\n  x=M # jaxe-scan M:27  \n";
     let note = "  sortie\tdu  véhicule - #2  1:30  ";
@@ -155,6 +215,13 @@ fn removing_and_resetting_keys_clear_their_scans() {
 fn the_editor_reads_only_key_names_before_the_first_hash() {
     let tagged = "Y = M, N# jaxe-scan M:27 X:2d # Z, Tab";
     assert_eq!(keys(tagged, "Y"), ["M", "N"]);
+    for comment in ["M:00", "M:ff", "M:e0ff", "M:32,", "N:27", "- M:32"] {
+        let line = format!("Y = M # jaxe-scan {comment}");
+        assert_eq!(file::read(&line).keys["Y"], [Binding::plain(b'M')]);
+    }
+    let nested = "Y = M # jaxe-scan M:27 # jaxe-scan M:32";
+    let plain = file::with(nested, "Y", Some("M"));
+    assert_eq!(file::read(&plain).keys["Y"], [Binding::plain(b'M')]);
 }
 
 #[test]
@@ -190,7 +257,10 @@ fn a_change_to_an_old_file_changes_no_other_control() {
     let old = "View = V\nLS = Shift, Ctrl\nB = R\nA = U\n  y=M # jaxe-scan M:27\n";
     let before = file::read(old).keys;
     // V for the map would be moved to M again without a line for the camera, and without U on A, Light LT would get it.
-    let changes = file::Keys::from([("View", vec![b'V']), ("A", vec![32])]);
+    let changes = file::Keys::from([
+        ("View", vec![Binding::plain(b'V')]),
+        ("A", vec![Binding::plain(32)]),
+    ]);
     let new = file::with_changes(old, &changes);
     assert!(new.contains("  y=M # jaxe-scan M:27\n"));
     let after = file::read(&new).keys;
@@ -251,7 +321,7 @@ fn a_repair_leaves_no_action_without_a_key() {
         for (control, own) in file::read(&new).keys {
             let is_kept = ["A", "MoveDown"].contains(&control);
             // P is the player's now, so a control that came later leaves it alone.
-            let is_free = own.is_empty() && first[control].contains(&b'P');
+            let is_free = own.is_empty() && first[control].contains(&Binding::plain(b'P'));
             assert!(
                 is_kept || is_free || own == first[control],
                 "{bad}: {control}"
@@ -403,6 +473,9 @@ fn the_window_can_only_name_controls_and_keys_that_fit() {
         json!({ "Jump": ["A"] }),
         json!({ "A": ["Space\nB = X"] }),
         json!({ "Y": ["M # jaxe-scan M:32"] }),
+        json!({ "Y": ["M:31"] }),
+        json!({ "Y": ["N:27"] }),
+        json!({ "Y": ["M:27\nX = G"] }),
         json!({ "A": ["none"] }),
         json!({ "MoveUp": ["Mouse1"] }),
         json!({ "RT": ["F10"] }),

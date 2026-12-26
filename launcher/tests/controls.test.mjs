@@ -31,11 +31,29 @@ test("a letter is the place of the key, whatever is printed on it", async () => 
   assert.equal(keyText("Z"), "Z");
 });
 
-test("the French M is the key M, so its other action is found", async () => {
+test("the French M and comma have separate positions but both overlap plain M", async () => {
+  const comma = pressed("KeyM", 0xbc);
+  const m = pressed("Semicolon", 0x4d);
+  assert.deepEqual([comma, m], ["M:32", "M:27"]);
+  const printed = { "M:32": ",", "M:27": "M" };
+  assert.deepEqual([keyText(comma, printed), keyText(m, printed)], [",", "M"]);
   await readLetters({ getLayoutMap: async () => new Map([["KeyM", ","], ["KeyQ", "a"], ["Semicolon", "m"]]) });
-  assert.equal(pressed("Semicolon", 0x4d), "M");
-  assert.deepEqual(sharedWith(defaults, "Camera", pressed("Semicolon", 0x4d)), ["View"]);
-  assert.deepEqual([keyText("M"), keyText("Q")], ["M", "A"]);
+  assert.deepEqual([keyText(comma), keyText(m), keyText("Q")], [",", "M", "A"]);
+  for (const [one, other] of [[comma, m], [m, comma]]) {
+    assert.deepEqual(withKey([one], other, one), [other]);
+    assert.deepEqual(withKey([one], other), [one, other]);
+    assert.deepEqual(sharedWith(defaults, "Y", one), ["View"]);
+    const keys = { ...defaults, View: [one] };
+    assert.ok(isChanged(keys, "View"));
+    assert.deepEqual(sharedWith(keys, "Y", other), []);
+    assert.deepEqual(sharedWith(keys, "Y", "M"), ["View"]);
+    assert.deepEqual(sharedWith(keys, "Y", one), ["View"]);
+  }
+  assert.deepEqual(sharedWith({ ...defaults, View: ["0xBA:27"] }, "Y", m), ["View"]);
+  assert.equal(pressed("KeyM", 0x4d), "M");
+  assert.equal(pressed("Semicolon", 0xba), "0xBA");
+  await readLetters({ getLayoutMap: async () => new Map([["KeyM", "m"], ["Semicolon", ";"]]) });
+  assert.deepEqual([keyText(comma, printed), keyText(m, printed)], ["M", ";"]);
 });
 
 test("every key can be told apart on keyboards with other places for the letters", async () => {

@@ -8,7 +8,7 @@ import { icon } from "../../icons/index.ts";
 import { actionRow, note } from "../../pages/parts.ts";
 import { t } from "../../state/i18n.ts";
 import { allKeys, keyOf, keyText, mouseKey, wheelKey } from "./keys.ts";
-import { actionName, fits, MOST_KEYS, reserved, sharedWith, takes, withKey, type Keys } from "./rules.ts";
+import { actionName, fits, MOST_KEYS, overlaps, reserved, sharedWith, takes, withKey, type Keys } from "./rules.ts";
 
 const modifiers = new Set(["Shift", "Ctrl", "Alt"]);
 
@@ -42,7 +42,7 @@ export function askKey(app: App, action: string, old: string | undefined): Promi
   function save(key: string, from: readonly string[] = []): void {
     const now = keys();
     const own = withKey(now[action] ?? [], key, old);
-    done = { [action]: own, ...Object.fromEntries(from.map((other) => [other, now[other]!.filter((one) => one !== key)])) };
+    done = { [action]: own, ...Object.fromEntries(from.map((other) => [other, now[other]!.filter((one) => !overlaps(one, key))])) };
     stop.abort();
   }
 
@@ -61,7 +61,7 @@ export function askKey(app: App, action: string, old: string | undefined): Promi
     if (key === old) return stop.abort();
     if (!fits(action, key)) return say([t("controls.unfit", read(key))]);
     const own = keys()[action] ?? [];
-    if (own.includes(key)) return say([t("controls.already", read(key))]);
+    if (own.some((one) => one !== old && overlaps(one, key))) return say([t("controls.already", read(key))]);
     if (old === undefined && own.length >= MOST_KEYS) return say([t("controls.full", MOST_KEYS)]);
     const others = sharedWith(keys(), action, key);
     const isReserved = reserved.includes(key);
@@ -88,7 +88,7 @@ export function askKey(app: App, action: string, old: string | undefined): Promi
     const key = keyOf(event);
     held = key && modifiers.has(key) ? key : undefined;
     if (held) return;
-    if (key?.startsWith("0x") && event.key.length === 1 && event.key.trim()) seen[key] = event.key.toLocaleUpperCase();
+    if (key && (key.startsWith("0x") || key.includes(":")) && event.key.length === 1 && event.key.trim()) seen[key] = event.key.toLocaleUpperCase();
     take(key);
   });
   box.addEventListener("keyup", (event) => {

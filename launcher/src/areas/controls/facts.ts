@@ -14,9 +14,9 @@ export interface Pad {
 export interface GameControls {
   /** The file cannot be read now. */
   unreadable: boolean;
-  /** The keys of each control by their names in the file. */
+  /** Plain names, or name:scan for exact positions read from F10 comments. */
   keys: Readonly<Record<string, readonly string[]>>;
-  /** What keys the file has only a number for have printed on them. */
+  /** Labels for exact positions and unnamed keys in the current layout. */
   printed: Readonly<Record<string, string>>;
   /** Lines the game does not take. It then uses its standard keys for everything. */
   problems: readonly { line: number; text: string }[];

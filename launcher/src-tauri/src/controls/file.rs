@@ -7,7 +7,39 @@ use super::keys::{key, name};
 use super::schema;
 
 /// The keys of every control, by the control's name.
-pub type Keys = BTreeMap<&'static str, Vec<u8>>;
+pub type Keys = BTreeMap<&'static str, Vec<Binding>>;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Binding {
+    pub vk: u8,
+    pub scan: u16,
+}
+
+impl Binding {
+    pub fn plain(vk: u8) -> Self {
+        Self { vk, scan: 0 }
+    }
+
+    /// The private choice ID for the window. Only the plain name goes before the #.
+    pub fn id(&self) -> String {
+        let name = name(self.vk);
+        if self.scan == 0 {
+            name
+        } else {
+            format!("{name}:{:02X}", self.scan)
+        }
+    }
+
+    // BoundKey::with_scan keeps a scan only for letters and OEM punctuation. Leave e.g. "1:30" alone.
+    pub fn tag(word: &str) -> Option<Self> {
+        let (token, scan) = word.split_once(':')?;
+        let vk = key(token)?;
+        let scan = u16::from_str_radix(scan, 16).ok()?;
+        (matches!(vk, b'A'..=b'Z' | 0xBA..=0xC0 | 0xDB..=0xDF | 0xE2)
+            && matches!(scan, 1..=0xFE | 0xE001..=0xE0FE))
+        .then_some(Self { vk, scan })
+    }
+}
 
 /// Left out of the file while it has no key: older engines do not know it.
 const OPTIONAL: &str = "OnFootHold";
@@ -69,11 +101,28 @@ fn positive(value: &str) -> Option<f32> {
         .filter(|n: &f32| n.is_finite() && *n > 0.0)
 }
 
-fn keys_of(value: &str) -> Option<Vec<u8>> {
+fn scans(comment: &str) -> impl Iterator<Item = Option<Binding>> {
+    comment
+        .trim_start()
+        .strip_prefix("jaxe-scan ")
+        .unwrap_or_default()
+        .split_whitespace()
+        .map(Binding::tag)
+}
+
+fn keys_of(value: &str, comment: &str) -> Option<Vec<Binding>> {
     if value.is_empty() || value.eq_ignore_ascii_case("none") {
         return Some(vec![]);
     }
-    value.split(',').map(key).collect()
+    let mut tags = scans(comment);
+    value
+        .split(',')
+        .map(|word| {
+            let vk = key(word)?;
+            let tag = tags.next().flatten().filter(|k| k.vk == vk);
+            Some(tag.unwrap_or(Binding::plain(vk)))
+        })
+        .collect()
 }
 
 /// A line's name and value, without its comment. `None` for a line that is empty without it.
@@ -86,7 +135,13 @@ fn entry(line: &str) -> Option<Result<(&str, &str), ()>> {
     Some(parts.map(|(name, value)| (name.trim(), value.trim())))
 }
 
-fn read_line(name: &str, value: &str, keys: &mut Keys, mouse: &mut Mouse) -> Option<()> {
+fn read_line(
+    name: &str,
+    value: &str,
+    line: &str,
+    keys: &mut Keys,
+    mouse: &mut Mouse,
+) -> Option<()> {
     match name.to_ascii_lowercase().as_str() {
         "enabled" => mouse.enabled = on_off(value)?,
         "inverty" => mouse.invert_y = on_off(value)?,
@@ -103,7 +158,10 @@ fn read_line(name: &str, value: &str, keys: &mut Keys, mouse: &mut Mouse) -> Opt
         }
         _ => {
             let own = schema().control(name)?;
-            keys.entry(own).or_default().extend(keys_of(value)?);
+            let comment = line.split_once('#').map_or("", |(_, tail)| tail);
+            keys.entry(own)
+                .or_default()
+                .extend(keys_of(value, comment)?);
         }
     }
     Some(())
@@ -123,7 +181,7 @@ pub fn read(text: &str) -> Read {
         let Some(entry) = entry(line) else { continue };
         let read = entry
             .ok()
-            .and_then(|(name, value)| read_line(name, value, &mut keys, &mut mouse));
+            .and_then(|(name, value)| read_line(name, value, line, &mut keys, &mut mouse));
         if read.is_none() {
             problems.push((i + 1, line.trim().to_owned()));
         }
@@ -149,23 +207,19 @@ fn came_later(name: &str) -> bool {
 /// What the engine gives a file from before a control was there.
 fn fill(keys: &mut Keys) {
     if !keys.contains_key("Camera") {
-        keys.insert("Camera", vec![b'V']);
+        keys.insert("Camera", vec![Binding::plain(b'V')]);
         // The camera took V from the map, and Ctrl and R moved to the buttons that crouch and reload.
-        for vk in keys.get_mut("View").into_iter().flatten() {
-            if *vk == b'V' {
-                *vk = b'M';
+        for binding in keys.get_mut("View").into_iter().flatten() {
+            if binding.vk == b'V' {
+                *binding = Binding::plain(b'M');
             }
         }
         for (from, vk, to) in [("LS", 0x11, "B"), ("B", b'R', "X")] {
             let Some(own) = keys.get_mut(from) else {
                 continue;
             };
-            let all = own.len();
-            own.retain(|one| *one != vk);
-            let moved = all - own.len();
-            keys.entry(to)
-                .or_default()
-                .extend(std::iter::repeat_n(vk, moved));
+            let moved: Vec<_> = own.extract_if(.., |one| one.vk == vk).collect();
+            keys.entry(to).or_default().extend(moved);
         }
     }
     let always = |name: &str| {
@@ -179,9 +233,11 @@ fn fill(keys: &mut Keys) {
         }
     }
     for (name, defaults) in &schema().defaults {
-        let is_taken = |vk: &u8| {
+        let is_taken = |key: &Binding| {
             let others = keys.iter().filter(|(own, _)| !own.starts_with("Aircraft"));
-            others.flat_map(|(_, keys)| keys).any(|own| own == vk)
+            others
+                .flat_map(|(_, keys)| keys)
+                .any(|own| own.vk == key.vk)
         };
         if came_later(name) && !keys.contains_key(name.as_str()) && !defaults.iter().any(is_taken) {
             keys.insert(name, defaults.clone());
@@ -193,12 +249,27 @@ fn fill(keys: &mut Keys) {
     }
 }
 
-fn list(keys: &[u8]) -> String {
+fn list(keys: &[Binding]) -> String {
     if keys.is_empty() {
         return "none".to_owned();
     }
-    let names: Vec<String> = keys.iter().map(|vk| name(*vk)).collect();
-    names.join(", ")
+    let mut text = keys
+        .iter()
+        .map(|k| name(k.vk))
+        .collect::<Vec<_>>()
+        .join(", ");
+    if keys.iter().any(|k| k.scan != 0) {
+        text.push_str(" # jaxe-scan");
+        for k in keys {
+            text.push(' ');
+            if k.scan == 0 {
+                text.push('-');
+            } else {
+                text.push_str(&k.id());
+            }
+        }
+    }
+    text
 }
 
 /// The lines with the ends they have. A file can have both kinds, and none after its last line.
@@ -226,20 +297,6 @@ fn push_line(out: &mut String, line: &str, end: &str) {
     out.push_str(end);
 }
 
-fn scan_tag(word: &str) -> bool {
-    let Some((token, scan)) = word.split_once(':') else {
-        return false;
-    };
-    // BoundKey::with_scan keeps a scan only for letters and OEM punctuation. Leave e.g. "1:30" alone.
-    matches!(
-        key(token),
-        Some(b'A'..=b'Z' | 0xBA..=0xC0 | 0xDB..=0xDF | 0xE2)
-    ) && matches!(
-        u16::from_str_radix(scan, 16),
-        Ok(1..=0xFE | 0xE001..=0xE0FE)
-    )
-}
-
 /// The engine reads only a leading, case-sensitive "jaxe-scan " after the first #.
 /// Each word takes a key's place, even a dash or a player's word. A later tag can still match.
 fn player_comment(line: &str, name: &str) -> Option<String> {
@@ -253,8 +310,16 @@ fn player_comment(line: &str, name: &str) -> Option<String> {
     let mut found = false;
     for word in tags.split_whitespace() {
         let (space, tail) = rest.split_once(word).unwrap();
+        // A saved scan list precedes the original # comment. Never expose a second scan header.
+        if found
+            && kept.is_empty()
+            && let Some(note) = rest.trim_start().strip_prefix('#')
+            && scans(note).flatten().next().is_none()
+        {
+            return Some(format!("#{note}"));
+        }
         rest = tail;
-        if scan_tag(word) {
+        if Binding::tag(word).is_some() {
             found = true;
         } else if word != "-" || !kept.is_empty() {
             // F10 uses dashes for empty slots. Keep dashes in prose and each word's own spacing.
@@ -300,7 +365,7 @@ pub fn with(text: &str, name: &str, value: Option<&str>) -> String {
     out
 }
 
-fn with_keys(text: &str, name: &str, keys: &[u8]) -> String {
+fn with_keys(text: &str, name: &str, keys: &[Binding]) -> String {
     let value = (name != OPTIONAL || !keys.is_empty()).then(|| list(keys));
     with(text, name, value.as_deref())
 }
@@ -358,7 +423,11 @@ pub fn repaired(text: &str) -> String {
             continue;
         };
         there.push(name);
-        let mut keys: Vec<u8> = value.split(',').filter_map(key).collect();
+        let mut keys: Vec<_> = value
+            .split(',')
+            .filter_map(key)
+            .map(Binding::plain)
+            .collect();
         if keys.is_empty() {
             let first = schema().defaults.iter().find(|(own, _)| own == name);
             keys = first.expect("one of them").1.clone();

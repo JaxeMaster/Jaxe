@@ -23,6 +23,7 @@ use crate::files::{is_busy, stamp, write_new, write_whole};
 use crate::ini::decode_text;
 use crate::ui::{Done, Stop};
 use crate::{launch, saves, shaders, text, title};
+use file::Binding;
 use pad::Pad;
 
 /// Names another file for the keys, in Advanced switches.
@@ -35,7 +36,7 @@ const MOST_PROBLEMS: usize = 5;
 /// `schema/controls.json`, made from the engine's source by `pnpm sync`.
 struct Schema {
     /// Every control in the order of F10, with the keys it has at first.
-    defaults: Vec<(String, Vec<u8>)>,
+    defaults: Vec<(String, Vec<Binding>)>,
     pad: Vec<Button>,
 }
 
@@ -64,7 +65,7 @@ fn schema() -> &'static Schema {
         let codes = |names: Vec<String>| {
             names
                 .iter()
-                .map(|name| keys::key(name).expect("a key"))
+                .map(|name| Binding::plain(keys::key(name).expect("a key")))
                 .collect()
         };
         let defaults = controls
@@ -145,9 +146,9 @@ struct Problem {
 struct Controls {
     /// The file cannot be read now.
     unreadable: bool,
-    /// The names of each control's keys.
+    /// Plain names or name:scan for exact positions.
     keys: BTreeMap<&'static str, Vec<String>>,
-    /// What keys without a name of their own have printed on them.
+    /// Labels for exact positions and unnamed keys in the current layout.
     printed: BTreeMap<String, String>,
     /// Lines the game does not take. It then uses its first keys for everything.
     problems: Vec<Problem>,
@@ -168,13 +169,12 @@ fn look(ctx: &Ctx) -> Controls {
     let bytes = bytes.ok().flatten();
     let encoding = bytes.as_deref().is_some_and(|bytes| !is_plain(bytes));
     let read = file::read(&bytes.map_or_else(fresh, |bytes| decode_text(&bytes)));
-    let named = |vk: &u8| keys::name(*vk);
-    let unnamed = read
+    let printed = read
         .keys
         .values()
         .flatten()
-        .filter(|vk| named(vk).starts_with("0x"));
-    let printed = unnamed.filter_map(|vk| Some((named(vk), keys::printed(*vk)?)));
+        .filter(|k| k.scan != 0 || keys::name(k.vk).starts_with("0x"))
+        .filter_map(|k| Some((k.id(), keys::printed(k.vk, k.scan)?)));
     let shorten = |text: String| text.chars().take(80).collect();
     let pad = pad_file(ctx).map(|path| {
         let bytes = read_file(&path).ok().flatten().unwrap_or_default();
@@ -201,7 +201,7 @@ fn look(ctx: &Ctx) -> Controls {
         keys: read
             .keys
             .iter()
-            .map(|(name, keys)| (*name, keys.iter().map(named).collect()))
+            .map(|(name, keys)| (*name, keys.iter().map(Binding::id).collect()))
             .collect(),
         pad,
     }
@@ -280,11 +280,13 @@ fn edit(
 /// Which keys the window wants. Only controls and keys there are.
 fn named(changes: BTreeMap<String, Vec<String>>) -> Result<file::Keys, Refusal> {
     let one = |(name, names): (String, Vec<String>)| {
-        let mut list: Vec<u8> = vec![];
-        for key in &names {
-            let vk = keys::key(key)?;
-            if !list.contains(&vk) {
-                list.push(vk);
+        let mut list = vec![];
+        for id in &names {
+            let binding = keys::key(id)
+                .map(Binding::plain)
+                .or_else(|| Binding::tag(id).filter(|k| k.id() == *id))?;
+            if !list.contains(&binding) {
+                list.push(binding);
             }
         }
         Some((schema().control(&name)?, list))
@@ -299,7 +301,12 @@ fn named(changes: BTreeMap<String, Vec<String>>) -> Result<file::Keys, Refusal> 
 fn fit(changes: &file::Keys, old: &file::Keys) -> bool {
     changes.iter().all(|(name, list)| {
         let own = &old[name];
-        let fits = |vk: &u8| own.contains(vk) || keys::fits(name, *vk);
+        // Other exact positions may only be echoed from this action's current file.
+        let fits = |k: &Binding| {
+            own.contains(k)
+                || (keys::fits(name, k.vk)
+                    && (k.scan == 0 || matches!((k.vk, k.scan), (b'M', 0x27 | 0x32))))
+        };
         list.iter().all(fits) && list.len() <= MOST_KEYS.max(own.len())
     })
 }
