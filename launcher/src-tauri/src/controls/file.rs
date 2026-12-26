@@ -226,6 +226,48 @@ fn push_line(out: &mut String, line: &str, end: &str) {
     out.push_str(end);
 }
 
+fn scan_tag(word: &str) -> bool {
+    let Some((token, scan)) = word.split_once(':') else {
+        return false;
+    };
+    // BoundKey::with_scan keeps a scan only for letters and OEM punctuation. Leave e.g. "1:30" alone.
+    matches!(
+        key(token),
+        Some(b'A'..=b'Z' | 0xBA..=0xC0 | 0xDB..=0xDF | 0xE2)
+    ) && matches!(
+        u16::from_str_radix(scan, 16),
+        Ok(1..=0xFE | 0xE001..=0xE0FE)
+    )
+}
+
+/// The engine reads only a leading, case-sensitive "jaxe-scan " after the first #.
+/// Each word takes a key's place, even a dash or a player's word. A later tag can still match.
+fn player_comment(line: &str, name: &str) -> Option<String> {
+    let comment = &line[line.find('#')?..];
+    let tags = comment[1..].trim_start().strip_prefix("jaxe-scan");
+    let Some(tags) = tags.filter(|s| s.starts_with(' ') && schema().control(name).is_some()) else {
+        return Some(comment.to_owned());
+    };
+    let mut kept = String::new();
+    let mut rest = tags;
+    let mut found = false;
+    for word in tags.split_whitespace() {
+        let (space, tail) = rest.split_once(word).unwrap();
+        rest = tail;
+        if scan_tag(word) {
+            found = true;
+        } else if word != "-" || !kept.is_empty() {
+            // F10 uses dashes for empty slots. Keep dashes in prose and each word's own spacing.
+            kept.push_str(space);
+            kept.push_str(word);
+        }
+    }
+    if !found {
+        return Some(comment.to_owned());
+    }
+    (!kept.is_empty()).then(|| format!("#{kept}{rest}"))
+}
+
 /// Gives `name` one line with this value, in the place of its first one. `None` takes its lines away. The player's
 /// comments behind them stay.
 pub fn with(text: &str, name: &str, value: Option<&str>) -> String {
@@ -233,17 +275,20 @@ pub fn with(text: &str, name: &str, value: Option<&str>) -> String {
     let mut out = String::with_capacity(text.len() + 32);
     for (line, end) in lines(text) {
         let is_own = matches!(entry(line), Some(Ok((own, _))) if own.eq_ignore_ascii_case(name));
-        let comment = line.find('#').map(|at| line[at..].trim_end());
         if !is_own {
             out.push_str(line);
-        } else if let Some(value) = value.take() {
+            out.push_str(end);
+            continue;
+        }
+        let comment = player_comment(line, name);
+        if let Some(value) = value.take() {
             out.push_str(&format!("{name} = {value}"));
             if let Some(comment) = comment {
                 out.push(' ');
-                out.push_str(comment);
+                out.push_str(&comment);
             }
         } else if let Some(comment) = comment {
-            out.push_str(comment);
+            out.push_str(&comment);
         } else {
             continue;
         }
@@ -268,7 +313,9 @@ pub fn with_changes(text: &str, changes: &Keys) -> String {
     wanted.extend(changes.iter().map(|(name, keys)| (*name, keys.clone())));
     let mut out = text.to_owned();
     for (name, keys) in &wanted {
-        if changes.contains_key(name) || !before.has_camera {
+        // Make the camera explicit first. The second pass then fixes only keys that actually moved,
+        // leaving the other actions' lines (including their scans) alone even in an old file.
+        if changes.contains_key(name) || (!before.has_camera && *name == "Camera") {
             out = with_keys(&out, name, keys);
         }
     }

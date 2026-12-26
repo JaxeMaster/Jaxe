@@ -91,6 +91,73 @@ fn a_change_touches_its_own_line_only() {
 }
 
 #[test]
+fn changing_a_key_and_back_drops_its_old_scan() {
+    let (t, file) = with_file("controls-scan", "Camera = V\nY = M # jaxe-scan M:32\n");
+    run(&t, "keys", json!({ "Y": ["N"] })).unwrap();
+    let away = text(&file);
+    run(&t, "keys", json!({ "Y": ["M"] })).unwrap();
+    assert_eq!(text(&file), "Camera = V\nY = M\n");
+    assert_eq!(away, "Camera = V\nY = N\n");
+}
+
+#[test]
+fn a_change_keeps_the_other_scans_and_the_players_words() {
+    let other = "Camera = V\r\n  x=M # jaxe-scan M:27  \n";
+    let note = "  sortie\tdu  véhicule - #2  1:30  ";
+    let old = format!("{other}Y = M, Space, N#\tjaxe-scan  m:32\t- 0x4e:e01a{note}\r\n");
+    let (t, file) = with_file("controls-scan-note", &old);
+    run(&t, "keys", json!({ "Y": ["H"] })).unwrap();
+    assert_eq!(text(&file), format!("{other}Y = H #{note}\r\n"));
+
+    // A word in place of a tag does not stop the engine reading the next one.
+    let mixed = "Y = Q, M # jaxe-scan note M:+0032\tfor me";
+    assert_eq!(file::with(mixed, "Y", Some("N")), "Y = N # note\tfor me");
+    let punctuation = "Y = 0xBA#jaxe-scan 0xba:E0FE";
+    assert_eq!(file::with(punctuation, "Y", Some("M")), "Y = M");
+}
+
+#[test]
+fn comments_the_engine_ignores_stay_as_written() {
+    for comment in [
+        "#",
+        "#  my jaxe-scan note  ",
+        "# mine # jaxe-scan M:32",
+        "# JAXE-SCAN M:32",
+        "# jaxe-scan\tM:32",
+        "# jaxe-scan note",
+        "# jaxe-scan M:0 M:ff M:e000 M:e0ff M:32, unknown:32",
+    ] {
+        let old = format!("Y = M {comment}");
+        assert_eq!(file::with(&old, "Y", Some("N")), format!("Y = N {comment}"));
+    }
+    let mouse = "Enabled = on # jaxe-scan M:32";
+    assert_eq!(
+        file::with(mouse, "Enabled", Some("off")),
+        "Enabled = off # jaxe-scan M:32"
+    );
+}
+
+#[test]
+fn removing_and_resetting_keys_clear_their_scans() {
+    let old = "Camera = V\nY = M # jaxe-scan M:32\nX = H # jaxe-scan R:13 X:2D\nOnFootHold = P # jaxe-scan P:19\n";
+    let (t, file) = with_file("controls-scan-clear", old);
+    run(&t, "keys", json!({ "Y": [], "OnFootHold": [] })).unwrap();
+    assert_eq!(
+        text(&file),
+        "Camera = V\nY = none\nX = H # jaxe-scan R:13 X:2D\n"
+    );
+    // Resetting one row sends its default keys.
+    run(&t, "keys", json!({ "X": ["R", "X"] })).unwrap();
+    assert_eq!(text(&file), "Camera = V\nY = none\nX = R, X\n");
+}
+
+#[test]
+fn the_editor_reads_only_key_names_before_the_first_hash() {
+    let tagged = "Y = M, N# jaxe-scan M:27 X:2d # Z, Tab";
+    assert_eq!(keys(tagged, "Y"), ["M", "N"]);
+}
+
+#[test]
 fn an_optional_control_comes_and_goes_with_its_line() {
     let (t, file) = with_file("controls-optional", &engine_defaults());
     run(&t, "keys", json!({ "OnFootHold": ["P"] })).unwrap();
@@ -120,11 +187,12 @@ fn an_old_file_is_read_as_the_engine_reads_it() {
 
 #[test]
 fn a_change_to_an_old_file_changes_no_other_control() {
-    let old = "View = V\nLS = Shift, Ctrl\nB = R\nA = U\n";
+    let old = "View = V\nLS = Shift, Ctrl\nB = R\nA = U\n  y=M # jaxe-scan M:27\n";
     let before = file::read(old).keys;
     // V for the map would be moved to M again without a line for the camera, and without U on A, Light LT would get it.
     let changes = file::Keys::from([("View", vec![b'V']), ("A", vec![32])]);
     let new = file::with_changes(old, &changes);
+    assert!(new.contains("  y=M # jaxe-scan M:27\n"));
     let after = file::read(&new).keys;
     for (name, own) in &before {
         assert_eq!(
@@ -144,6 +212,8 @@ fn lines_that_belong_together_become_one() {
     assert_eq!(new, "Camera = V\nA = E # jump\nMenu = Esc\n");
     let noted = "A = Space\nA = Enter # my pedal\n";
     assert_eq!(file::with(noted, "A", Some("E")), "A = E\n# my pedal\n");
+    let tagged = "A = M # jaxe-scan M:32\nA = N # jaxe-scan N:31 my pedal\n";
+    assert_eq!(file::with(tagged, "A", Some("E")), "A = E\n# my pedal\n");
 }
 
 #[test]
@@ -188,6 +258,16 @@ fn a_repair_leaves_no_action_without_a_key() {
             );
         }
     }
+}
+
+#[test]
+fn repair_does_not_copy_the_scan_from_a_refused_line() {
+    let bad = "Camera = V\nY = M, Oops # jaxe-scan M:32\nX = N # jaxe-scan N:31\n";
+    let (t, file) = with_file("controls-scan-repair", bad);
+    run(&t, "repair", Value::Null).unwrap();
+    assert!(text(&file).starts_with(
+        "Camera = V\n# Y = M, Oops # jaxe-scan M:32\nY = M\nX = N # jaxe-scan N:31\n"
+    ));
 }
 
 #[test]
@@ -280,13 +360,14 @@ fn a_file_the_game_refuses_is_only_changed_after_its_repair() {
 fn a_reset_keeps_the_mouse_and_the_comments_and_a_copy() {
     let (t, file) = with_file(
         "controls-reset",
-        "# mine\nInvertY = on\nA = P\nCamera = none\nNew = 1\n",
+        "# mine\nInvertY = on\nA = P\nCamera = none\nY = N # jaxe-scan F:21\nNew = 1\n",
     );
     run(&t, "reset", Value::Null).unwrap();
     let new = file::read(&text(&file));
     assert_eq!(new.keys, file::read(&fresh()).keys);
     assert!(new.mouse.invert_y && new.problems.is_empty());
     assert!(text(&file).starts_with("# mine\nInvertY = on\nA = Space, Enter\n"));
+    assert!(text(&file).contains("\nY = F\n"));
     assert_eq!(fs::read_dir(file.parent().unwrap()).unwrap().count(), 2);
 }
 
@@ -321,6 +402,7 @@ fn the_window_can_only_name_controls_and_keys_that_fit() {
         json!({}),
         json!({ "Jump": ["A"] }),
         json!({ "A": ["Space\nB = X"] }),
+        json!({ "Y": ["M # jaxe-scan M:32"] }),
         json!({ "A": ["none"] }),
         json!({ "MoveUp": ["Mouse1"] }),
         json!({ "RT": ["F10"] }),
