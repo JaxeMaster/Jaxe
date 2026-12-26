@@ -144,7 +144,7 @@ does not know is an error.
 | `-IrradianceLimit` | Lighting experiment of `Jaxe-Irradiance-Limit.cmd`, needs `-NoGui` | 23, 7530 | – | **Done**, except for the separate archive with an engine of its own |
 | `-Rx6700Test`, `-MeshGuardTest`, `-MeshLaneTest` | Engine tests on AMD cards | 7505, 1942, 5001 | – | **Done** |
 | `-Classic` | Comes with the switch: opens the PowerShell window although this launcher is there, see [Moving over](#moving-over) | – | – | Stays with the script |
-| `JAXE_LAUNCHER_READY` | Event set for `jaxe Launcher.exe` once the window is up | 19 | – | **Done** in `updates/ready.rs` |
+| `JAXE_LAUNCHER_READY` | Event set for the updater once the window is up | 19 | – | **Done** in `updates/ready.rs` |
 | `JAXE_REPORT_URL` | Another address for reports | 270 | – | **Done** |
 | `-DefaultTheme` | Turns off the theme of your own that is on, and keeps its file. For a theme that hides the window | – | – | New, in `themes/` |
 | `-Mcp Read\|Settings\|Play` | Serves coding assistants over standard input and output, see [MCP.md](MCP.md) | – | – | New, in `mcp/` |
@@ -154,13 +154,12 @@ exit code starts it with `start /wait` or `Start-Process -Wait -PassThru`.
 
 ## Open pull requests to pick up
 
-State on 2026-12-24, with `main` at `af5bd66`: these three are open, #628 and #659 as drafts. `pnpm test` fails after a
-merge that changes generated files; run `pnpm sync` then.
+Of the pull requests listed on 24 December, #628 and #659 remain to pick up here. After merging a catalogue, settings
+or language change run `pnpm sync`. The tests check the generated files.
 
 | PR | Changes | What the port needs |
 |---|---|---|
 | [#628](https://github.com/JaxeMaster/Jaxe/pull/628) | Two causes in `Get-LaunchDiagnosis`: a file that is not 64-bit, a full drive (`msg.notPe64`, `msg.diskFull`) | Both cases in `reports/diagnosis.rs`. The texts come with `pnpm sync` |
-| [#632](https://github.com/JaxeMaster/Jaxe/pull/632) | Spotify Radio 1.9.4 in `launcher/mod-catalog.ps1` | Only `pnpm sync`: the pins are read from the catalogue into `schema/addons.json` |
 | [#659](https://github.com/JaxeMaster/Jaxe/pull/659) | The relay's side of the tester login. `jaxe.ps1` is not changed | Nothing: the launcher's side is in `reports/login.rs`, see below |
 
 Merged since `ea616ed`, and where each is here:
@@ -174,6 +173,21 @@ Merged since `ea616ed`, and where each is here:
 | [#672](https://github.com/JaxeMaster/Jaxe/pull/672) | Automatic profile and `JAXE_POLARIS_AUTO` for RX 400 and 500 | `hardware/detect.rs`, `launch`, `play/profiles.rs`; the guide's row in `schema/settings.json` |
 | [#673](https://github.com/JaxeMaster/Jaxe/pull/673) | A processor sample that is missing no longer counts as 0 in the benchmark | `tune/score.rs` |
 | [#676](https://github.com/JaxeMaster/Jaxe/pull/676) | `JAXE_GPU_PROFILE_SHOWN` for the F1 panel | `launch/plan.rs` |
+
+From `484367d` through `45f88df` on main, checked on Windows 11 with temporary installs and made-up zips.
+
+| On main | Changes | Here |
+|---|---|---|
+| #632 (`50438cb`) | Spotify Radio v1.9.4 for WKTT with VISE | `tools/addons.ps1` reads both SHA-256 pins from the PowerShell catalogue offline. `addons/catalog.rs` checks the bundled zip against its own pin |
+| `e1d7705` | PandaMart v8 and Vice Hustling | `addons/catalog.rs` checks the package before replacement and the layout again after an update. The phone plugin, ini and catalogue go in `bin/plugins` with Mod menu and VISE 0.9.8 or newer. Older packages use `mods`. Vice Hustling needs 0.5.0 and Luau. `addons/vise_files.rs` reads the bundle deployed this start. Quicksave follows the actual menu |
+| #695 (`20d2019`) | Windows blocked a download | `addons/catalog.rs` pauses automatic downloads for that mod across starts. A successful manual replacement clears the mark |
+| `1b004e5` | Multiplayer and logs | `addons` checks the patch against the bundle and stops multiplayer on a locked loader. `start/notes.rs` logs numeric versions of PandaMart and Vice Hustling only after deployment |
+| `325e8ba` | Manual upscaler, TAA and F10 | `src/state/values.ts`, `start/sync.rs` and `start/game_settings.rs` keep the latest choice. The AMD-NR help follows the script |
+| `c815e98` | CMD starter | `updates` requires the CMD and skips the retired EXE. `transfer/shortcut.rs` repairs only the stock shortcut of this install |
+| `478570c`, `cac9c8a` | WPF dispatcher and window test | Tune already runs on a worker via `job.rs`. The WPF window test belongs to the script |
+| #684 (`aec77d1`, `170a076`) | Drone controls and logging | The engine switches layouts at run time. The lists read for `schema/controls.json` are unchanged |
+| `fa445cc`, #698 (`282a1c0`, `14b055a`) | Polaris and RDNA3 LOD guards | The engine handles these. No launcher setting or default changed |
+| `65b7304` | Scan reports in patch notes | Release tooling only |
 
 ### Tester login
 
@@ -206,8 +220,7 @@ the name is gone once `jaxe.ps1` saves. The login then still works, and the wind
 
 1. The open [checks on Windows](#checks-on-windows).
 2. **Packaging**: build the launcher in the release workflow, put `jaxe-launcher.exe` into the release zip beside
-   `jaxe.ps1`, sign or list its hash like the other programs. `updates` replaces every file a release has, so nothing
-   else is needed for later versions.
+   `jaxe.ps1` and `jaxe Launcher.cmd`, sign or list its hash like the other programs.
 3. **The switch**: `jaxe.ps1` should open `jaxe-launcher.exe` when it is there, see [Moving over](#moving-over). That is
    a change to `jaxe.ps1` with a pull request of its own, not part of this folder. Until it is merged and a release has
    the program beside `jaxe.ps1`, everybody gets the PowerShell window as before.
@@ -222,10 +235,10 @@ point is in place. The others describe the switch, which is not part of this fol
   stay in the files `jaxe.ps1` uses, and both launchers read them alike. For `jaxe.ini` this was compared with files made
   from the defaults and choices of the 200 versions of `jaxe.ps1` up to 25 December 2026, those that are gone included;
   `tests/parity.rs` keeps the ones that are gone.
-- **Everything starts `jaxe.ps1` today**: the desktop shortcut (PowerShell with the script, or the `jaxe Launcher.exe`
-  that releases up to v2026.12.24.1 had, which starts the script too), `jaxe Launcher.cmd`, and the restart after an
-  update. That is why the switch belongs there and not in a new shortcut. The window opens from the script; a start with
-  parameters, such as the restart from F10 (`-NoGui`), stays with the script and reads the same settings.
+- **The packaged starter is `jaxe Launcher.cmd`.** It opens `jaxe.ps1`. The desktop shortcut targets the CMD, or
+  PowerShell with the script in a source checkout. Both launchers can repair their own old EXE shortcut. Only
+  *Create Desktop Shortcut* replaces a customized one. PowerShell restarts through the CMD after an update. This
+  launcher restarts itself and waits for the new window. Starts with parameters such as `-NoGui` still work in the script.
 - **Without WebView2**, or when the program is blocked, damaged, hangs or never shows its page, the script ends it and
   opens its own window as before.
 - **Back**: `Jaxe-Classic-Launcher.cmd` or `jaxe.ps1 -Classic` opens the PowerShell window, and *Switch Version* goes to
@@ -280,12 +293,14 @@ in place of the engine. The rest needs the real game, a mouse, or another PC. Us
       `logs\settings-*.txt` with one of `jaxe.ps1` for the same settings.
 - [ ] Type `JAXE_LOG=C:\x` into Advanced switches: one question from Windows at Enter, none while typing. *Cancel* takes
       it back.
+- [ ] Pick FSR or XeSS after native TAA, then change TAA in F10. Check the next start and reverse the order of edits.
 - [ ] Change settings in F10 and end the game: the launcher takes them over. Restart from F10: the window follows the new
       game, without a crash question.
 - [ ] Set the engine to *RX 6000 build* and play. A DualSense: the notes list `JAXE_SDL_PATH`.
 - [x] `-NoGui -PreviewLaunch` in a command prompt, Windows PowerShell and PowerShell 7: output, waiting and exit codes.
       `-NoGui -Benchmark` and `-NoGui -PortableSave Export` once each.
 - [ ] `start "" /wait jaxe-launcher.exe -NoGui` with the game, `-Tune 60`, and a start from a shortcut.
+- [ ] During Auto Tune, bring the window forward and cancel a step. Check that the job stops.
 - [ ] Tune at 60 fps from Play: the game closes after each step; check the report, the saved settings and *Undo*. Close
       the launcher during a step. Run the benchmark, and cancel one.
 - [ ] During a step of Tune and during the benchmark the launcher is in the task bar and the game keeps the focus.
@@ -301,6 +316,11 @@ in place of the engine. The rest needs the real game, a mouse, or another PC. Us
 - [ ] Saves: after playing, *Restore Save Backup* shows for each story slot what the game's load menu shows: title,
       completion, time (in local time) and which one is the autosave. Add an empty folder `SARC0009~x` to the account's
       folder: Play still makes a backup, which is listed, and the game starts.
+- [ ] In Mods, try PandaMart with a mods-only release and VISE 0.9.7, then v8 with 0.9.8. Check the phone shop,
+      saved settings and the warning for an old phone DLL. Try Vice Hustling with and without Luau. Compare the deployed
+      versions in Save Logs. Lock a VISE loader and check multiplayer stops, then release it and retry.
+- [ ] Play WKTT with the bundled Spotify Radio v1.9.4 and VISE. After a Windows download block, restart and check
+      there is no automatic retry until a manual replacement succeeds.
 - [ ] Mods: update each add-on; the game must be closed for it. Switch between both launchers with VISE, Kerosene,
       multiplayer and mods on: neither downloads or replaces anything again. *Update DirectX* changes the version of
       `bin\D3D12\D3D12Core.dll`.
@@ -362,6 +382,8 @@ in place of the engine. The rest needs the real game, a mouse, or another PC. Us
 **Updates**, with a test release
 
 - [x] End the launcher at each step of an update and start it again: the old version or the new one, never a mix.
+- [ ] Update a packaged install with an old stock shortcut. Check it opens the CMD, a custom shortcut stays unchanged
+      and the new launcher restarts.
 - [ ] Switch to an older version and back. The launcher starts again each time, and `.jaxe-update` is gone after a moment.
 - [ ] Hold `bin\jaxe.exe` open and update: the previous version comes back.
 
@@ -479,8 +501,6 @@ What the player can notice, or what matters when both launchers work on one inst
   exported files, as `jaxe.ps1` has it. It counts as Off here, also when its files are still there; the row and Play say
   so. `tools/sync.mjs` leaves the choice and its texts out. *Mochi* through AMD-NR comes from another repository and
   stays.
-- **Desktop shortcut.** The first start leaves a `jaxe.lnk` alone that opens another install which is still there.
-  `jaxe.ps1` replaces it. *Create Desktop Shortcut* replaces it in both.
 - **Updates** restart this launcher. An interrupted one is taken back or finished at its next start.
 - **Redline**: the window has a new look, in all seven colours. The one of `jaxe.ps1` stays as *Legacy* under *Theme* on
   *System*. The choice is not in `jaxe.ini`, which `jaxe.ps1` would drop it from; it counts for every install on the PC.
