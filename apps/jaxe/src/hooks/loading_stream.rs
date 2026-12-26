@@ -23,42 +23,42 @@ pub(crate) unsafe fn install(hash: &str, image: &jaxe_loader::LoadedImage) {
         tracing::warn!("hook: loading stream cleanup differs from the supported build");
         return;
     }
-    let stub = wait_stub(wait, cleanup);
+    let stub = wait_stub(wait);
+    let tail = failed_wait_branch(at, cleanup);
     // SAFETY: the matched block has no interior branch targets. The stub
     // preserves the original wait's ABI and shadow space. On failure it
-    // returns to the producer's verified epilogue, which restores its frame.
-    match unsafe { jaxe_loader::call_stub(at, &hook.wait_code, &stub) } {
+    // branches from title code to the verified epilogue, restoring its frame.
+    match unsafe { jaxe_loader::call_stub_with_tail(at, &hook.wait_code, &stub, &tail) } {
         Ok(()) => tracing::info!("hook: loading stream defers batches after a failed slot wait"),
         Err(e) => tracing::warn!("hook: leaving the loading stream unchanged: {e}"),
     }
 }
 
-// The extra call made by call_stub puts its return address above the
-// producer's frame. On timeout, redirect just that return to the original
-// epilogue before any batch has been made. Any pending refresh request
-// survives for a later retry. A negative index has no slot to acquire.
-fn wait_stub(wait: usize, cleanup: usize) -> Vec<u8> {
+// Keep each call paired with its own return. The title-side conditional
+// branch skips batch creation on failure. Negative indices have no slot.
+fn wait_stub(wait: usize) -> Vec<u8> {
     let mut code = vec![
         0x85, 0xC9, // test ecx, ecx (stream index)
-        0x78, 0x28, // js unregistered
+        0x78, 0x15, // js unregistered
         0x48, 0x83, 0xEC, 0x28, // Win64 shadow space and call alignment
         0x48, 0xB8, // mov rax, wait
     ];
     code.extend_from_slice(&(wait as u64).to_le_bytes());
     code.extend_from_slice(&[
         0xFF, 0xD0, // call rax
-        0x84, 0xC0, // test al, al
-        0x75, 0x0F, // jnz done
-        0x48, 0xB8, // mov rax, cleanup
-    ]);
-    code.extend_from_slice(&(cleanup as u64).to_le_bytes());
-    code.extend_from_slice(&[
-        0x48, 0x89, 0x44, 0x24, 0x28, // mov [rsp+40], rax (return address)
-        0x48, 0x83, 0xC4, 0x28, // done: restore stack
-        0xC3, // ret
-        0x31, 0xC0, // unregistered: xor eax, eax, as the original wait
+        0x48, 0x83, 0xC4, 0x28, // restore stack
+        0xC3, // ret to the title-side branch
+        0xB0, 0x01, // unregistered: mov al, 1, continue without waiting
         0xC3,
     ]);
+    code
+}
+
+fn failed_wait_branch(at: usize, cleanup: usize) -> [u8; 8] {
+    let delta = i32::try_from(cleanup as i64 - (at + 13) as i64)
+        .expect("loading cleanup must be in the same function");
+    let mut code = [0x84, 0xC0, 0x0F, 0x84, 0, 0, 0, 0]; // test al, al; jz cleanup
+    code[4..].copy_from_slice(&delta.to_le_bytes());
     code
 }
 
@@ -81,7 +81,7 @@ mod tests {
     #[test]
     fn failed_slot_wait_defers_production_and_success_resumes_it() {
         // Use the producer's Win64 frame shape. Returning 1 represents reaching
-        // batch creation. The failure path returns directly through cleanup.
+        // batch creation. The failure path branches through cleanup and returns zero.
         // SAFETY: this test owns and initializes the executable page and runs
         // only its own fixture. Its functions obey the system ABI.
         unsafe {
@@ -116,10 +116,18 @@ mod tests {
             WAIT_CALLS.store(0, Ordering::Relaxed);
             assert_eq!(produce(0), 1, "original producer continues on timeout");
             assert_eq!(WAIT_CALLS.load(Ordering::Relaxed), 1);
-            let stub = super::wait_stub(wait, cleanup);
-            jaxe_loader::call_stub(site, &old, &stub).unwrap();
+            let stub = super::wait_stub(wait);
+            let tail = super::failed_wait_branch(site, cleanup);
+            // Reject oversized tails without altering the original site.
+            let before = std::slice::from_raw_parts(site as *const u8, old.len()).to_vec();
+            assert!(jaxe_loader::call_stub_with_tail(site, &old, &stub, &[0x90; 9]).is_err());
+            assert_eq!(
+                std::slice::from_raw_parts(site as *const u8, old.len()),
+                before
+            );
+            jaxe_loader::call_stub_with_tail(site, &old, &stub, &tail).unwrap();
             for _ in 0..300 {
-                assert_eq!(produce(0), cleanup, "failed wait reached batch creation");
+                assert_eq!(produce(0) as u8, 0, "failed wait reached batch creation");
             }
             assert_eq!(WAIT_CALLS.load(Ordering::Relaxed), 301);
             WAIT_RESULT.store(1, Ordering::Relaxed);
@@ -179,13 +187,10 @@ mod tests {
             assert_eq!(&after[..8], &before[..8]);
             assert_eq!(&after[21..], &before[21..]);
             assert_eq!(after[8], 0xE8);
-            assert_eq!(&after[13..21], &[0x90; 8]);
+            assert_eq!(&after[13..21], &super::failed_wait_branch(at, cleanup));
             let delta = i32::from_le_bytes(after[9..13].try_into().unwrap());
             let stub = (at + 5).wrapping_add_signed(delta as isize);
-            let expected = super::wait_stub(
-                image.code_address(hook.wait).unwrap(),
-                image.code_address(hook.cleanup).unwrap(),
-            );
+            let expected = super::wait_stub(image.code_address(hook.wait).unwrap());
             assert_eq!(
                 std::slice::from_raw_parts(stub as *const u8, expected.len()),
                 expected
