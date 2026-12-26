@@ -2002,6 +2002,32 @@ fn decode_bc6_with(
 mod tests {
     use super::*;
 
+    // Run in separate release processes with JAXE_BC7_PACKED unset, 0 and 1.
+    // The extra block exceeds the 4 MiB library limit even without AVX-512.
+    #[cfg(target_arch = "x86_64")]
+    #[test]
+    #[ignore = "BC7 strip timing and byte comparison on the host CPU"]
+    fn large_bc7_strip_matches_library_and_reports_dispatch() {
+        let t = Tables::parse_with(BUILTIN, false).unwrap();
+        let fast = t.fast.as_ref().unwrap();
+        let blocks = 262_145;
+        let (src, _) = fast_bcpack::encode::synthetic(Mode::Bc7, 1217, blocks, 128, fast);
+        let mut out = vec![0; blocks * 16];
+        FAST_HITS.set(0);
+        let start = std::time::Instant::now();
+        decode(7, &src, &mut out, &t).unwrap();
+        let elapsed = start.elapsed();
+        assert_eq!(FAST_HITS.get(), 0);
+        let reference = fast_bcpack::decode_chunk(Mode::Bc7, &src, blocks, fast).unwrap();
+        assert!(out == reference.blocks);
+        eprintln!(
+            "BC7 blocks={blocks} packed={} wide={} ns/block={:.2}",
+            avx2::packed_enabled(),
+            avx2::wide_enabled(),
+            elapsed.as_nanos() as f64 / blocks as f64
+        );
+    }
+
     #[test]
     fn small_bc7_uses_compatible_fast_tables_and_falls_back_without_them() {
         let mut t = Tables::parse_with(BUILTIN, false).unwrap();
