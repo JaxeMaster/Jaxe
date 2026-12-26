@@ -445,6 +445,7 @@
   "msg.commitLimit": "Windows reached its memory commit limit (error 1455). Close other applications and check available disk space and paging file settings before retrying.",
   "msg.commitRequest": "Windows refused {0} bytes for streamed data. A later allocation of {1} bytes failed.",
   "msg.commitSample": "System commit near the refusal was {0:F1} of {1:F1} MiB.",
+  "msg.compileCanceled": "Shader compilation was canceled. The compiler did not start.",
   "msg.crashRetry": "You can retry or save the logs to your desktop.",
   "msg.crashSaveFailed": "Save the logs to your desktop instead?",
   "msg.crashSend": "The game closed unexpectedly.\n\nSend a crash report to the developers? It includes PC details and, when available, recent logs and settings. These can show your mission and location. User and PC names and network addresses are removed.",

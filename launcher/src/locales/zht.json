@@ -193,6 +193,7 @@
   "msg.commitLimit": "Windows 已達記憶體認可上限（錯誤 1455）。請關閉其他應用程式，檢查可用磁碟空間和分頁檔設定，然後重試。",
   "msg.commitRequest": "Windows 拒絕了串流載入資料所需的 {0} 位元組記憶體要求。之後配置 {1} 位元組記憶體失敗。",
   "msg.commitSample": "要求遭拒時，系統已認可約 {0:F1} MiB，上限為 {1:F1} MiB。",
+  "msg.compileCanceled": "已取消著色器編譯。編譯器未啟動。",
   "msg.deleteAddon": "停用 {0} 並刪除其已安裝的檔案？",
   "msg.deleteMod": "將此檔案移至資源回收筒？啟動遊戲時可能會還原受管理的模組。",
   "msg.enhancedBarriers": "Jaxe 需要 Direct3D 12 增強型屏障。請更新顯示卡驅動程式或選擇相容的顯示卡，再重新啟動 Jaxe。",

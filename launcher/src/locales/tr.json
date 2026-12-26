@@ -419,6 +419,7 @@
   "msg.commitLimit": "Windows bellek ayırma sınırına ulaştı (hata 1455). Diğer uygulamaları kapatın ve boş disk alanı ile disk belleği dosyası ayarlarını kontrol edin.",
   "msg.commitRequest": "Windows veri akışı için {0} baytlık isteği reddetti. Ardından {1} baytlık bellek ayırma işlemi başarısız oldu.",
   "msg.commitSample": "İsteğin reddedildiği sırada sistem {1:F1} MiB sınırının yaklaşık {0:F1} MiB kadarını kullanıyordu.",
+  "msg.compileCanceled": "Gölgelendirici derlemesi iptal edildi. Derleyici başlatılmadı.",
   "msg.crashRetry": "Yeniden deneyebilir veya günlükleri masaüstüne kaydedebilirsin.",
   "msg.crashSaveFailed": "Günlükler masaüstüne kaydedilsin mi?",
   "msg.crashSend": "Oyun beklenmedik biçimde kapandı.\n\nGeliştiricilere bir çökme raporu gönderilsin mi? Rapor, bilgisayar bilgilerini ve varsa son günlükleri ve ayarları içerir. Görev ve konum görünebilir. Kullanıcı adı, bilgisayar adı ve ağ adresleri kaldırılır.",

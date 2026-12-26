@@ -193,6 +193,7 @@
   "msg.commitLimit": "Windows alcanzó el límite de memoria comprometida (error 1455). Cierra otras aplicaciones y comprueba el espacio libre en disco y la configuración del archivo de paginación antes de volver a intentarlo.",
   "msg.commitRequest": "Windows rechazó una solicitud de {0} bytes para la carga de datos. Después falló otra asignación de {1} bytes.",
   "msg.commitSample": "En ese momento, la memoria comprometida del sistema era de {0:F1} de {1:F1} MiB.",
+  "msg.compileCanceled": "Se canceló la compilación de sombreadores. El compilador no se inició.",
   "msg.deleteAddon": "¿Desactivar {0} y eliminar sus archivos instalados?",
   "msg.deleteMod": "¿Enviar el archivo a la Papelera? Los mods gestionados pueden volver al jugar.",
   "msg.enhancedBarriers": "Jaxe requiere barreras mejoradas de Direct3D 12. Actualiza el controlador gráfico o selecciona una GPU compatible y reinicia Jaxe.",

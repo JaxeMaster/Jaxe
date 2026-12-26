@@ -39,6 +39,14 @@ pub fn compiling() -> Option<u32> {
 
 /// `Start-Compile`: prepares the shaders the engine knows, with progress.
 pub fn compile(ctx: &Arc<Ctx>, ui: &dyn Ui) -> Done {
+    compile_with(ctx, ui, Command::spawn)
+}
+
+fn compile_with(
+    ctx: &Arc<Ctx>,
+    ui: &dyn Ui,
+    spawn: impl FnOnce(&mut Command) -> io::Result<Child>,
+) -> Done {
     if !super::idle() {
         return Err(text!("shaders.closeGame").into());
     }
@@ -60,7 +68,7 @@ pub fn compile(ctx: &Arc<Ctx>, ui: &dyn Ui) -> Done {
             None
         }
     };
-    let code = run(ctx, ui, command, logs.as_ref())?;
+    let code = run(ctx, ui, command, logs.as_ref(), spawn)?;
     if let (Some(logs), Some(code)) = (&logs, code) {
         logs.finish(code);
     }
@@ -127,7 +135,13 @@ fn command(ctx: &Ctx, hardware: &Hardware, settings: &Settings, engine: &Path) -
 }
 
 /// Starts the compiler and follows it. `None` when the launcher closes before it is done.
-fn run(ctx: &Ctx, ui: &dyn Ui, mut command: Command, logs: Option<&Logs>) -> Done<Option<i32>> {
+fn run(
+    ctx: &Ctx,
+    ui: &dyn Ui,
+    mut command: Command,
+    logs: Option<&Logs>,
+    spawn: impl FnOnce(&mut Command) -> io::Result<Child>,
+) -> Done<Option<i32>> {
     match logs {
         Some(logs) => {
             command.stdout(File::create(logs.path("log"))?);
@@ -135,9 +149,17 @@ fn run(ctx: &Ctx, ui: &dyn Ui, mut command: Command, logs: Option<&Logs>) -> Don
         }
         None => in_console(&mut command),
     }
-    let mut child = command
-        .spawn()
-        .map_err(|e| text!("shaders.notStarted", &e))?;
+    #[cfg(windows)]
+    const CANCELLED_HRESULT: i32 = 0x8007_04C7_u32 as i32;
+    let mut child = match spawn(&mut command) {
+        Ok(child) => child,
+        #[cfg(windows)]
+        Err(error) if matches!(error.raw_os_error(), Some(1223 | CANCELLED_HRESULT)) => {
+            ui.say(Kind::Info, vec![text!("msg.compileCanceled")]);
+            return Err(Stop::Cancelled);
+        }
+        Err(error) => return Err(text!("shaders.notStarted", &error).into()),
+    };
     let _running = Running::new(child.id());
     let log = logs.map(|logs| logs.path("log"));
     let mut told = String::new();
@@ -354,6 +376,40 @@ mod tests {
         assert_eq!(commit_part(&short, failed), "");
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn download_marker_and_cancellation_survive_a_refused_compiler_start() {
+        use crate::ui::Script;
+        let t = testing::ctx("marked-compiler");
+        let engine = t.file("jaxe/bin/jaxe.exe", "inert");
+        testing::marker::mark(&engine);
+        for code in [5, 1223, 0x8007_04c7_u32 as i32] {
+            let ui = Script::default();
+            let mut attempted = false;
+            let result = compile_with(&t.ctx, &ui, |command| {
+                attempted = true;
+                assert_eq!(command.get_program(), engine);
+                assert_eq!(command.get_args().next().unwrap(), "precompile");
+                Err(io::Error::from_raw_os_error(code))
+            });
+            assert!(attempted);
+            testing::marker::check(&engine);
+            if code == 5 {
+                let Err(Stop::Failed(lines)) = result else {
+                    panic!("expected access error")
+                };
+                assert_eq!(lines[0].key, "shaders.notStarted");
+                assert!(ui.told().is_empty());
+            } else {
+                assert_eq!(result, Err(Stop::Cancelled));
+                assert_eq!(
+                    ui.told(),
+                    ["Shader compilation was canceled. The compiler did not start."]
+                );
+            }
+        }
+    }
+
     mod with_an_engine {
         use std::sync::atomic::Ordering;
         use std::time::Instant;
@@ -519,7 +575,13 @@ mod tests {
             let t = install("compile-no-log", "", "");
             t.file("jaxe/logs", "a file in the way");
             let ui = Script::default();
-            compile(&t.ctx, &ui).unwrap();
+            compile_with(&t.ctx, &ui, |command| {
+                // Keep the console fallback invisible during tests.
+                #[cfg(windows)]
+                std::os::windows::process::CommandExt::creation_flags(command, 0x0800_0000);
+                command.spawn()
+            })
+            .unwrap();
             assert_eq!(
                 ui.told(),
                 [

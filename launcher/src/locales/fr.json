@@ -193,6 +193,7 @@
   "msg.commitLimit": "Windows a atteint sa limite de mémoire engagée (erreur 1455). Fermez les autres applications et vérifiez l’espace disque libre et les paramètres du fichier d’échange avant de réessayer.",
   "msg.commitRequest": "Windows a refusé une demande de {0} octets pour le chargement de données. Une allocation ultérieure de {1} octets a échoué.",
   "msg.commitSample": "Au moment du refus, le système avait engagé environ {0:F1} sur {1:F1} Mio.",
+  "msg.compileCanceled": "La compilation des shaders a été annulée. Le compilateur n’a pas démarré.",
   "msg.deleteAddon": "Désactiver {0} et supprimer ses fichiers installés ?",
   "msg.deleteMod": "Mettre ce fichier à la corbeille ? Les mods gérés peuvent revenir au lancement.",
   "msg.enhancedBarriers": "Jaxe nécessite les barrières améliorées de Direct3D 12. Mettez à jour le pilote graphique ou sélectionnez un GPU compatible, puis relancez Jaxe.",

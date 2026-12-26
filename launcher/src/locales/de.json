@@ -193,6 +193,7 @@
   "msg.commitLimit": "Windows hat das Limit für zugesicherten Speicher erreicht (Fehler 1455). Schließe andere Anwendungen und prüfe den freien Speicherplatz und die Einstellungen der Auslagerungsdatei vor dem nächsten Versuch.",
   "msg.commitRequest": "Windows hat eine Anforderung von {0} Byte zum Nachladen von Daten abgelehnt. Später schlug die Zuweisung von {1} Byte fehl.",
   "msg.commitSample": "Zum Zeitpunkt der Ablehnung waren etwa {0:F1} von {1:F1} MiB zugesichert.",
+  "msg.compileCanceled": "Die Shader-Kompilierung wurde abgebrochen. Der Compiler wurde nicht gestartet.",
   "msg.deleteAddon": "{0} deaktivieren und installierte Dateien löschen?",
   "msg.deleteMod": "Datei in den Papierkorb verschieben? Verwaltete Mods können beim Start zurückkehren.",
   "msg.enhancedBarriers": "Jaxe benötigt erweiterte Barrieren für Direct3D 12. Aktualisiere den Grafiktreiber oder wähle eine kompatible GPU aus und starte Jaxe neu.",
