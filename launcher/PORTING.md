@@ -459,9 +459,9 @@ What the player can notice, or what matters when both launchers work on one inst
   bytes of the save. `jaxe.ps1` shows the names of the slots, and so does this launcher for a save that does not say.
 - **Stricter with what comes from outside.** Zips with links, names twice, names outside the folder or too much in them
   are refused, and so are multiplayer files without a checksum. Links inside imported saves are refused.
-- **Advanced switches** that name a file, a folder or an address are saved with Enter or on leaving the box, after a
-  question in a dialog of Windows. The engine loads what they name, and the window alone must not be able to set them.
-  They are saved by themselves, after the other changes, so a "no" takes nothing else back; Play does not start then.
+- **Advanced switches** that name a file, a folder or an address need confirmation in a Windows dialog. Press Enter
+  or F5, or leave the box to finish editing. A partial name, an empty assignment or a single letter that could start
+  a drive path waits too. Cancelling stops Play and keeps the last saved value. Other settings save first.
 - **During a start** the settings are locked, as in `jaxe.ps1`. What the other launcher saves meanwhile counts for the
   next start.
 - **Benchmark** is part of the launcher, not of a hidden script, so *Cancel* ends it. `-NoGui -Benchmark` returns when
@@ -480,7 +480,8 @@ What the player can notice, or what matters when both launchers work on one inst
   has some of those, such as `JAXE_CACHE_DIR`. It only reads: a folder from before the report shows the lines of its
   `result.txt`. The run that this launcher is at is not listed until it is scored; one of another launcher is, as never
   scored.
-- **Tune** saves only its own settings, and *Undo* takes them back.
+- **Tune** saves only its own settings, and *Undo* takes them back. When the report opens, the progress bar shows
+  the outcome, including when a step ended early.
 - **During Tune and the benchmark** the window goes into the task bar and is not hidden, as `Invoke-Tune` hides it:
   *Cancel* is in the window only. It takes the focus from nothing; the player who wants to give up brings it to the
   front. The dock names the step, how many there are at most, and what it is doing. An ordinary Play hides the window
