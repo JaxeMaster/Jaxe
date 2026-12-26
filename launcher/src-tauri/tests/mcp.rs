@@ -375,6 +375,8 @@ fn a_client_with_a_session_is_served_from_start_to_end() {
 
 #[test]
 fn every_tool_answers_at_its_level_and_is_refused_below_it() {
+    // At Play level stop_game would also stop a different test's stand-in.
+    let _alone = with_an_engine::alone();
     let probe = r#"[ "$1" = gpu-probe ] && printf 'JAXE_DXGI\tdiscrete\t1002:7550\t16311\tyes\tAMD Radeon RX 9070 XT\nJAXE_VK\tdiscrete\t1.4.309\tAMD 25.9.1\nJAXE_GPU\tfull\t16368\t16311\tyes\tAMD Radeon RX 9070 XT\n'"#;
     let install = Install::new("levels", probe);
     let before = install.ini();
@@ -418,6 +420,7 @@ fn every_tool_answers_at_its_level_and_is_refused_below_it() {
         let changed = install.ini() != before;
         assert_eq!(changed, at >= 1);
         let _ = may("reset_settings", &json!({ "keys": ["FrameRate"] }), 1);
+        with_an_engine::wait_for_no_game();
         let stopped = may("stop_game", &json!({}), 2);
         assert!(stopped.is_err(), "it does not run");
         if at < 2 {
@@ -566,7 +569,7 @@ mod with_an_engine {
 
     use super::*;
 
-    fn alone() -> MutexGuard<'static, ()> {
+    pub(super) fn alone() -> MutexGuard<'static, ()> {
         static ONE: Mutex<()> = Mutex::new(());
         ONE.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -618,6 +621,10 @@ mod with_an_engine {
         }
     }
 
+    pub(super) fn wait_for_no_game() {
+        wait_for("no other game runs on this PC", || engines() == 0);
+    }
+
     #[test]
     fn a_ping_and_a_cancellation_do_not_wait_for_a_slow_tool() {
         let _alone = alone();
@@ -660,7 +667,7 @@ mod with_an_engine {
         let install = Install::new("play", does(engine, steps));
         let root = install.dir.join("jaxe");
         let game = root.join("bin/jaxe.exe");
-        wait_for("no other game runs on this PC", || engines() == 0);
+        wait_for_no_game();
         let mut server = install.server("Play");
         let started = server.data("start_game", json!({}));
         assert_eq!(started["state"], "running", "{started}");
@@ -723,7 +730,7 @@ mod with_an_engine {
     #[test]
     fn a_start_that_cannot_be_says_what_is_missing() {
         let _alone = alone();
-        wait_for("no other game runs on this PC", || engines() == 0);
+        wait_for_no_game();
         let install = Install::new("missing", "exit 1");
         fs::remove_file(install.dir.join("game/Game.exe")).unwrap();
         let mut server = install.server("Play");
