@@ -46,7 +46,16 @@ $Rx6000Sha = '2C0AABCA62C44169E2B4016985F795810D4C69D9E993C1D6DCDE1AE9C1F79C8A'
 # on RX 6000 Auto once engine 3 is installed (2026-12-17, user: newest engine by default); the old exe only when
 # picked or while the engine download is missing.
 function Test-WantOldEngine($hw, $s) { -not $s.Contains('_Bench') -and ($s.Engine -eq 'RX 6000 build' -or ($s.Engine -ne 'Newest' -and $hw.Gen -eq 'RDNA2')) }
-function Test-Rx6000Package($hw, $s) { (Test-WantOldEngine $hw $s) -and (Test-Path -LiteralPath $ExeRx6000) }
+function Test-Rx6000Package($hw, $s, $Directory = $Bin) {
+    if (!(Test-WantOldEngine $hw $s) -or ![IO.File]::Exists((Join-Path $Directory 'jaxe-rx6000.exe'))) { return $false }
+    # An interrupted install can leave the exe and stamp without any shaders.
+    $folder = Join-Path $Directory 'shader-replace-rx6000'
+    if (![IO.Directory]::Exists($folder)) { return $false }
+    try {
+        $files = [IO.Directory]::EnumerateFiles($folder, '*.dxil').GetEnumerator()
+        try { return $files.MoveNext() } finally { $files.Dispose() }
+    } catch { return $false }
+}
 # The old executable runs only when picked, or on RX 6000 Auto while the current RX 6000 shader package is missing.
 function Test-OldEngine($hw, $s) {
     if (!(Test-Rx6000Package $hw $s)) { return $false }
@@ -56,23 +65,33 @@ function Test-OldEngine($hw, $s) {
     return $true
 }
 function Use-Engine($hw, $s) {
-    $stale = -not (Test-Path -LiteralPath $ExeRx6000) -or -not (Test-Path -LiteralPath $Rx6000Stamp) -or ([IO.File]::ReadAllText($Rx6000Stamp).Trim() -ne $Rx6000Ver)
-    if ((Test-WantOldEngine $hw $s) -and $stale) {
+    if ((Test-WantOldEngine $hw $s) -and (!(Test-Rx6000Package $hw $s) -or
+        ![IO.File]::Exists($Rx6000Stamp) -or [IO.File]::ReadAllText($Rx6000Stamp).Trim() -ne $Rx6000Ver)) {
         foreach ($url in $Rx6000Urls) {
             $tmp = Join-Path $env:TEMP "jaxe-rx6000-$(Get-Random)"
             try {
                 $x = Invoke-Background $LargeZipFetch @($url, $Rx6000Sha, $tmp, 240) 300
-                if ($x -and "$x" -notlike 'err:*' -and $x -ne 'hash mismatch' -and (Test-Path -LiteralPath (Join-Path $x 'jaxe-rx6000.exe'))) {
-                    Remove-Item -LiteralPath (Join-Path $Bin 'shader-replace-rx6000') -Recurse -Force -ErrorAction SilentlyContinue
-                    Copy-Item -Path (Join-Path $x '*') -Destination $Bin -Recurse -Force
+                if (!$x -or "$x" -like 'err:*' -or $x -eq 'hash mismatch' -or !(Test-Rx6000Package $hw $s $x)) { continue }
+                # Finish the copy on the target volume before replacing a usable package.
+                $stage = Join-Path $Bin ("rx6000-" + [guid]::NewGuid().ToString('N'))
+                try {
+                    [void][IO.Directory]::CreateDirectory($stage)
+                    Copy-Item -LiteralPath (Join-Path $x 'jaxe-rx6000.exe'), (Join-Path $x 'shader-replace-rx6000') -Destination $stage -Recurse -ErrorAction Stop
+                    $folder = Join-Path $Bin 'shader-replace-rx6000'
+                    Move-Item -LiteralPath (Join-Path $stage 'jaxe-rx6000.exe') -Destination $ExeRx6000 -Force -ErrorAction Stop
+                    if ([IO.Directory]::Exists($folder)) { Remove-Item -LiteralPath $folder -Recurse -Force -ErrorAction Stop }
+                    [IO.Directory]::Move((Join-Path $stage 'shader-replace-rx6000'), $folder)
                     [IO.File]::WriteAllText($Rx6000Stamp, $Rx6000Ver)
                     break
-                }
+                } finally { Remove-Item -LiteralPath $stage -Recurse -Force -ErrorAction SilentlyContinue }
             } catch { }
             finally { Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue }
         }
-        if (-not (Test-Path -LiteralPath $ExeRx6000)) {
-            Show-Msg "The RX 6000 engine could not be downloaded, so the newest engine starts this time.`nCheck the internet connection; the launcher tries again at the next Play." 'OK' 'Warning' | Out-Null
+        if (!(Test-Rx6000Package $hw $s)) {
+            $message = 'The RX 6000 package is incomplete. Jaxe will use the newest engine with standard shaders. Check your connection and free disk space. Play will retry the download.'
+            # Headless Play and Tune run before the language helpers are loaded.
+            if (Test-Path Function:\TL) { $message = TL 'msg.rx6000Package' $message }
+            Show-Msg $message 'OK' 'Warning' | Out-Null
         }
     }
     $script:Exe = Select-PlayEngine $hw $s
@@ -1799,7 +1818,7 @@ function Get-Launch($hw, $s, [switch]$ForGame, $Menus) {
     }
     # Steam Controller Support (PR 78, FrozenGlx): Steam Input's action layout (Steam must run; shows as Spacewar, app 480).
     if ($s.Controls -eq 'Steam Controller Support' -and -not $oldEngine) { $e.JAXE_INPUT_BACKEND = 'steam-controller-support' }
-    if (Test-Rx6000Package $hw $s) { $e.JAXE_SHADER_REPLACE = Join-Path $Bin 'shader-replace-rx6000' }
+    if ($rxPackage) { $e.JAXE_SHADER_REPLACE = Join-Path $Bin 'shader-replace-rx6000' }
     # Frame warp page (framewarp.rs): the scene turned by the mouse movement not yet read, at present time.
     if ($s.FwOn -eq 'On' -and -not $s.Contains('_Bench')) {
         $e.JAXE_FRAME_WARP = 1

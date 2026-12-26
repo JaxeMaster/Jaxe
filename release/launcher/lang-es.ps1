@@ -457,4 +457,5 @@ log.mods|EDICI\u00d3N DE LAUNCHER PERSONALIZADO (FRENTE A JAXE ORIGINAL)\n------
 tool.Copy Launch Info|Copiar info inicio
 tooldesc.Copy Launch Info|Copia al portapapeles tu GPU/VRAM detectada, el perfil activo, la resoluci\u00f3n, el escalador y las variables JAXE_* para diagnosticar problemas.
 msg.launchInfoCopied|\u00a1Informaci\u00f3n de inicio copiada al portapapeles!
+msg.rx6000Package|El paquete RX 6000 est\u00e1 incompleto. Jaxe usar\u00e1 el motor m\u00e1s reciente con los shaders est\u00e1ndar. Comprueba la conexi\u00f3n y el espacio disponible. La descarga se reintentar\u00e1 al iniciar el juego.
 '@

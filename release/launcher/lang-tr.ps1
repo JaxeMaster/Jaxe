@@ -1091,4 +1091,5 @@ release.verifyFailed|Paket do\u011frulanamad\u0131.
 release.extractFailed|Paket a\u00e7\u0131lamad\u0131.
 pkg.sdkReady|Bu Jaxe s\u00fcr\u00fcm\u00fc i\u00e7in gereken DirectX 12 Agility SDK {0} y\u00fcklendi ve do\u011fruland\u0131.
 pkg.sdkFailed|DirectX 12 Agility SDK {0} indirilemedi veya y\u00fcklenemedi. Ba\u011flant\u0131n\u0131 kontrol et, D3D12 klas\u00f6r\u00fcn\u00fc kullanan programlar\u0131 kapat ve DirectX'i G\u00fcncelle se\u00e7ene\u011fini tekrar dene.
+msg.rx6000Package|RX 6000 paketi eksik. Jaxe en yeni motoru standart g\u00f6lgelendiricilerle kullanacak. Ba\u011flant\u0131y\u0131 ve bo\u015f disk alan\u0131n\u0131 kontrol edin. Oyun tekrar ba\u015flat\u0131ld\u0131\u011f\u0131nda indirme yeniden denenecek.
 '@

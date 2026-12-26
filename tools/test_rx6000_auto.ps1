@@ -9,7 +9,7 @@ foreach ($helper in $ast.FindAll({param($n)
     $n.Name -in 'Test-WantOldEngine','Set-RadeonLighting','Test-RadeonLightingFiles','Set-LensEffects','Test-FlareEngine','Get-LensEffectsIssue','Test-Rx6000Package','Test-OldEngine','Select-PlayEngine','Set-StreamPolicy','Test-MeshGuardGpu',
         'Get-LinkedFrameGen','Set-UploadPolicy','Get-Launch','Set-ReflectionSettings','Resolve-AmdNrQuick','Get-Profile','Get-ProfileDisplay','Get-Series','Get-SeriesProfile',
         'Remove-Star','Get-GameResolution','Get-GameUltrawide','Get-GameQuality','Get-GameDisplay',
-        'Get-GameFsrVersion','Set-FrameGenKey','Get-ThemeHex','Set-GameSettings',
+        'Get-GameFsrVersion','Set-FrameGenKey','Get-ThemeHex','Set-GameSettings','Use-Engine',
         'Load-Settings','Save-Settings','Get-UserSwitches','Update-ProfileAdapter','Get-GpuGeneration'
 },$true)) { . ([scriptblock]::Create($helper.Extent.Text)) }
 foreach ($node in $ast.EndBlock.Statements) {
@@ -26,11 +26,15 @@ $ExeMain=Join-Path $Bin 'jaxe.exe'
 $ExeRx6000=Join-Path $Bin 'jaxe-rx6000.exe'
 $Rx6000Stamp=Join-Path $Bin 'jaxe-rx6000.ver'
 $Rx6000Ver='3'
+$shaders = Join-Path $Bin 'shader-replace-rx6000'
+$shader = Join-Path $shaders 'fixture.compute.dxil'
 $hw=@{Gen='RDNA2';VramGB=12;IsAMD=$true}
 $auto=@{Engine='Auto';StreamBudget='Auto'}
 try {
     if ((Select-PlayEngine $hw $auto) -ne $ExeMain) {throw 'No engine fallback'}
     New-Item -ItemType File -Path $ExeRx6000 | Out-Null
+    [void][IO.Directory]::CreateDirectory($shaders)
+    [IO.File]::WriteAllText($shader,'fixture')
     if ((Select-PlayEngine $hw $auto) -ne $ExeRx6000) {throw 'Missing stamp'}
     Set-Content $Rx6000Stamp '1'
     if ((Select-PlayEngine $hw $auto) -ne $ExeRx6000) {throw 'Stale stamp'}
@@ -53,6 +57,56 @@ try {
     $Defaults.StreamBudget = 'Auto'
     $hw.Threads = 24
     $hw.RamGB = 32
+    & {
+        $Rx6000Urls = @('fixture')
+        $calls = @{ Fetch=0; Warn=0 }
+        function Invoke-Background($task, $params) {
+            $calls.Fetch++
+            $out = Join-Path $params[2] 'x'
+            [void][IO.Directory]::CreateDirectory($out)
+            [IO.File]::WriteAllText("$out\jaxe-rx6000.exe",'download')
+            if ($complete) {
+                [void][IO.Directory]::CreateDirectory("$out\shader-replace-rx6000")
+                [IO.File]::WriteAllText("$out\shader-replace-rx6000\fixture.compute.dxil",'shader')
+            }
+            $out
+        }
+        function Show-Msg($message) {
+            if ($message -notmatch 'RX 6000') { throw 'Unexpected warning' }
+            $calls.Warn++
+        }
+        $complete = $false
+        Remove-Item -LiteralPath $shader
+        if (Test-Rx6000Package $hw $Defaults) { throw 'Empty shader directory accepted' }
+        Remove-Item -LiteralPath $shaders
+        Use-Engine $hw @{Engine='Newest'}
+        Use-Engine $hw @{Engine='Auto';_Bench=1}
+        if ($calls.Fetch -or $calls.Warn) { throw 'Tried to repair an unused package' }
+        foreach ($mode in 'Auto','RX 6000 build') {
+            $s = [ordered]@{}
+            foreach ($k in $Defaults.Keys) { $s[$k] = $Defaults[$k] }
+            $s.Engine = $mode
+            Use-Engine $hw $s
+            if ($Exe -ne $ExeMain -or (Get-Launch $hw $s -ForGame).Env.JAXE_SHADER_REPLACE) {
+                throw "Missing shaders selected for $mode"
+            }
+        }
+        if ($calls.Fetch -ne 2 -or $calls.Warn -ne 2 -or (Get-Item $ExeRx6000).Length) { throw 'Installed incomplete download or skipped retry' }
+        $complete = $true
+        Use-Engine $hw $Defaults
+        Use-Engine $hw $Defaults
+        if ($calls.Fetch -ne 3 -or $calls.Warn -ne 2 -or $Exe -ne $ExeMain -or
+            (Get-Launch $hw $Defaults -ForGame).Env.JAXE_SHADER_REPLACE -ne $shaders -or
+            (Get-Launch $hw $Defaults).Env.JAXE_SHADER_REPLACE -ne $shaders) { throw 'Repair failed or repeated' }
+        $s.Engine = 'Newest'
+        if ((Get-Launch $hw $s -ForGame).Env.JAXE_SHADER_REPLACE) { throw 'Newest used the optional shaders' }
+        $complete = $false
+        Set-Content $Rx6000Stamp '2'
+        Use-Engine $hw $Defaults
+        if ($Exe -ne $ExeRx6000 -or $calls.Warn -ne 2 -or !(Test-Path $shader) -or
+            (Get-Content $Rx6000Stamp) -ne '2') { throw 'Broken refresh replaced a usable rollback package' }
+        Set-Content $Rx6000Stamp $Rx6000Ver
+    }
     # Exercise the actual Play settings file across profile, explicit choices and rollback.
     & {
         $TitleId = 'vram-fixture'
@@ -528,6 +582,6 @@ try {
         ($launch.Cmd -join ' ') -notmatch '--card-budget 9216') { throw 'Extra lost priority' }
     'RX 6000 launch, test profile and rollback checks passed'
 } finally {
-    foreach ($file in $ExeRx6000,$Rx6000Stamp) { if (Test-Path -LiteralPath $file) {Remove-Item -LiteralPath $file} }
+    foreach ($file in $shader,$shaders,$ExeRx6000,$Rx6000Stamp) { if (Test-Path -LiteralPath $file) {Remove-Item -LiteralPath $file} }
     Remove-Item -LiteralPath $Bin
 }
