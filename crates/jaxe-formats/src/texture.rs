@@ -731,8 +731,14 @@ impl Layout {
             row_pitch,
             depth_pitch,
         )?;
+        if self.desc.swizzle == Swizzle::LINEAR {
+            self.walk_linear::<true>(&region, tiled, linear, row_pitch, depth_pitch);
+            return Ok(());
+        }
         #[cfg(target_arch = "x86_64")]
-        if fast_detile_enabled()
+        if !self.thick
+            && self.desc.swizzle.0 < 16
+            && fast_detile_enabled()
             && self.try_detile_avx2_validated(&region, tiled, linear, row_pitch, depth_pitch)
         {
             return Ok(());
@@ -1042,7 +1048,8 @@ impl Layout {
         Ok(())
     }
 
-    fn walk_validated<const DETILE: bool>(
+    #[inline]
+    fn walk_linear<const DETILE: bool>(
         &self,
         region: &ValidatedRegion<'_>,
         src: &[u8],
@@ -1052,18 +1059,31 @@ impl Layout {
     ) {
         let ValidatedRegion { m, first, depth, n } = *region;
         let bytes = m.width as usize * n;
-        if self.desc.swizzle == Swizzle::LINEAR {
-            for z in 0..depth {
-                let (s, _) = self.split(first + z);
-                let base = u64::from(s) * self.slice_size + m.offset;
-                for y in 0..m.height {
-                    let linear_row = z as usize * depth_pitch + y as usize * row_pitch;
-                    let tiled_row = base + u64::from(y) * u64::from(m.pitch) * n as u64;
-                    copy_run::<DETILE>(src, dst, tiled_row as usize, linear_row, bytes);
-                }
+        for z in 0..depth {
+            let (s, _) = self.split(first + z);
+            let base = u64::from(s) * self.slice_size + m.offset;
+            for y in 0..m.height {
+                let linear_row = z as usize * depth_pitch + y as usize * row_pitch;
+                let tiled_row = base + u64::from(y) * u64::from(m.pitch) * n as u64;
+                copy_run::<DETILE>(src, dst, tiled_row as usize, linear_row, bytes);
             }
+        }
+    }
+
+    fn walk_validated<const DETILE: bool>(
+        &self,
+        region: &ValidatedRegion<'_>,
+        src: &[u8],
+        dst: &mut [u8],
+        row_pitch: usize,
+        depth_pitch: usize,
+    ) {
+        if self.desc.swizzle == Swizzle::LINEAR {
+            self.walk_linear::<DETILE>(region, src, dst, row_pitch, depth_pitch);
             return;
         }
+        let ValidatedRegion { m, first, depth, n } = *region;
+        let bytes = m.width as usize * n;
         // The row and depth contribute one common base to every column, so
         // the same contiguous runs repeat on every row, including mip tails.
         thread_local! {

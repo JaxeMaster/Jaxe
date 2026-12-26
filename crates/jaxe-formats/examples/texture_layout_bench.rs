@@ -143,6 +143,7 @@ fn main() {
         ("RGBA8 127x63 64KB_D", 127, 63, 28, Swizzle::SW_64KB_D, 16_384),
         ("RGBA8 64x32 64KB_D", 64, 32, 28, Swizzle::SW_64KB_D, 65_536),
         ("RGBA8 128x64 64KB_D", 128, 64, 28, Swizzle::SW_64KB_D, 16_384),
+        ("RGBA8 64x32 LINEAR", 64, 32, 28, Swizzle::LINEAR, 65_536),
         ("BC7 2039x1979 64KB_S", 2039, 1979, 98, Swizzle::SW_64KB_S, 64),
         ("BC7 2039x1979 64KB_D", 2039, 1979, 98, Swizzle::SW_64KB_D, 64),
     ];
