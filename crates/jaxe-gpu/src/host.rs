@@ -111,6 +111,116 @@ fn shared_upload_timeline_on_graphics() {
     }
 }
 
+/// Run separately with JAXE_COPY_QUEUE_TILES and JAXE_COPY_ON_GRAPHICS set to
+/// each of 0 and 1. Simulate low headroom and elapsed idle time only.
+#[test]
+#[ignore = "isolated debug device with JAXE_D3D12_DEBUG=1"]
+fn geometry_remaps_order_uploads_across_the_first_compute_submission() {
+    use crate::queues::{COMPUTE, GRAPHICS};
+    use crate::sparse::{self, Class, Sparse};
+    use windows::Win32::Foundation::{CloseHandle, WAIT_OBJECT_0};
+
+    let h = host().expect("D3D12");
+    assert!(h.messages.is_some(), "debug layer required");
+    let on_copy = copy_queue_tiles() && !h.direct_uploads;
+    assert_eq!(h.copy_queue.as_raw() == h.queues[GRAPHICS].as_raw(), h.direct_uploads);
+    let mut submitted = h.submitted.lock().unwrap();
+    // As in Host::submit, keep tiles and ended buffers until the final fence.
+    assert_eq!(started(), finished());
+    let flight = STARTED.fetch_add(1, Ordering::AcqRel) + 1;
+    let startup_graphics = h.uploads_on_graphics();
+    let tile = D3D12_TILED_RESOURCE_TILE_SIZE_IN_BYTES as u64;
+    let buffer = Sparse::new(2 * tile, tile, D3D12_RESOURCE_STATE_COMMON, Class::Geometry)
+        .expect("reserved geometry buffer");
+    let a = buffer.span(0, tile).unwrap();
+    let b = buffer.span(tile, tile).unwrap();
+    sparse::send(h);
+    let initial = h.tiles_sent.load(Ordering::Relaxed);
+    assert_eq!(initial, 0, "fresh mappings need no graphics round trip");
+    h.signal(&mut submitted, COMPUTE).unwrap();
+    assert!(!h.uploads_on_graphics());
+
+    // Drop A. A copy to still-mapped B must also follow A's unmap on
+    // the same resource, even when no new tile map accompanies the copy.
+    drop(a);
+    let later = now_us() + 301_000_000;
+    sparse::send_at(h, later, || Some(0));
+    let after_unmap = h.tiles_waited.load(Ordering::Relaxed);
+    assert_eq!(after_unmap > initial, on_copy);
+    let (src, ptr) = h.upload_buffer(Pool::Upload, tile).unwrap();
+    let back = h.read_back_buffer(Pool::ReadBack, tile).unwrap();
+    // SAFETY: mapped for the entire tile, before any GPU use.
+    unsafe {
+        ptr.write_bytes(0x5a, tile as usize);
+        src.Unmap(0, None);
+    }
+    h.copy_send_same(flight, CopyClass::Pieces, buffer.resource(), &[(&src, 0, tile, tile)]);
+    let a = buffer.span(0, tile).unwrap();
+    sparse::send(h);
+    // Unmap A and map B on the same submission after B was unmapped earlier.
+    drop(b);
+    sparse::send_at(h, later + 2_000_000, || Some(0));
+    let b = buffer.span(tile, tile).unwrap();
+    drop(a);
+    sparse::send_at(h, later + 4_000_000, || Some(0));
+    assert_eq!(h.tiles_waited.load(Ordering::Relaxed) > after_unmap, on_copy);
+
+    h.copy_send_same(flight, CopyClass::Pieces, buffer.resource(), &[(&src, 0, tile, tile)]);
+    h.behind_copies(GRAPHICS);
+    let (lease, list) = h.small_list_of(crate::allocators::DIRECT).unwrap();
+    // SAFETY: the live span and all buffers stay owned through the final fence.
+    unsafe {
+        list.CopyBufferRegion(&back, 0, buffer.resource(), tile, tile);
+        list.Close().unwrap();
+    }
+    lease.closed();
+    let end = h
+        .send_lists(&mut submitted, GRAPHICS, &[Some(list.cast().unwrap())])
+        .unwrap();
+    // A new buffer after the first compute submission uses the same policy.
+    // Tear it down while its mappings may still be in flight.
+    let other = Sparse::new(tile, tile, D3D12_RESOURCE_STATE_COMMON, Class::Geometry).unwrap();
+    let other_span = other.span(0, tile).unwrap();
+    let before = h.copy_sent.load(Ordering::Acquire);
+    sparse::send(h);
+    assert_eq!(h.copy_sent.load(Ordering::Acquire) > before, on_copy);
+    drop(other_span);
+    drop(other);
+    sparse::send(h);
+    h.behind_copies(GRAPHICS);
+    let retired = h.signal(&mut submitted, GRAPHICS).unwrap();
+    assert!(retired > end);
+    // SAFETY: the graphics fence follows the copy and the readback.
+    unsafe {
+        let event = CreateEventW(None, false, false, None).unwrap();
+        h.fences[GRAPHICS]
+            .SetEventOnCompletion(retired, event)
+            .unwrap();
+        assert_eq!(WaitForSingleObject(event, 10000), WAIT_OBJECT_0);
+        CloseHandle(event).unwrap();
+        h.device.GetDeviceRemovedReason().unwrap();
+        let mut mapped = std::ptr::null_mut();
+        back.Map(0, None, Some(&mut mapped)).unwrap();
+        let got = std::slice::from_raw_parts(mapped.cast::<u8>(), tile as usize);
+        let mismatch = got.iter().position(|&x| x != 0x5a);
+        back.Unmap(0, None);
+        assert_eq!(mismatch, None, "first mismatched byte");
+    }
+    FINISHED.store(flight, Ordering::Release);
+    bury(flight);
+    let error = h.log_messages();
+    let first = h.first_validation_error.lock().unwrap().clone();
+    assert_eq!(first, None);
+    assert_eq!(error, None);
+    eprintln!(
+        "geometry copy_tiles={} on_copy={on_copy} startup_graphics={startup_graphics} graphics_fences={} copy_signals={}",
+        copy_queue_tiles(),
+        h.tiles_sent.load(Ordering::Relaxed),
+        h.copy_sent.load(Ordering::Relaxed)
+    );
+    drop(b);
+}
+
 /// Check the upload and paging paths on one isolated host, without a title.
 #[test]
 #[ignore = "requires a D3D12 device with asynchronous residency and an isolated host"]
@@ -276,10 +386,10 @@ pub(crate) struct Host {
     /// Per host queue, the value of `copy_fence` it was told to wait for
     /// last, or found reached ([`Host::behind_copies`]).
     copy_waited: Mutex<[u64; 2]>,
-    /// Signalled on the graphics queue behind each send that maps chunks
+    /// Signalled on graphics before copy-queue unmaps of chunks
     /// of the pieces' buffers ([`Host::geometry_tiles_sent`]): the last
     /// value signalled, and the value the copy queue was told to wait for
-    /// last ([`Host::copies_behind_tiles`]). Both under the submission lock.
+    /// last ([`Host::wait_copy_for_tiles`]). Both under the submission lock.
     tiles_fence: ID3D12Fence,
     tiles_sent: std::sync::atomic::AtomicU64,
     tiles_waited: std::sync::atomic::AtomicU64,
@@ -472,6 +582,28 @@ pub(crate) fn copy_on_graphics() -> bool {
             tracing::info!("JAXE_COPY_ON_GRAPHICS=1: routing host buffer/piece copies onto GRAPHICS queue");
         }
         on
+    })
+}
+
+pub(crate) fn parse_copy_queue_tiles(raw: Option<&str>) -> bool {
+    !matches!(
+        raw.map(|v| v.trim().to_ascii_lowercase()).as_deref(),
+        Some("0" | "off" | "false" | "no")
+    )
+}
+
+/// Whether `Class::Geometry` tile mappings run on the copy queue directly
+/// (`JAXE_COPY_QUEUE_TILES`, default on; `0` / `off` / `false` / `no` reverts
+/// to the graphics queue).
+pub(crate) fn copy_queue_tiles() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let requested = parse_copy_queue_tiles(std::env::var("JAXE_COPY_QUEUE_TILES").ok().as_deref());
+        tracing::info!(
+            requested,
+            "sparse: use the independent copy queue for geometry mappings and piece uploads when available (JAXE_COPY_QUEUE_TILES)"
+        );
+        requested
     })
 }
 
@@ -9809,7 +9941,7 @@ impl Host {
         });
     }
 
-    /// `JAXE_COPY_ON_GRAPHICS=1`: host buffer/piece uploads go on `queues[GRAPHICS]`
+    /// Graphics-routed buffer or piece uploads go on `queues[GRAPHICS]`
     /// rather than the separate SDMA `copy_queue`, eliminating the cross-queue
     /// WDDM fence waits (`behind_copies`). Ported from a community build.
     fn copy_send_on_graphics<'a, T: 'a>(
@@ -10006,7 +10138,7 @@ impl Host {
         });
     }
 
-    /// Whether uploads go on the graphics queue ([`copy_on_graphics`]): not once
+    /// Whether non-piece uploads go on the graphics queue ([`copy_on_graphics`]): not once
     /// the title has sent work to its compute queue. A copy on the graphics
     /// queue waits there for every compute flight, and every compute list after
     /// it for the graphics work ahead of it: the two queues took turns.
@@ -10081,7 +10213,15 @@ impl Host {
         }
         COPY_STATS[0].fetch_add(1, Ordering::Relaxed);
         COPY_STATS[if count == 1 { 1 } else { 2 }].fetch_add(count as u64, Ordering::Relaxed);
-        if !self.direct_uploads && self.uploads_on_graphics() {
+        // pieces_send submits a separate, homogeneous batch. Its writes must
+        // stay on the queue that owns the geometry mappings, even at startup
+        // and after the first compute submission (D3D12 message 1047).
+        let on_graphics = if matches!(get(0).0, CopyClass::Pieces) {
+            !copy_queue_tiles()
+        } else {
+            self.uploads_on_graphics()
+        };
+        if !self.direct_uploads && on_graphics {
             COPIES_ON_GRAPHICS.store(true, Ordering::Relaxed);
             self.copy_send_on_graphics(number, count, same_dest, get, to_res);
             return;
@@ -10427,16 +10567,8 @@ impl Host {
         );
     }
 
-    /// Host queue `queue` runs nothing sent to it from here on before the
-    /// copy queue has run everything sent to it so far ([`Host::copy_send`]):
-    /// the copy queue's fence signalled behind what it was sent since its
-    /// last signal, and a wait on the queue for that value, unless the
-    /// queue was told to wait for that much before or the fence has reached
-    /// it. Counted ([`COPY_WAITS`]) where the queue was not behind it yet.
-    /// Called under the submission lock, as [`Host::copy_send`] is; taken
-    /// under the lock of [`Host::copy_waited`], so that whatever any thread
-    /// sends to the queue after it returns is behind the copies.
-    fn behind_copies(&self, queue: usize) {
+    /// Publish copies and geometry mappings with one signal per pending batch.
+    fn signal_copies(&self) {
         if self.direct_uploads {
             return;
         }
@@ -10451,6 +10583,22 @@ impl Host {
             self.copy_sent.store(value, Ordering::Release);
             COPY_COUNTS[COPY_SIGNAL_COUNT].fetch_add(1, Ordering::Relaxed);
         }
+    }
+
+    /// Host queue `queue` runs nothing sent to it from here on before the
+    /// copy queue has run everything sent to it so far ([`Host::copy_send`]):
+    /// the copy queue's fence signalled behind what it was sent since its
+    /// last signal, and a wait on the queue for that value, unless the
+    /// queue was told to wait for that much before or the fence has reached
+    /// it. Counted ([`COPY_WAITS`]) where the queue was not behind it yet.
+    /// Called under the submission lock, as [`Host::copy_send`] is; taken
+    /// under the lock of [`Host::copy_waited`], so that whatever any thread
+    /// sends to the queue after it returns is behind the copies.
+    fn behind_copies(&self, queue: usize) {
+        if self.direct_uploads {
+            return;
+        }
+        self.signal_copies();
         let value = self.copy_sent.load(Ordering::Acquire);
         let mut waited = self.copy_waited.lock().unwrap_or_else(|e| e.into_inner());
         if value <= waited[queue] {
@@ -10473,18 +10621,9 @@ impl Host {
         crate::cardzones::behind(queue, crate::cardzones::WAIT_COPY);
     }
 
-    /// Ahead of submission `number`'s lists and of everything else of it:
-    /// the pieces' bytes waiting to go up (`crate::pieces`), on the copy
-    /// queue, as the title's pager puts its page mappings on a copy queue of
-    /// its own that nothing orders against its other queues. Every host
-    /// submission from this one on goes behind them
-    /// ([`Host::behind_copies`]).
-    ///
-    /// A piece's memory is a chunk of a reserved buffer, mapped on the
-    /// graphics queue (`crate::sparse`): the mappings of every chunk taken
-    /// so far go out first here, which holds those of every copy taken (a
-    /// piece takes its chunks before its bytes are queued), and the copy
-    /// queue goes behind them ([`Host::copies_behind_tiles`]).
+    /// Map every requested chunk before uploading the pieces that use it.
+    /// Their mappings and writes share a queue throughout the run. Consumers
+    /// on the host queues wait for independent copies through behind_copies.
     fn pieces_send(&self, number: u64) {
         let _zone = jaxe_tracy::zone!("pieces_send");
         let copies = crate::pieces::take();
@@ -10492,9 +10631,7 @@ impl Host {
             return;
         }
         crate::sparse::send(self);
-        if !self.uploads_on_graphics() {
-            self.copies_behind_tiles();
-        }
+        debug_assert!(copies.iter().all(|c| matches!(c.class, CopyClass::Pieces)));
         self.copy_send(number, &copies);
         crate::pieces::sent(&copies);
         // Until this submission has finished (it is counted started), whose
@@ -13005,8 +13142,8 @@ impl Host {
         }
     }
 
-    /// Tile mappings of reserved buffers (`crate::sparse`) go to the
-    /// graphics queue ahead of the submission's lists: `send` puts them on
+    /// Graphics-queue tile updates of reserved buffers (`crate::sparse`) go
+    /// ahead of the submission's lists: `send` puts them on
     /// the queue it is given. With `unmaps` (mappings taken out) the queue
     /// goes behind every compute flight in the air first
     /// ([`Host::graphics_send`]): a list that holds nothing of the tiles
@@ -13030,11 +13167,8 @@ impl Host {
         self.behind_copies(crate::queues::GRAPHICS);
     }
 
-    /// A send mapped chunks of the pieces' buffers on the graphics queue
-    /// (`crate::sparse::send`, under the submission lock): a fence of
-    /// their own is signalled behind them there, for the copy queue
-    /// ([`Host::copies_behind_tiles`]). The queues' own fences are left to
-    /// the submissions.
+    /// Publish the graphics and compute work that must finish before
+    /// the copy queue can remove tile mappings.
     pub(crate) fn geometry_tiles_sent(&self) {
         if self.direct_uploads {
             return;
@@ -13051,27 +13185,17 @@ impl Host {
         self.tiles_sent.store(value, Ordering::Relaxed);
     }
 
-    /// The copy queue runs nothing sent to it from here on before the
-    /// graphics queue has mapped every chunk of the pieces' buffers whose
-    /// mapping was sent to it so far: a wait on the copy queue for the mappings' fence,
-    /// unless it waits for that much already or the fence has reached it.
-    /// Under the submission lock, as the sends are. No queue waits for
-    /// what is sent after its own wait: the fence's signal is on the
-    /// graphics queue before this wait is on the copy queue, and a host
-    /// queue's wait for the copy queue ([`Host::behind_copies`]) is for a
-    /// signal the copy queue got before or gets behind this.
-    fn copies_behind_tiles(&self) {
-        if self.direct_uploads {
-            return;
+    /// Orders `copy_queue` behind `tiles_fence` reaching `value`, unless it
+    /// already waited for at least `value` or the fence has completed. Returns
+    /// `true` when an actual GPU queue wait was submitted.
+    fn wait_copy_for_tiles(&self, value: u64) -> bool {
+        if self.direct_uploads || value == 0 || value <= self.tiles_waited.load(Ordering::Relaxed) {
+            return false;
         }
-        let value = self.tiles_sent.load(Ordering::Relaxed);
-        if value <= self.tiles_waited.load(Ordering::Relaxed) {
-            return;
-        }
-        self.tiles_waited.store(value, Ordering::Relaxed);
+        self.tiles_waited.fetch_max(value, Ordering::Relaxed);
         // SAFETY: a plain query.
         if unsafe { self.tiles_fence.GetCompletedValue() } >= value {
-            return;
+            return false;
         }
         // SAFETY: our queue and a fence of ours, at a value whose signal is
         // on the graphics queue.
@@ -13081,6 +13205,7 @@ impl Host {
             ));
         }
         crate::pieces::copies_waited();
+        true
     }
 
     /// The uploads sent from here on go behind the last flight of each host
@@ -13104,6 +13229,22 @@ impl Host {
                 ));
             }
         }
+    }
+
+    /// Direct uploads share the graphics timeline for the life of the host.
+    pub(crate) fn independent_copy_queue(&self) -> bool {
+        !self.direct_uploads
+    }
+
+    /// Keep a buffer's mappings and unmaps on one queue. For unmaps the
+    /// preceding graphics signal also covers in-flight compute work.
+    pub(crate) fn copy_tiles_send(&self, send: impl FnOnce(&ID3D12CommandQueue)) -> bool {
+        debug_assert!(self.independent_copy_queue());
+        let waited = self.wait_copy_for_tiles(self.tiles_sent.load(Ordering::Relaxed));
+        crate::submitzones::host(|| send(&self.copy_queue));
+        COPIES_UNSIGNALLED.store(true, Ordering::Relaxed);
+        self.signal_copies();
+        waited
     }
 
     /// The copy queue runs the pieces' uploads sent from here on behind
@@ -14173,9 +14314,8 @@ impl Host {
         }
         drop(pending);
         SMALL_PARTS[1].fetch_add(ts1.elapsed().as_micros() as u64, Ordering::Relaxed);
-        // Tile mappings of reserved buffers (`crate::sparse`): the memory of
-        // what the lists of this submission and later ones use, on the
-        // graphics queue ahead of them.
+        // Map reserved buffers before the lists that can use them. Geometry
+        // mapped on an independent copy queue is covered by behind_copies.
         let ts2 = std::time::Instant::now();
         crate::sparse::send(self);
         SMALL_PARTS[2].fetch_add(ts2.elapsed().as_micros() as u64, Ordering::Relaxed);
