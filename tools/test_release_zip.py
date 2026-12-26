@@ -59,6 +59,22 @@ class ReleaseZip(unittest.TestCase):
     def test_slashes_extract_nested_files(self):
         self.assertEqual(self.check_layout("bin/jaxe.exe", "docs/café.txt"), 6)
 
+    def test_retired_radio_is_rejected_but_prone_is_allowed(self):
+        for member in ("preinstalled/AddSpotify.zip", "PREINSTALLED/addspotify.ZIP", "bin/mods/zSpotifyRadioTrial.dll",
+                       "preinstalled/SpotifyRadioBridgeCLI-v1.9.4.zip", "bin/mods/SpotifySpatialAudio.exe"):
+            with self.subTest(member=member), self.assertRaisesRegex(ValueError, "Spotify"):
+                self.check_layout("bin/jaxe.exe", member)
+        with self.assertRaisesRegex(ValueError, "Spotify"):
+            self.check_layout(launcher=b"Repo = 'Geovannisz/Spotify-Radio-Bridge'")
+        self.assertEqual(self.check_layout("bin/jaxe.exe", "preinstalled/AddProne.zip"), 6)
+
+    def test_player_zip_omits_root_guides_and_keeps_notices(self):
+        for guide in ("README.md", "AMD-lighting.md", "MemoryManagement.md", "rx6000.MD"):
+            with self.subTest(guide=guide), self.assertRaisesRegex(ValueError, "guide"):
+                self.check_layout("bin/jaxe.exe", guide)
+        self.assertEqual(self.check_layout("bin/jaxe.exe", "fast-bcpack-notices.md",
+                                           "optiscaler/Licenses/FidelityFX_v2_LICENSE.md"), 7)
+
     def test_old_vise_scripts_are_rejected(self):
         with self.assertRaisesRegex(ValueError, "vise-scripts"):
             self.check_layout("bin/jaxe.exe", "vise-scripts/autosave.luau")

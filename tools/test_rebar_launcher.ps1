@@ -128,8 +128,12 @@ if ($TestUi -or $ProbeExe) {
     $s = @{ Theme='Purple'; Language='English' }
     $script:i18n = @{ English=@{} }
     $source = $ast.Extent.Text
-    $start = $source.IndexOf('Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase')
+    . "$PSScriptRoot\..\release\launcher\native.ps1"
+    . "$PSScriptRoot\..\release\launcher\styles.ps1"
+    $start = $source.IndexOf('$script:uiSetting = $false')
+    if ($start -lt 0) { throw 'Missing launcher UI settings initialization' }
     $end = $source.IndexOf('# A folder from the Explorer-style picker', $start)
+    if ($end -lt 0) { throw 'Missing launcher UI setup boundary' }
     . ([scriptblock]::Create($source.Substring($start, $end - $start)))
     $script:barChip = New-RebarButton
     if ($barChip.IsEnabled) { throw 'Details enabled before probe' }

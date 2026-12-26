@@ -298,12 +298,6 @@ pub(crate) const CONTROLS: &[ControlMeta] = &[
         default_text: "G",
     },
     ControlMeta {
-        key: "AircraftFire",
-        label: "Aircraft fire weapons",
-        about: "Fire the aircraft's mounted weapons while piloting (right bumper).",
-        default_text: "Mouse1, Space",
-    },
-    ControlMeta {
         key: "OnFootHold",
         label: "menu.controls.on_foot.label",
         about: "menu.controls.on_foot.about",
@@ -369,7 +363,6 @@ AircraftPitchUp = Num5
 AircraftRollLeft = Num4
 AircraftRollRight = Num6
 AircraftGear = G
-AircraftFire = Mouse1, Space
 ";
 
 /// US-QWERTY scan codes of the letters used for layout-independent controls
@@ -643,7 +636,7 @@ pub(crate) fn forget_buttons() {
     forget_clicks();
 }
 
-/// Microseconds a press may wait for a poll, and a published one for the title.
+/// Maximum time in microseconds to keep a tap from its first observation through delivery.
 const TAP_US: u64 = 100_000;
 /// Microseconds a press polls saw may be ahead of its window message.
 const LATE_MESSAGE_US: u64 = 500_000;
@@ -723,11 +716,14 @@ impl Taps {
         }
         self.down = down;
         self.taps.retain_mut(|tap| {
+            // The first poll may itself be late. Publishing must not restart the timeout.
+            if now.saturating_sub(tap.pressed) >= TAP_US {
+                return false;
+            }
             let held = keys.contains(&tap.vk);
             match tap.published {
-                Some(at) if delivered >= at || now.saturating_sub(at) > TAP_US => return false,
+                Some(at) if delivered >= at => return false,
                 Some(_) => {}
-                None if now.saturating_sub(tap.pressed) > TAP_US => return false,
                 None if held || tap.released => tap.published = Some(now),
                 // Up already, with its message in flight.
                 None => return true,
@@ -884,6 +880,25 @@ fn a_tap_of_any_length_is_read_once_and_a_hold_is_not_repeated_or_prolonged() {
 }
 
 #[test]
+fn a_delayed_first_poll_does_not_restart_the_tap_timeout() {
+    let mut taps = Taps::new();
+    taps.event(b'X', true, 1_000);
+    taps.event(b'X', false, 2_000);
+    let mut keys = Vec::new();
+    taps.poll(&mut keys, 91_000, 0);
+    assert_eq!(keys, b"X");
+    keys.clear();
+    taps.poll(&mut keys, 103_000, 0);
+    assert!(keys.is_empty(), "the original tap timeout elapsed");
+
+    // Expiring a queued tap must never release a key that is still physically held.
+    keys.push(b'X');
+    taps.poll(&mut keys, 110_000, 0);
+    taps.poll(&mut keys, 220_000, 0);
+    assert_eq!(keys, b"X");
+}
+
+#[test]
 fn a_press_the_title_never_reads_expires() {
     let mut taps = Taps::new();
     let mut polled = |now, down: &[u8]| {
@@ -977,17 +992,16 @@ const ANALOG: [(&str, u8); 7] = [
 
 /// The aircraft controls and their default keys, in the order of [`Bindings::aircraft`] and the
 /// `AC_*` indices. They act only at a plane's or helicopter's controls (`native_mouse`).
-pub(super) const AIRCRAFT: [(&str, &[u8]); 10] = [
-    ("AircraftThrottleUp", &[b'W']),
-    ("AircraftThrottleDown", &[b'S']),
-    ("AircraftYawLeft", &[b'A']),
-    ("AircraftYawRight", &[b'D']),
+pub(super) const AIRCRAFT: [(&str, &[u8]); 9] = [
+    ("AircraftThrottleUp", b"W"),
+    ("AircraftThrottleDown", b"S"),
+    ("AircraftYawLeft", b"A"),
+    ("AircraftYawRight", b"D"),
     ("AircraftPitchDown", &[0x68]), // Num8
     ("AircraftPitchUp", &[0x65]),   // Num5
     ("AircraftRollLeft", &[0x64]),  // Num4
     ("AircraftRollRight", &[0x66]), // Num6
-    ("AircraftGear", &[b'G']),
-    ("AircraftFire", &[1, 32]), // Mouse1, Space
+    ("AircraftGear", b"G"),
 ];
 pub(super) const AC_THROTTLE_UP: usize = 0;
 pub(super) const AC_THROTTLE_DOWN: usize = 1;
@@ -998,7 +1012,6 @@ pub(super) const AC_PITCH_UP: usize = 5;
 pub(super) const AC_ROLL_LEFT: usize = 6;
 pub(super) const AC_ROLL_RIGHT: usize = 7;
 pub(super) const AC_GEAR: usize = 8;
-pub(super) const AC_FIRE: usize = 9;
 
 pub(crate) const WHEEL_UP: u8 = 0x0E;
 pub(crate) const WHEEL_DOWN: u8 = 0x0F;
@@ -1321,7 +1334,7 @@ pub(crate) struct Bindings {
     /// Keys of the partial-trigger controls, in [`ANALOG`]'s order.
     pub(crate) analog: [Vec<BoundKey>; 7],
     /// Keys of the aircraft controls, in [`AIRCRAFT`]'s order.
-    pub(crate) aircraft: [Vec<BoundKey>; 10],
+    pub(crate) aircraft: [Vec<BoundKey>; AIRCRAFT.len()],
 }
 
 impl Default for Bindings {
@@ -1640,7 +1653,7 @@ pub(crate) fn parse(file: &str) -> Result<Bindings, String> {
         aircraft: Default::default(),
     };
     let mut seen_analog = [false; 7];
-    let mut seen_aircraft = [false; 10];
+    let mut seen_aircraft = [false; AIRCRAFT.len()];
     let mut seen_handbrake = false;
     let mut seen_focus = false;
     let mut seen_right_stick_mouse = false;
@@ -1730,6 +1743,11 @@ pub(crate) fn parse(file: &str) -> Result<Bindings, String> {
         if let Some(i) = AIRCRAFT.iter().position(|(n, _)| n.eq_ignore_ascii_case(out)) {
             seen_aircraft[i] = true;
             b.aircraft[i].extend(keys);
+            continue;
+        }
+        // The first aircraft layout also had a fire key (Mouse1, Space). Space is the mission's drop-a-package A, so it
+        // is gone; files saved meanwhile still hold the line, read and dropped so they load as before.
+        if out.eq_ignore_ascii_case("AircraftFire") {
             continue;
         }
         if let Some((_, bit)) = BUTTONS
@@ -2208,7 +2226,7 @@ fn portable_bindings_restore_multiple_and_unbound_keys_and_reject_bad_imports() 
     let active = dir.join("bindings.ini");
     let file = dir.join("pilot.ini");
     let mut b = Bindings::default();
-    b.set_keys_for("AircraftFire", vec![b'F', b'H']);
+    b.set_keys_for("AircraftGear", vec![b'F', b'H']);
     b.set_keys_for("MoveUp", Vec::new());
     std::fs::write(&active, b.to_ini()).unwrap();
     transfer(&active, &file, false).unwrap();
@@ -2217,7 +2235,7 @@ fn portable_bindings_restore_multiple_and_unbound_keys_and_reject_bad_imports() 
     assert_eq!(std::fs::read_to_string(backup).unwrap(), DEFAULT_BINDINGS);
     let before = std::fs::read_to_string(&active).unwrap();
     let loaded = parse(&before).unwrap();
-    assert_eq!(loaded.keys_for("AircraftFire"), [b'F', b'H']);
+    assert_eq!(loaded.keys_for("AircraftGear"), [b'F', b'H']);
     assert!(loaded.keys_for("MoveUp").is_empty());
     for invalid in ["MoveLeft = D", "A = unknown-key"] {
         std::fs::write(&file, invalid).unwrap();
@@ -2893,6 +2911,16 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_file_saved_with_the_old_aircraft_fire_key_still_loads_and_drops_it() {
+        let old = parse("MoveUp = W\nAircraftGear = P\nAircraftFire = Mouse1, Space\n").unwrap();
+        assert_eq!(old.keys_for("AircraftGear"), [b'P']);
+        assert!(old.keys_for("AircraftFire").is_empty());
+        assert!(!old.to_ini().contains("AircraftFire"));
+        assert!(!DEFAULT_BINDINGS.contains("AircraftFire"));
+        assert!(CONTROLS.iter().all(|c| c.key != "AircraftFire"));
+    }
+
+    #[test]
     fn numpad_keys_round_trip_and_aircraft_defaults_fill_old_files() {
         for n in 0..=9u8 {
             let vk = key(&format!("Num{n}")).unwrap();
@@ -2908,11 +2936,10 @@ mod tests {
         assert_eq!(keys("AircraftPitchDown"), [0x68]);
         assert_eq!(keys("AircraftRollRight"), [0x66]);
         assert_eq!(keys("AircraftGear"), [b'G']);
-        assert_eq!(keys("AircraftFire"), [1, 32]);
         // An explicit entry replaces them, `none` clears, and the file reads back the same.
-        let mut b = parse("AircraftGear = P\nAircraftFire = none\nAircraftPitchUp = Num2\n").unwrap();
+        let mut b = parse("AircraftGear = P\nAircraftRollLeft = none\nAircraftPitchUp = Num2\n").unwrap();
         assert_eq!(b.keys_for("AircraftGear"), [b'P']);
-        assert!(b.keys_for("AircraftFire").is_empty());
+        assert!(b.keys_for("AircraftRollLeft").is_empty());
         assert_eq!(b.keys_for("AircraftPitchUp"), [0x62]);
         assert!(b.set_keys_for("AircraftYawLeft", vec![b'Q', 0x67]));
         let again = parse(&b.to_ini()).unwrap();
@@ -2926,8 +2953,6 @@ mod tests {
             assert!(CONTROLS.iter().any(|c| c.key == name), "{name} has no F10 row");
         }
     }
-
-    use super::*;
 
     #[test]
     fn an_old_file_gets_the_partial_trigger_keys() {

@@ -111,6 +111,7 @@ enum ControlRow {
     Prompts,
     Bind(usize),
     SaveIdentity,
+    SaveSlots,
     Profiles,
     Portable,
     ResetDefaults,
@@ -130,6 +131,7 @@ fn control_rows() -> Vec<ControlRow> {
     for i in 0..mnk::CONTROLS.len() {
         rows.push(ControlRow::Bind(i));
     }
+    rows.push(ControlRow::SaveSlots);
     rows.push(ControlRow::Profiles);
     rows.push(ControlRow::Portable);
     if save_identities().len() > 1 {
@@ -148,12 +150,19 @@ struct Rebind {
     wait_release: bool,
 }
 
+pub(crate) mod camera_slider;
+mod labels;
+pub(crate) mod native_labels;
 mod shortcuts;
 
 #[derive(Default)]
 pub(super) struct Menu {
     shortcuts: shortcuts::Input,
+    labels: labels::Browser,
+    native_prompt: bool,
+    f2_down: bool,
     open: bool,
+    pause_quit: bool,
     page: usize,
     /// Per page: the option the cursor is on and the first one shown.
     cursor: [usize; PAGE_COUNT],
@@ -161,6 +170,7 @@ pub(super) struct Menu {
     /// While a value is being chosen: its index in the option's picks.
     edit: Option<usize>,
     flare_before_preview: Option<f64>,
+    camera: camera_slider::Preview,
     /// While waiting for the user to press a key / mouse button / wheel to rebind.
     rebind: Option<Rebind>,
     /// Ignore navigation keys until all keys are released after a rebind finishes.
@@ -233,8 +243,7 @@ pub fn input(held: u32, anything: bool) -> bool {
     input_with_keys(held, anything, &[])
 }
 
-/// Asked for when the pause menu's store entry is chosen (`crate::mousehook::watch_store_page`): the menu opens at
-/// its next poll on Quit to desktop, "quit now" picked, so the next confirm quits and Back closes it.
+/// The pause menu's Store entry hands off to a dedicated confirmation.
 static ASK_QUIT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// Opens the menu on Quit to desktop at its next poll.
@@ -342,25 +351,48 @@ pub(crate) fn input_with_rebind(
     let Some(s) = guard.as_mut() else {
         return false;
     };
+    let f2 = raw_vks.contains(&0x71);
+    let pressed_f2 = f2 && !s.menu.f2_down;
+    s.menu.f2_down = f2;
     if ASK_QUIT.swap(false, std::sync::atomic::Ordering::Relaxed) {
-        let rows = control_rows();
-        if let Some(at) = rows.iter().position(|&r| r == ControlRow::Quit) {
-            s.menu.open = true;
-            super::set_menu_open(true);
-            cancel_flare_preview(s);
-            s.menu.page = TAB_CONTROLS;
-            s.menu.shortcuts = Default::default();
-            s.menu.cursor[TAB_CONTROLS] = at;
-            s.menu.edit = Some(1);
-            s.menu.rebind = None;
-            // The confirm that asked is still held: it must not confirm here too.
-            s.menu.held = held;
-            s.menu.note = Some("Quit to Desktop? Confirm to quit, Back to stay.".to_owned());
-            keep_cursor_in_view(s);
-            show(s);
-            tracing::info!("pause menu: Quit to Desktop chosen; asking to quit");
-            return true;
+        if s.menu.open {
+            close(s);
         }
+        s.menu.open = true;
+        s.menu.pause_quit = true;
+        super::set_menu_open(true);
+        // Never accept the key or pad button that chose the store entry.
+        s.menu.held = held;
+        tracing::info!("pause menu: Quit to Desktop chosen; asking to quit");
+        let question = jaxe_core::i18n::text("menu.quit.question");
+        let keys = jaxe_core::i18n::text("menu.quit.keys");
+        overlay::show(Panel {
+            columns: 4 + jaxe_core::i18n::display_width(question)
+                .max(jaxe_core::i18n::display_width(keys)) as u16,
+            rows: vec![
+                row(Band::Head, vec![span(2, question, Tone::Heading)]),
+                row(Band::Plain, vec![span(2, keys, Tone::Text)]),
+            ],
+        });
+        return true;
+    }
+    if s.menu.pause_quit {
+        let pressed = held & !s.menu.held;
+        s.menu.held = held;
+        if pressed & (BACK | TOGGLE) != 0 {
+            close(s);
+        } else if pressed & CONFIRM != 0 {
+            apply_control_edit(s, ControlRow::Quit, 1);
+        }
+        return true;
+    }
+    if !s.menu.open
+        && pressed_f2
+        && held & (BACK | CONFIRM | TOGGLE) == 0
+        && native_labels::open(s, raw_vks)
+    {
+        s.menu.held = held;
+        return true;
     }
     // While listening for a keybind press, capture any key, mouse button, or scroll wheel.
     if s.menu.open
@@ -503,6 +535,9 @@ pub(crate) fn input_with_rebind(
     {
         show(s);
     }
+    if s.menu.open && camera_slider::poll(s) {
+        show(s);
+    }
     if s.menu.open && shortcuts::handle(s, raw_vks) {
         s.menu.held = held;
         s.menu.repeat = None;
@@ -570,8 +605,11 @@ fn cancel_flare_preview(s: &mut State) {
 }
 
 fn close(s: &mut State) {
+    camera_slider::cancel(s);
     cancel_flare_preview(s);
     s.menu.open = false;
+    s.menu.pause_quit = false;
+    s.menu.native_prompt = false;
     s.menu.shortcuts = Default::default();
     s.menu.pad_bind = None;
     super::set_menu_open(false);
@@ -640,6 +678,10 @@ fn act_on(s: &mut State, act: u32) {
     s.menu.note = None;
     if let Some(e) = s.menu.edit {
         let opt = &s.opts[o];
+        if opt.def.target == Target::FovScale {
+            camera_slider::edit(s, o, e, act);
+            return;
+        }
         if opt.def.target == Target::LensFlareIntensity {
             let choices = opt.def.choices;
             let current = pick(e).unwrap_or(choices.len() - 1);
@@ -706,7 +748,7 @@ fn act_on(s: &mut State, act: u32) {
     keep_cursor_in_view(s);
 }
 
-fn control_choice_count(row: ControlRow) -> usize {
+fn control_choice_count(s: &State, row: ControlRow) -> usize {
     match row {
         ControlRow::Enabled
         | ControlRow::InvertY
@@ -716,6 +758,7 @@ fn control_choice_count(row: ControlRow) -> usize {
         ControlRow::VehicleAutoCenter | ControlRow::Prompts | ControlRow::Portable => 3,
         ControlRow::ResetDefaults => 4,
         ControlRow::Profiles => 1 + 2 * PROFILE_SLOTS,
+        ControlRow::SaveSlots => s.menu.labels.slots.len().max(1),
         ControlRow::SaveIdentity => 1 + save_identities().len(),
         ControlRow::Sensitivity => SENS_STEPS.len(),
         ControlRow::Bind(_) => 0,
@@ -732,7 +775,10 @@ fn control_current_edit_idx(row: ControlRow) -> usize {
         ControlRow::MenuMouse => usize::from(b.menu_mouse),
         ControlRow::Prompts => b.prompts.to_index(),
         ControlRow::ResetDefaults => 0, // 0 = cancel, 1 = Standard, 2 = Standard FPS, 3 = everything
-        ControlRow::Profiles | ControlRow::Portable | ControlRow::SaveIdentity => 0,
+        ControlRow::Profiles
+        | ControlRow::Portable
+        | ControlRow::SaveIdentity
+        | ControlRow::SaveSlots => 0,
         ControlRow::Quit | ControlRow::Restart => 0,
         ControlRow::Bind(_) => 0,
     }
@@ -765,6 +811,7 @@ fn control_edit_choice_text(s: &State, row: ControlRow, idx: usize) -> String {
             "menu.restart.cancel"
         })
         .to_owned(),
+        ControlRow::SaveSlots => s.menu.labels.summary(idx),
         ControlRow::SaveIdentity => idx
             .checked_sub(1)
             .and_then(|i| save_identities().get(i))
@@ -934,7 +981,10 @@ fn apply_control_edit(s: &mut State, row: ControlRow, idx: usize) {
             },
             _ => return,
         },
-        ControlRow::Bind(_) | ControlRow::Portable | ControlRow::Profiles => return,
+        ControlRow::Bind(_)
+        | ControlRow::Portable
+        | ControlRow::Profiles
+        | ControlRow::SaveSlots => return,
     };
     match res {
         Ok(msg) => {
@@ -956,7 +1006,7 @@ fn act_on_controls(s: &mut State, act: u32) {
     s.menu.note = None;
 
     if let Some(e) = s.menu.edit {
-        let n = control_choice_count(cur);
+        let n = control_choice_count(s, cur);
         if act & (UP | LEFT) != 0 {
             s.menu.edit = Some((e + n - 1) % n);
         } else if act & (DOWN | RIGHT) != 0 {
@@ -980,6 +1030,14 @@ fn act_on_controls(s: &mut State, act: u32) {
         s.menu.page = (TAB_CONTROLS + 1) % PAGE_COUNT;
     } else if act & CONFIRM != 0 {
         match cur {
+            ControlRow::SaveSlots => match labels::Browser::open(&s.path) {
+                Ok(browser) if !browser.slots.is_empty() => {
+                    s.menu.labels = browser;
+                    s.menu.edit = Some(0);
+                }
+                Ok(_) => s.menu.note = Some(jaxe_core::i18n::text("menu.slots.empty").to_owned()),
+                Err(e) => s.menu.note = Some(e.to_string()),
+            },
             ControlRow::Bind(control_idx) => {
                 mnk::set_capturing_rebind(true);
                 let _ = mnk::take_rebind_mouse_vk();
@@ -1615,6 +1673,12 @@ fn control_row_info(item: ControlRow) -> (&'static str, String, &'static str, &'
             "action",
             "Ends the game cleanly (as closing the window does): pick 'quit now' and confirm.",
         ),
+        ControlRow::SaveSlots => (
+            jaxe_core::i18n::text("menu.slots.label"),
+            jaxe_core::i18n::text("menu.restart.choose").to_owned(),
+            "F2",
+            jaxe_core::i18n::text("menu.slots.about"),
+        ),
         ControlRow::SaveIdentity => (
             jaxe_core::i18n::text("menu.identity.label"),
             save_identities()
@@ -1715,6 +1779,10 @@ fn controls_panel(s: &State) -> Panel {
 
     let effect_text = if s.menu.rebind.is_some() {
         "Press any keyboard key, mouse button (Mouse1-Mouse5), or scroll wheel. Esc cancels; Delete clears.".to_owned()
+    } else if list.get(at) == Some(&ControlRow::SaveSlots)
+        && let Some(i) = s.menu.edit
+    {
+        s.menu.labels.details(i)
     } else if let Some(ControlRow::Bind(i)) = list.get(at).copied() {
         let meta = mnk::CONTROLS[i];
         let conflicts = mnk::current().conflicts(meta.key);
@@ -1794,6 +1862,10 @@ fn controls_panel(s: &State) -> Panel {
 
 /// The panel for the menu as it stands, shown from the next present.
 fn show(s: &State) {
+    if s.menu.native_prompt {
+        native_labels::show_prompt(s);
+        return;
+    }
     let page = s.menu.page;
     if page == TAB_CONTROLS {
         present(controls_panel(s));
@@ -1957,7 +2029,7 @@ fn at_right(columns: u16, text: impl Into<String>, tone: Tone) -> Span {
 fn value_spans(opt: &super::Opt, shown: Pick, editing: bool) -> Vec<Span> {
     let choices = opt.def.choices;
     // During editing, distinguish the default from the same explicit value.
-    if editing && shown.is_none() {
+    if editing && shown.is_none() && opt.def.target != Target::FovScale {
         return field(opt.display_text(None), Tone::Value, true);
     }
     let index = shown.or_else(|| default_choice(opt.def));
@@ -1971,6 +2043,12 @@ fn value_spans(opt: &super::Opt, shown: Pick, editing: bool) -> Vec<Span> {
         let at = i as f64 / (choices.len() - 1) as f64;
         let text = if opt.def.target == Target::LensFlareIntensity {
             format!("{:.0}%", choices[i].value * 100.0)
+        } else if opt.def.target == Target::FovScale {
+            if editing && shown.is_none() {
+                "Auto".to_owned()
+            } else {
+                format!("{:.2}×", choices[i].value)
+            }
         } else {
             opt.display_text(Some(i))
         };
@@ -3766,12 +3844,84 @@ mod display_tests {
             let lens = crate::fov::test_camera(1.1);
             let wide = lens(50.0);
             assert!(wide > 60.0 && wide < 61.0);
+            let select_fov = || {
+                let mut guard = state();
+                let s = guard.as_mut().unwrap();
+                s.menu.page = TAB_PICTURE;
+                s.menu.cursor[TAB_PICTURE] = on_page(s, TAB_PICTURE)
+                    .iter()
+                    .position(|&i| s.opts[i].def.target == Target::FovScale)
+                    .unwrap();
+                keep_cursor_in_view(s);
+            };
+            select_fov();
+            let tap = |key| {
+                input(key, true);
+                input(0, false);
+            };
+            tap(TOGGLE);
+            tap(CONFIRM);
+            tap(RIGHT);
+            assert!(lens(50.0) > wide, "F10 must preview before confirmation");
+            assert!(
+                std::fs::read_to_string(&path)
+                    .unwrap()
+                    .contains("fov_scale = 1.25")
+            );
+            tap(BACK);
+            assert_eq!(lens(50.0), wide);
+            for size in [(1280, 720), (1920, 1080), (3440, 1440), (3840, 2160)] {
+                let (_, _, [left, top, right, bottom]) =
+                    camera_slider::track(state().as_ref().unwrap(), size).unwrap();
+                let y = (top + bottom) / 2;
+                camera_slider::start((left - 1, y), Some(size));
+                camera_slider::move_to(right, true);
+                input(0, false);
+                assert_eq!(
+                    lens(50.0),
+                    wide,
+                    "a drag starting outside the track is ignored"
+                );
+                crate::modules::lifecycle::test_menu_drag(size, left, left, y, || {
+                    input(0, false);
+                    assert!(lens(50.0) < 50.0);
+                });
+                crate::modules::lifecycle::test_menu_drag(size, left, right + 15, y, || {
+                    input(0, false);
+                    assert!(lens(50.0) > wide);
+                });
+                input(0, false);
+                assert!(lens(50.0) > wide);
+                assert_eq!(lens(15.0), 15.0);
+                tap(TOGGLE);
+                assert_eq!(lens(50.0), wide);
+                tap(TOGGLE);
+            }
+            tap(CONFIRM);
+            tap(RIGHT);
+            tap(RIGHT);
+            tap(CONFIRM);
+            let saved = lens(50.0);
+            assert!(saved > wide);
+            tap(TOGGLE);
+            load(path.clone());
+            assert_eq!(lens(50.0), saved);
+            assert!(std::fs::read_to_string(&path).unwrap().contains("1.35"));
             choose("fov_scale", "0.8");
             assert!(lens(50.0) < 50.0);
             choose("fov_scale", "1.0");
             assert_eq!(lens(50.0), 50.0);
             choose("fov_scale", "default");
             assert!(lens(50.0) > 50.0 && lens(50.0) < wide);
+            let fallback = lens(50.0);
+            select_fov();
+            tap(TOGGLE);
+            tap(CONFIRM);
+            tap(RIGHT);
+            assert!(lens(50.0) > 50.0 && lens(50.0) < fallback);
+            tap(BACK);
+            assert_eq!(lens(50.0), fallback);
+            tap(TOGGLE);
             start("1920x1080", "auto");
             assert_eq!(ultrawide_requested(), Some(None));
             assert_eq!(requested_resolution(), Some((1920, 1080)));

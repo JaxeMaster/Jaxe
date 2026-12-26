@@ -254,6 +254,8 @@ tooldesc.Cache Storage|Mide cada cach\u00e9 y env\u00eda un grupo a la papelera.
 tool.Delete Mod|Eliminar mod
 tooldesc.Delete Mod|Env\u00eda un DLL o ASI a la Papelera. Elimina los mods de la comunidad desde Mods.
 btn.deleteMod|Eliminar
+msg.compileCanceled|Se cancel\u00f3 la compilaci\u00f3n de sombreadores. El compilador no se inici\u00f3.
+msg.retiredRadioBusy|No se pudieron eliminar los archivos anteriores de Spotify Radio. Cierra los programas que usan la carpeta de Jaxe y vuelve a intentarlo.
 msg.addonBlocked|Windows bloque\u00f3 {0} ({1}). Las descargas autom\u00e1ticas de este mod est\u00e1n en pausa. Mant\u00e9n activa la protecci\u00f3n y consulta el historial del antivirus.
 msg.deleteAddon|\u00bfDesactivar {0} y eliminar sus archivos instalados?
 msg.closeModGame|Cierra el juego primero.
@@ -356,6 +358,7 @@ g.On foot|A pie
 g.In a vehicle|En veh\u00edculo
 g.Everywhere|En todas partes
 g.Safe drilling and light revs|Taladrar cajas fuertes y acelerar suavemente
+g.Hold W to start the engine. At the rev gauge, W raises the revs and S lowers them. Release both to hold.|Mant\u00e9n W para arrancar. Cuando aparezca el tac\u00f3metro, W sube las revoluciones y S las baja. Suelta ambas teclas para mantenerlas.
 g.Hold the letter O for half throttle while driving or 50% RT on foot.|Mant\u00e9n pulsada la letra O para acelerar al 50 % al conducir o usar RT al 50 % a pie.
 g.Keep holding O. Press 9 for less or 0 for more.|Sin soltar O, pulsa 9 para reducir o 0 para aumentar la presi\u00f3n.
 g.Hold U for 50% LT. Press 7 for less or 8 for more.|Mant\u00e9n U para usar LT al 50 %. Pulsa 7 para reducir o 8 para aumentar la presi\u00f3n.
@@ -455,4 +458,7 @@ log.mods|EDICI\u00d3N DE LAUNCHER PERSONALIZADO (FRENTE A JAXE ORIGINAL)\n------
 tool.Copy Launch Info|Copiar info inicio
 tooldesc.Copy Launch Info|Copia al portapapeles tu GPU/VRAM detectada, el perfil activo, la resoluci\u00f3n, el escalador y las variables JAXE_* para diagnosticar problemas.
 msg.launchInfoCopied|\u00a1Informaci\u00f3n de inicio copiada al portapapeles!
+msg.image32|Jaxe requiere una imagen de juego compatible de 64 bits. Revisa la carpeta del juego seleccionada. El archivo es de 32 bits.
+msg.cacheFull|La unidad de la cach\u00e9 est\u00e1 llena (error 112 de Windows). Libera espacio en la unidad donde est\u00e1 la cach\u00e9 de Jaxe y vuelve a intentarlo.
+msg.rx6000Package|El paquete RX 6000 est\u00e1 incompleto. Jaxe usar\u00e1 el motor m\u00e1s reciente con los shaders est\u00e1ndar. Comprueba la conexi\u00f3n y el espacio disponible. La descarga se reintentar\u00e1 al iniciar el juego.
 '@

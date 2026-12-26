@@ -178,11 +178,9 @@ help.AutoHideHelp|Off (varsay\u0131lan): alttaki yard\u0131m \u00e7ubu\u011funu 
 help.Language|Ba\u015flat\u0131c\u0131n\u0131n kendi metinlerinin dili: sekmeler, ba\u015fl\u0131klar, etiketler, yard\u0131m ve d\u00fc\u011fmeler. Yeniden ba\u015flatmadan an\u0131nda de\u011fi\u015fir. Hen\u00fcz \u00e7evirisi olmayan metinler \u0130ngilizce kal\u0131r.
 help.ModMenu|VISE mod men\u00fcs\u00fc ve betik geni\u015fleticisi (\u00fc\u00e7\u00fcnc\u00fc taraf, MIT; bir kez indirilir). Insert a\u00e7ar. Kendi Luau modlar\u0131n\u0131z bin\\scripts klas\u00f6r\u00fcne gider (Ara\u00e7lar > VISE Betik Klas\u00f6r\u00fc). Yaln\u0131zca \u00e7evrimd\u0131\u015f\u0131 tek oyunculu.\nOff: hi\u00e7 y\u00fcklenmez.
 lbl.AddProne|Yatarak ate\u015f etme (F3)
-lbl.AddSpotify|Spotify radyosu
 lbl.AddHustling|Vice Hustling (VISE gerekir)
 lbl.AddGarage|ViceGarage (VISE gerekir)
 help.AddProne|Yere yat\u0131n, s\u00fcr\u00fcn\u00fcn ve yatarken ate\u015f edin (Prone Firing, StuartVoid; Zyder ve worldsmithh \u00e7al\u0131\u015fmas\u0131ndan, GPL-3.0). F3 veya A bas\u0131l\u0131yken sol \u00e7ubuk. VISE olmadan \u00e7al\u0131\u015f\u0131r. Varsay\u0131lan olarak a\u00e7\u0131kt\u0131r ve \u00f6nceden y\u00fckl\u00fcd\u00fcr. \u00c7ok oyunculu a\u00e7\u0131kken kapal\u0131d\u0131r. \u00dc\u00e7\u00fcnc\u00fc taraf.
-help.AddSpotify|Ara\u00e7 radyosunda WKTT istasyonunun yerine kendi Spotify m\u00fczi\u011finiz (Spotify Radio Bridge, Geovannisz, GPL-3.0). Oturum a\u00e7\u0131lm\u0131\u015f ve Bu bilgisayarda \u00e7alan Spotify masa\u00fcst\u00fc uygulamas\u0131 gerekir; uygulama yoksa y\u00fcklenmez. Ctrl+Shift+O panelini a\u00e7ar. Radyo \u00e7ark\u0131nda yine WKTT yazar: oyun dosyalar\u0131 de\u011fi\u015ftirilmez. VISE olmadan \u00e7al\u0131\u015f\u0131r. Varsay\u0131lan olarak a\u00e7\u0131kt\u0131r ve \u00f6nceden y\u00fckl\u00fcd\u00fcr. \u00c7ok oyunculu a\u00e7\u0131kken kapal\u0131d\u0131r. \u00dc\u00e7\u00fcnc\u00fc taraf.
 help.AddHustling|Telefon uygulamas\u0131ndan y\u00fcr\u00fct\u00fclen sokak sat\u0131c\u0131l\u0131\u011f\u0131 kariyeri (Vice Hustling, sylvester, CC BY-NC 4.0). Mod men\u00fcs\u00fcn\u00fcn (VISE 0.5.0+ ve Luau) A\u00c7IK olmas\u0131 GEREK\u0130R. \u00c7ok oyunculu a\u00e7\u0131kken kapal\u0131d\u0131r. A\u00e7\u0131k: Jaxe en yeni s\u00fcr\u00fcm\u00fc yap\u0131mc\u0131s\u0131n\u0131n GitHub sayfas\u0131ndan indirir (1 MB). \u00dc\u00e7\u00fcnc\u00fc taraf: sorunlar\u0131 yap\u0131mc\u0131s\u0131na bildirin. Hik\u00e2ye modu, oyun s\u00fcr\u00fcm\u00fc 1.0.2.1.
 help.AddGarage|Ara\u00e7lar\u0131n\u0131z i\u00e7in sat\u0131n al\u0131nabilen d\u00f6rt otopark, tekneleriniz i\u00e7in marinalar ve teslimat uygulamas\u0131nda resimler (ViceGarage, MIT). Mod men\u00fcs\u00fcn\u00fcn (VISE) A\u00c7IK olmas\u0131 GEREK\u0130R. UYARI: oyun bu mod olmadan kaydederse otoparklar\u0131nda ve marinalar\u0131nda tuttu\u011funuz ara\u00e7lar ve tekneler kal\u0131c\u0131 olarak kaybolur. Kapatmadan veya \u00c7ok oyunculuyu a\u00e7madan \u00f6nce onlar\u0131 ta\u015f\u0131y\u0131n. \u00c7ok oyunculu a\u00e7\u0131kken kapal\u0131d\u0131r. A\u00e7\u0131k: Jaxe en yeni s\u00fcr\u00fcm\u00fc yap\u0131mc\u0131s\u0131n\u0131n GitHub sayfas\u0131ndan indirir (4 MB). \u00dc\u00e7\u00fcnc\u00fc taraf: sorunlar\u0131 yap\u0131mc\u0131s\u0131na bildirin. Hik\u00e2ye modu, oyun s\u00fcr\u00fcm\u00fc 1.0.2.1.
 sec.Community mods|Topluluk modlar\u0131
@@ -284,6 +282,8 @@ tooldesc.Cache Storage|Her \u00f6nbelle\u011fi \u00f6l\u00e7\u00fcn ve bir grubu
 tool.Delete Mod|Modu sil
 tooldesc.Delete Mod|Bir DLL veya ASI dosyas\u0131n\u0131 Geri D\u00f6n\u00fc\u015f\u00fcm Kutusu\u2019na ta\u015f\u0131. Topluluk modlar\u0131n\u0131 Modlar sayfas\u0131ndan sil.
 btn.deleteMod|Sil
+msg.compileCanceled|G\u00f6lgelendirici derlemesi iptal edildi. Derleyici ba\u015flat\u0131lmad\u0131.
+msg.retiredRadioBusy|Eski Spotify Radio dosyalar\u0131 kald\u0131r\u0131lamad\u0131. Jaxe klas\u00f6r\u00fcn\u00fc kullanan programlar\u0131 kapat\u0131p tekrar deneyin.
 msg.addonBlocked|Windows, {0} ({1}) indirmesini engelledi. Bu mod i\u00e7in otomatik indirmeler duraklat\u0131ld\u0131. Korumay\u0131 a\u00e7\u0131k tutun ve antivir\u00fcs ge\u00e7mi\u015fini kontrol edin.
 msg.deleteAddon|{0} kapat\u0131ls\u0131n ve kurulu dosyalar\u0131 silinsin mi?
 msg.closeModGame|\u00d6nce oyunu kapat\u0131n.
@@ -385,6 +385,7 @@ g.On foot|Y\u00fcr\u00fcyerek
 g.In a vehicle|Ara\u00e7ta
 g.Everywhere|Her yerde
 g.Safe drilling and light revs|Kasa delme ve hafif gaz verme
+g.Hold W to start the engine. At the rev gauge, W raises the revs and S lowers them. Release both to hold.|Motoru \u00e7al\u0131\u015ft\u0131rmak i\u00e7in W tu\u015funu bas\u0131l\u0131 tutun. Devir g\u00f6stergesi a\u00e7\u0131ld\u0131\u011f\u0131nda W devri art\u0131r\u0131r, S d\u00fc\u015f\u00fcr\u00fcr. Devri sabit tutmak i\u00e7in ikisini de b\u0131rak\u0131n.
 g.Hold the letter O for half throttle while driving or 50% RT on foot.|S\u00fcr\u00fc\u015fte yar\u0131m gaz vermek veya yayayken RT\u2019ye %50 basmak i\u00e7in O harfini bas\u0131l\u0131 tutun.
 g.Keep holding O. Press 9 for less or 0 for more.|O tu\u015funu bas\u0131l\u0131 tutun. Bas\u0131nc\u0131 azaltmak i\u00e7in 9, art\u0131rmak i\u00e7in 0 tu\u015funa bas\u0131n.
 g.Hold U for 50% LT. Press 7 for less or 8 for more.|LT i\u00e7in U tu\u015funu bas\u0131l\u0131 tutarak %50 bas\u0131n\u00e7 uygulay\u0131n. 7 ile azalt\u0131n, 8 ile art\u0131r\u0131n.
@@ -1091,4 +1092,7 @@ release.verifyFailed|Paket do\u011frulanamad\u0131.
 release.extractFailed|Paket a\u00e7\u0131lamad\u0131.
 pkg.sdkReady|Bu Jaxe s\u00fcr\u00fcm\u00fc i\u00e7in gereken DirectX 12 Agility SDK {0} y\u00fcklendi ve do\u011fruland\u0131.
 pkg.sdkFailed|DirectX 12 Agility SDK {0} indirilemedi veya y\u00fcklenemedi. Ba\u011flant\u0131n\u0131 kontrol et, D3D12 klas\u00f6r\u00fcn\u00fc kullanan programlar\u0131 kapat ve DirectX'i G\u00fcncelle se\u00e7ene\u011fini tekrar dene.
+msg.image32|Jaxe desteklenen bir 64 bit oyun g\u00f6r\u00fcnt\u00fcs\u00fc gerektirir. Se\u00e7ilen oyun klas\u00f6r\u00fcn\u00fc kontrol edin. Dosya 32 bit.
+msg.cacheFull|\u00d6nbellek diski dolu (Windows hatas\u0131 112). Jaxe \u00f6nbelle\u011finin bulundu\u011fu diskte yer a\u00e7\u0131p tekrar deneyin.
+msg.rx6000Package|RX 6000 paketi eksik. Jaxe en yeni motoru standart g\u00f6lgelendiricilerle kullanacak. Ba\u011flant\u0131y\u0131 ve bo\u015f disk alan\u0131n\u0131 kontrol edin. Oyun tekrar ba\u015flat\u0131ld\u0131\u011f\u0131nda indirme yeniden denenecek.
 '@
