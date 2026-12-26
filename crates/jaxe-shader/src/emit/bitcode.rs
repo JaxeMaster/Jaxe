@@ -689,6 +689,16 @@ impl Module {
         }
     }
 
+    /// Unwrap nested `bitcast` instructions to the underlying value.
+    pub fn strip_bitcasts(&self, mut v: V) -> V {
+        while let V::Inst(i) = v
+            && let Op::Cast(Cast::Bitcast, inner) = self.insts[i as usize].op
+        {
+            v = inner;
+        }
+        v
+    }
+
     /// The bits of a float constant, also one made as the bitcast of an
     /// integer constant (a console literal); `None` for anything else.
     pub fn float_bits(&self, v: V) -> Option<u32> {
@@ -703,6 +713,193 @@ impl Module {
             },
             _ => None,
         }
+    }
+
+    // Cube matching compares literal register bits even after removing bitcasts.
+    fn cube_constant_bits(&self, v: V) -> Option<u32> {
+        let V::Const(i) = self.strip_bitcasts(v) else {
+            return None;
+        };
+        match self.consts[i as usize].1 {
+            Const::Float(bits) => Some(bits),
+            Const::Int(bits)
+                if matches!(
+                    self.types[self.consts[i as usize].0.0 as usize],
+                    TypeDef::Int(32)
+                ) =>
+            {
+                Some(bits as u32)
+            }
+            _ => None,
+        }
+    }
+
+    /// Whether two values represent the same pure expression up to bounded AST
+    /// depth, stripping `bitcast`s and accounting for commutative binary ops
+    /// and constant bits.
+    pub fn same_float_expr(&self, a: V, b: V, depth: u32) -> bool {
+        let a = self.strip_bitcasts(a);
+        let b = self.strip_bitcasts(b);
+        if a == b {
+            return true;
+        }
+        if let (Some(ba), Some(bb)) = (self.cube_constant_bits(a), self.cube_constant_bits(b)) {
+            return ba == bb;
+        }
+        if depth == 0 {
+            return false;
+        }
+        let (V::Inst(ia), V::Inst(ib)) = (a, b) else {
+            return false;
+        };
+        let next = depth - 1;
+        let (lhs, rhs) = (&self.insts[ia as usize], &self.insts[ib as usize]);
+        // Integer and float arithmetic share opcodes. Only compare like producers.
+        if lhs.ty != rhs.ty || lhs.flags != rhs.flags {
+            return false;
+        }
+        match (&lhs.op, &rhs.op) {
+            (Op::Bin(op_a, a0, a1), Op::Bin(op_b, b0, b1)) if op_a == op_b => {
+                (self.same_float_expr(*a0, *b0, next) && self.same_float_expr(*a1, *b1, next))
+                    || (matches!(op_a, Bin::Add | Bin::Mul | Bin::And | Bin::Or | Bin::Xor)
+                        && self.same_float_expr(*a0, *b1, next)
+                        && self.same_float_expr(*a1, *b0, next))
+            }
+            (Op::Call(fa, args_a), Op::Call(fb, args_b))
+                if fa == fb
+                    && args_a.len() == args_b.len()
+                    && self.funcs[*fa as usize].attr == Some(Attr::ReadNone) =>
+            {
+                args_a
+                    .iter()
+                    .zip(args_b.iter())
+                    .all(|(&xa, &xb)| self.same_float_expr(xa, xb, next))
+            }
+            (Op::Select(ca, ta, fa), Op::Select(cb, tb, fb)) => {
+                self.same_float_expr(*ca, *cb, next)
+                    && self.same_float_expr(*ta, *tb, next)
+                    && self.same_float_expr(*fa, *fb, next)
+            }
+            (Op::Cast(ca, xa), Op::Cast(cb, xb))
+                if ca == cb && self.type_of(*xa) == self.type_of(*xb) =>
+            {
+                self.same_float_expr(*xa, *xb, next)
+            }
+            (Op::Cmp(pa, a0, a1), Op::Cmp(pb, b0, b1))
+                if pa == pb && self.type_of(*a0) == self.type_of(*b0) =>
+            {
+                self.same_float_expr(*a0, *b0, next) && self.same_float_expr(*a1, *b1, next)
+            }
+            _ => false,
+        }
+    }
+
+    fn is_legacy_mul_zero_guard(&self, cond: V, a: V, b: V) -> bool {
+        let is_oeq_zero = |c: V| {
+            let V::Inst(ci) = self.strip_bitcasts(c) else {
+                return false;
+            };
+            let Op::Cmp(pred::OEQ, x, z) = self.insts[ci as usize].op else {
+                return false;
+            };
+            Some(self.type_of(x)) == self.ty_f32
+                && self.cube_constant_bits(z) == Some(0)
+                && (self.same_float_expr(x, a, 2) || self.same_float_expr(x, b, 2))
+        };
+        if is_oeq_zero(cond) {
+            return true;
+        }
+        let V::Inst(ci) = self.strip_bitcasts(cond) else {
+            return false;
+        };
+        matches!(
+            self.insts[ci as usize].op,
+            Op::Bin(Bin::Or, c1, c2) if is_oeq_zero(c1) && is_oeq_zero(c2)
+        )
+    }
+
+    fn float_inst(&self, v: V) -> Option<&Inst> {
+        let V::Inst(i) = self.strip_bitcasts(v) else {
+            return None;
+        };
+        let inst = &self.insts[i as usize];
+        (Some(inst.ty) == self.ty_f32).then_some(inst)
+    }
+
+    fn match_mul_or_legacy(&self, v: V) -> Option<(V, V)> {
+        match self.float_inst(v)?.op {
+            Op::Bin(Bin::Mul, a, b) => Some((a, b)),
+            Op::Select(cond, t_val, f_val) if self.cube_constant_bits(t_val) == Some(0) => {
+                let Op::Bin(Bin::Mul, a, b) = self.float_inst(f_val)?.op else {
+                    return None;
+                };
+                self.is_legacy_mul_zero_guard(cond, a, b).then_some((a, b))
+            }
+            _ => None,
+        }
+    }
+
+    /// Match `fma(a, b, c)` or `a * b + c` (including `legacy_mul`'s `0.0` select guard).
+    pub fn match_fmad_or_add_mul(&self, v: V) -> Option<(V, V, V)> {
+        match &self.float_inst(v)?.op {
+            Op::Call(f, args)
+                if self.funcs[*f as usize].name == "dx.op.tertiary.f32"
+                    && args.len() == 4
+                    && self.int_value(args[0]) == Some(46) =>
+            {
+                Some((args[1], args[2], args[3]))
+            }
+            Op::Bin(Bin::Add, x, y) => {
+                if let Some((a, b)) = self.match_mul_or_legacy(*x) {
+                    Some((a, b, *y))
+                } else if let Some((a, b)) = self.match_mul_or_legacy(*y) {
+                    Some((a, b, *x))
+                } else {
+                    None
+                }
+            }
+            _ => None,
+        }
+    }
+
+    fn match_rcp(&self, v: V) -> Option<V> {
+        let Op::Bin(Bin::SDiv, num, den) = self.float_inst(v)?.op else {
+            return None;
+        };
+        (self.cube_constant_bits(num) == Some(1.0f32.to_bits())).then_some(den)
+    }
+
+    fn match_abs(&self, v: V) -> Option<V> {
+        let V::Inst(i) = self.strip_bitcasts(v) else {
+            return None;
+        };
+        match &self.insts[i as usize].op {
+            Op::Call(f, args)
+                if Some(self.insts[i as usize].ty) == self.ty_f32
+                    && self.funcs[*f as usize].name == "dx.op.unary.f32"
+                    && args.len() == 2
+                    && self.int_value(args[0]) == Some(6) =>
+            {
+                Some(args[1])
+            }
+            Op::Bin(Bin::And, a, b) if Some(self.insts[i as usize].ty) == self.ty_i32 => {
+                if self.int_value(*a) == Some(0x7FFF_FFFF) {
+                    Some(*b)
+                } else if self.int_value(*b) == Some(0x7FFF_FFFF) {
+                    Some(*a)
+                } else {
+                    None
+                }
+            }
+            _ => None,
+        }
+    }
+
+    /// Match `1.0 / abs(x)` or `abs(1.0 / x)`.
+    pub fn match_rcp_abs(&self, v: V) -> Option<V> {
+        self.match_rcp(v)
+            .and_then(|d| self.match_abs(d))
+            .or_else(|| self.match_abs(v).and_then(|x| self.match_rcp(x)))
     }
 
     /// Gives constant `old` the content of `new` (both stay valid).
@@ -1810,6 +2007,34 @@ impl Writer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cube_matchers_reject_integer_arithmetic_with_the_same_opcode() {
+        let mut m = Module::default();
+        let b = m.new_block();
+        let f = m.float();
+        let i = m.int(32);
+        let x = m.f32(1.0f32.to_bits());
+        let y = m.f32(1.5f32.to_bits());
+        let ix = m.cast(b, Cast::Bitcast, x, i);
+        let iy = m.cast(b, Cast::Bitcast, y, i);
+        let mul = m.bin(b, Bin::Mul, x, y);
+        let imul = m.bin(b, Bin::Mul, ix, iy);
+        let imul_f = m.cast(b, Cast::Bitcast, imul, f);
+        let add = m.bin(b, Bin::Add, mul, y);
+        let wrong_mul = m.bin(b, Bin::Add, imul_f, y);
+        let mul_i = m.cast(b, Cast::Bitcast, mul, i);
+        let wrong_add = m.bin(b, Bin::Add, mul_i, iy);
+        let div = m.bin(b, Bin::SDiv, x, y);
+        let idiv = m.bin(b, Bin::SDiv, ix, iy);
+        assert_eq!(m.match_fmad_or_add_mul(add), Some((x, y, y)));
+        assert_eq!(m.match_rcp(div), Some(y));
+        assert_eq!(m.match_rcp(idiv), None);
+        assert_eq!(m.match_fmad_or_add_mul(wrong_add), None);
+        assert_eq!(m.match_fmad_or_add_mul(wrong_mul), None);
+        assert!(!m.same_float_expr(mul, imul_f, 3));
+        assert!(!m.same_float_expr(add, wrong_add, 3));
+    }
 
     #[test]
     fn rx6000_helper_mask_keeps_the_broadcast_heap_index_uniform() {

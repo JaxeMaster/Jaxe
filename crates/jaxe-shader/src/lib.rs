@@ -50,21 +50,43 @@ pub enum ShaderError {
 /// A file whose changes leave every translation as it was keeps the
 /// upstream release's text here ([`key_sources`]), so that a translation
 /// cache made by that release stays good.
+use std::sync::atomic::{AtomicU64, Ordering};
+
+pub(crate) static DIRECT_CUBE_BYPASS_HITS: AtomicU64 = AtomicU64::new(0);
+pub(crate) static CUBE_DIRECTION_FALLBACK_HITS: AtomicU64 = AtomicU64::new(0);
+
+/// `(bypassed, fallback)` counts for cube-direction lowering since process start.
+pub fn cube_bypass_counts() -> (u64, u64) {
+    (
+        DIRECT_CUBE_BYPASS_HITS.load(Ordering::Relaxed),
+        CUBE_DIRECTION_FALLBACK_HITS.load(Ordering::Relaxed),
+    )
+}
+
+pub(crate) fn compute_sources(polaris: bool) -> Vec<&'static str> {
+    if polaris {
+        OWN_SOURCES
+            .iter()
+            .map(|&(_, text)| text)
+            .chain([include_str!("emit/mesh_emu.rs")])
+            .collect()
+    } else {
+        OWN_SOURCES
+            .iter()
+            .map(|&(path, text)| key_sources::keyed(path, text))
+            .collect()
+    }
+}
+
 pub fn sources() -> &'static [&'static str] {
     // The compatibility backend has its own identity, including every
     // translator source without the native backend's compatibility aliases.
     if emit::polaris() {
         static POLARIS_SOURCES: std::sync::OnceLock<Vec<&'static str>> = std::sync::OnceLock::new();
-        return POLARIS_SOURCES.get_or_init(|| OWN_SOURCES.iter().map(|&(_, text)| text)
-            .chain([include_str!("emit/mesh_emu.rs")]).collect());
+        return POLARIS_SOURCES.get_or_init(|| compute_sources(true));
     }
     static SOURCES: std::sync::OnceLock<Vec<&'static str>> = std::sync::OnceLock::new();
-    SOURCES.get_or_init(|| {
-        OWN_SOURCES
-            .iter()
-            .map(|&(path, text)| key_sources::keyed(path, text))
-            .collect()
-    })
+    SOURCES.get_or_init(|| compute_sources(false))
 }
 
 /// The translator's own sources ([`sources`]), by path.
@@ -163,6 +185,7 @@ pub const SWITCHES: &[&str] = &[
     "JAXE_SMEM_VEC",
     "JAXE_SPLIT_JOINS",
     "JAXE_COHERENT_VIEWS",
+    "JAXE_CUBE_BYPASS",
     "JAXE_RDNA_FLOAT",
     "JAXE_UNIFORM_LOADS",
     "JAXE_KILLS_GO_ON",
