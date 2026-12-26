@@ -457,5 +457,7 @@ log.mods|EDI\u00c7\u00c3O DE LAUNCHER PERSONALIZADO (EM RELA\u00c7\u00c3O AO JAX
 tool.Copy Launch Info|Copiar info in\u00edcio
 tooldesc.Copy Launch Info|Copia para a \u00e1rea de transfer\u00eancia sua GPU/VRAM detectada, o perfil ativo, a resolu\u00e7\u00e3o, o upscaler e as vari\u00e1veis JAXE_* para diagn\u00f3stico de problemas.
 msg.launchInfoCopied|Informa\u00e7\u00f5es de in\u00edcio copiadas para a \u00e1rea de transfer\u00eancia!
+msg.image32|O Jaxe requer uma imagem de jogo de 64 bits compat\u00edvel. Confira a pasta do jogo selecionada. O arquivo \u00e9 de 32 bits.
+msg.cacheFull|A unidade do cache est\u00e1 cheia (erro 112 do Windows). Libere espa\u00e7o na unidade que cont\u00e9m o cache do Jaxe e tente novamente.
 msg.rx6000Package|O pacote RX 6000 est\u00e1 incompleto. O Jaxe usar\u00e1 o motor mais recente com os shaders padr\u00e3o. Confira a conex\u00e3o e o espa\u00e7o livre em disco. O download ser\u00e1 tentado novamente ao iniciar o jogo.
 '@

@@ -458,5 +458,7 @@ log.mods|EDICI\u00d3N DE LAUNCHER PERSONALIZADO (FRENTE A JAXE ORIGINAL)\n------
 tool.Copy Launch Info|Copiar info inicio
 tooldesc.Copy Launch Info|Copia al portapapeles tu GPU/VRAM detectada, el perfil activo, la resoluci\u00f3n, el escalador y las variables JAXE_* para diagnosticar problemas.
 msg.launchInfoCopied|\u00a1Informaci\u00f3n de inicio copiada al portapapeles!
+msg.image32|Jaxe requiere una imagen de juego compatible de 64 bits. Revisa la carpeta del juego seleccionada. El archivo es de 32 bits.
+msg.cacheFull|La unidad de la cach\u00e9 est\u00e1 llena (error 112 de Windows). Libera espacio en la unidad donde est\u00e1 la cach\u00e9 de Jaxe y vuelve a intentarlo.
 msg.rx6000Package|El paquete RX 6000 est\u00e1 incompleto. Jaxe usar\u00e1 el motor m\u00e1s reciente con los shaders est\u00e1ndar. Comprueba la conexi\u00f3n y el espacio disponible. La descarga se reintentar\u00e1 al iniciar el juego.
 '@
