@@ -2,7 +2,7 @@
 # Settings live in jaxe.ini beside this file; every run writes logs\run-<time>.log and logs\settings-<time>.txt.
 param([switch]$NoGui, [int]$Tune = 0, [switch]$Benchmark, [switch]$IrradianceLimit,
       [switch]$MeshGuardTest, [switch]$MeshLaneTest, [switch]$Rx6700Test,
-      [string]$SaveIdentity, [ValidateSet('Export','Restore')][string]$PortableSave, [switch]$PreviewLaunch)
+      [string]$SaveIdentity, [ValidateSet('Export','Restore')][string]$PortableSave, [switch]$PreviewLaunch, [switch]$Classic)
 $ErrorActionPreference = 'Stop'
 # TLS 1.2 for every request from the start: the update check ran before any download set it, and on PCs where
 # Windows PowerShell still offers only old TLS the server dropped it ("The underlying connection was closed").
@@ -13,6 +13,47 @@ if (-not $NoGui) {
     Add-Type -Namespace jaxeLauncher -Name Con -MemberDefinition '[DllImport("kernel32.dll")] public static extern System.IntPtr GetConsoleWindow(); [DllImport("user32.dll")] public static extern bool ShowWindow(System.IntPtr h, int c);'
 }
 if (-not $NoGui) { [void][jaxeLauncher.Con]::ShowWindow([jaxeLauncher.Con]::GetConsoleWindow(), 0) }
+# jaxe-launcher.exe opens in place of this window when the release has it, however this script was started: shortcuts,
+# jaxe Launcher.cmd and the restart after an update stay as they are. It has an event of its own to say that its page is
+# there. If it does not, because it cannot start (no WebView2, blocked, damaged), hangs or stays blank, it is ended and
+# this window opens. -Classic always opens this one, and a start with any other switch stays with this script.
+function Open-NextLauncher([string]$Program, [int]$Seconds = 25) {
+    $updater = $env:JAXE_LAUNCHER_READY
+    $next = $null; $ready = $null; $opened = $false
+    try {
+        # The updater waits 45 seconds from the start of this process, and this window needs some of them if it has to open.
+        if ($updater) {
+            $spent = ([DateTime]::Now - [Diagnostics.Process]::GetCurrentProcess().StartTime).TotalSeconds
+            $Seconds = [Math]::Max(5, $Seconds - [Math]::Ceiling($spent))
+        }
+        $id = 'Local\JaxeReady-' + [guid]::NewGuid().ToString('N')
+        $ready = [Threading.EventWaitHandle]::new($false, 'ManualReset', $id)
+        $env:JAXE_LAUNCHER_READY = $id
+        $next = Start-Process -FilePath $Program -WorkingDirectory (Split-Path $Program) -PassThru
+        $limit = [Diagnostics.Stopwatch]::StartNew()
+        while (!$ready.WaitOne(100) -and !$next.HasExited -and $limit.Elapsed.TotalSeconds -lt $Seconds) { }
+        # A quick close can signal between the wait and HasExited. Only the manual-reset event proves readiness.
+        $opened = $ready.WaitOne(0)
+        if ($opened -and $updater -match '^Local\\JaxeReady-[a-f0-9]{32}$') {
+            # Only now, so that an update whose window never came can be taken back. If the updater has given up
+            # meanwhile, its event is gone and the program is closed, as its file cannot be deleted while it runs.
+            $opened = $false
+            $event = [Threading.EventWaitHandle]::OpenExisting($updater)
+            try { $opened = $event.Set() } finally { $event.Dispose() }
+        }
+    } catch { Write-Verbose $_ } finally {
+        $env:JAXE_LAUNCHER_READY = $updater
+        if ($ready) { $ready.Dispose() }
+        if ($next) {
+            try {
+                if (!$opened -and !$next.HasExited) { $next.Kill(); [void]$next.WaitForExit(5000) }
+            } catch { Write-Verbose $_ } finally { $next.Dispose() }
+        }
+    }
+    $opened
+}
+if ($PSBoundParameters.Count -eq 0 -and [IO.File]::Exists("$PSScriptRoot\jaxe-launcher.exe") -and
+    (Open-NextLauncher "$PSScriptRoot\jaxe-launcher.exe")) { [Environment]::Exit(0) }
 Add-Type -AssemblyName System.Windows.Forms, System.Drawing
 
 $Root = $PSScriptRoot
@@ -6061,6 +6102,7 @@ function Assert-LauncherIdle {
 # Keep the old files on the same volume until the last copy succeeds.
 function Install-LauncherFiles($source, [string]$build, [scriptblock]$Restart) {
     $archivedPack = $null
+    $archivedLauncher = $null
     Assert-LauncherIdle
     if ($build -notmatch '^\d+(?:\.\d+){1,3}$') { throw 'Invalid release version.' }
     foreach ($required in 'jaxe.ps1','bin\jaxe.exe','jaxe Launcher.cmd') {
@@ -6083,6 +6125,15 @@ function Install-LauncherFiles($source, [string]$build, [scriptblock]$Restart) {
         [IO.FileAccess]::ReadWrite, [IO.FileShare]::None, 4096, [IO.FileOptions]::DeleteOnClose)
     $clean = $false
     try {
+        # A classic-only package must not start the previous version's optional launcher.
+        # Keep the file outside the active folder and put it back if the update fails.
+        $updating = 'jaxe-launcher.exe'
+        if ($files -notcontains $updating -and [IO.File]::Exists("$Root\$updating")) {
+            [void][IO.Directory]::CreateDirectory("$Root\backups")
+            $archivedLauncher = "$Root\backups\jaxe-launcher-$([guid]::NewGuid()).bak"
+            [IO.File]::Move("$Root\$updating", $archivedLauncher)
+            $saved.Push($updating)
+        }
         # A newer shader left in the folder can still be loaded by an older
         # engine. Switch the shipped pack as a unit, without replacing bin.
         $updating = 'bin\shader-replace'
@@ -6132,6 +6183,8 @@ function Install-LauncherFiles($source, [string]$build, [scriptblock]$Restart) {
                     if ([IO.Directory]::Exists("$Root\$rel")) { [IO.Directory]::Move("$Root\$rel", "$backup\failed-shaders") }
                     $original = if ($archivedPack) { $archivedPack } else { "$backup\$rel" }
                     [IO.Directory]::Move($original, "$Root\$rel")
+                } elseif ($rel -eq 'jaxe-launcher.exe' -and $archivedLauncher) {
+                    [IO.File]::Move($archivedLauncher, "$Root\$rel")
                 } else { [IO.File]::Move("$backup\$rel", "$Root\$rel") }
             }
             $clean = $true
