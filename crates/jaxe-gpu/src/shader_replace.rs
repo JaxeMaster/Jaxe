@@ -285,7 +285,7 @@ fn guard_binning(vendor: u32, device: u32, wine: bool, setting: Option<&str>) ->
 // open() can run before adapter selection. Offline translation keeps the base shader.
 pub(crate) fn set_ray_binning_adapter(vendor: u32, device: u32) {
     let setting = std::env::var("JAXE_RAY_BINNING_GUARD").ok();
-    let enabled = guard_binning(vendor, device, crate::host::on_wine(), setting.as_deref());
+    let enabled = guard_binning(vendor, device, jaxe_shader::emit::on_vkd3d(), setting.as_deref());
     GUARD_BINNING.store(enabled, Relaxed);
 }
 

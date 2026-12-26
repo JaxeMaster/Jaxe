@@ -147,7 +147,7 @@ pub(super) fn triangle_culled(
 }
 
 pub fn mesh_position_guard_enabled() -> bool {
-    super::lower::host_is_amd() && !super::on_wine()
+    super::lower::host_is_amd() && !super::on_vkd3d()
 }
 
 /// Generates a `vs_6_6` DXIL container that unpacks `emu`'s raw buffer (`t0,

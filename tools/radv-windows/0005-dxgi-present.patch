@@ -1,0 +1,94 @@
+diff --git a/src/amd/vulkan/radv_wsi.c b/src/amd/vulkan/radv_wsi.c
+index f348d641..9533d748 100644
+--- a/src/amd/vulkan/radv_wsi.c
++++ b/src/amd/vulkan/radv_wsi.c
+@@ -102,15 +102,9 @@ radv_init_wsi(struct radv_physical_device *pdev)
+ {
+    const struct radv_instance *instance = radv_physical_device_instance(pdev);
+ 
+-   /* On WDDM2, present with CPU copies blitted by GDI, unless RADV_PERFTEST=dxgi is set: then render to shared
+-    * D3D12 resources and copy them into DXGI swapchain buffers on a D3D12 queue.
+-    */
+-   const bool sw_present =
+-      pdev->drm_device_type == RADV_DRM_DEVICE_WDDM2 && !(instance->perftest_flags & RADV_PERFTEST_DXGI);
+-
+    VkResult result =
+       wsi_device_init(&pdev->wsi_device, radv_physical_device_to_handle(pdev), radv_wsi_proc_addr, &instance->vk.alloc,
+-                      pdev->wsi_master_fd, &pdev->drirc.options, &(struct wsi_device_options){.sw_device = sw_present});
++                      pdev->wsi_master_fd, &pdev->drirc.options, &(struct wsi_device_options){.sw_device = false});
+    if (result != VK_SUCCESS)
+       return result;
+ 
+diff --git a/src/vulkan/runtime/vk_dxgi.cpp b/src/vulkan/runtime/vk_dxgi.cpp
+index 99e4080b..f4127a7f 100644
+--- a/src/vulkan/runtime/vk_dxgi.cpp
++++ b/src/vulkan/runtime/vk_dxgi.cpp
+@@ -27,10 +27,26 @@
+ #include <dxgi1_4.h>
+ #include <directx/d3d12.h>
+ 
++/* Loads a system DLL by its full path. By name, a D3D12 application that runs on a translation layer
++ * would get the layer's dxgi.dll and d3d12.dll from its own directory, which run on this driver.
++ */
++static HMODULE
++vk_dxgi_load_system_library(const char *name)
++{
++   char path[MAX_PATH];
++   const UINT len = GetSystemDirectoryA(path, sizeof(path));
++   if (!len || len + 1 + strlen(name) >= sizeof(path))
++      return NULL;
++
++   path[len] = '\\';
++   strcpy(path + len + 1, name);
++   return LoadLibraryA(path);
++}
++
+ static IDXGIFactory4 *
+ vk_dxgi_get_factory(void)
+ {
+-   HMODULE dxgi_mod = LoadLibraryA("DXGI.DLL");
++   HMODULE dxgi_mod = vk_dxgi_load_system_library("dxgi.dll");
+    if (!dxgi_mod)
+       return NULL;
+ 
+@@ -135,7 +151,7 @@ vk_dxgi_create_d3d12_device(LUID adapter_luid)
+    if (!adapter)
+       return NULL;
+ 
+-   HMODULE d3d12_mod = LoadLibraryA("D3D12.DLL");
++   HMODULE d3d12_mod = vk_dxgi_load_system_library("d3d12.dll");
+    if (!d3d12_mod)
+       goto out;
+ 
+diff --git a/src/vulkan/wsi/wsi_common_win32.cpp b/src/vulkan/wsi/wsi_common_win32.cpp
+index e3d4d001..e7bf29f9 100644
+--- a/src/vulkan/wsi/wsi_common_win32.cpp
++++ b/src/vulkan/wsi/wsi_common_win32.cpp
+@@ -1413,10 +1413,26 @@ fail:
+    return result;
+ }
+ 
++/* Loads a system DLL by its full path. By name, a D3D12 application that runs on a translation layer
++ * would get the layer's dxgi.dll and d3d12.dll from its own directory, which run on this driver.
++ */
++static HMODULE
++wsi_load_system_library(const char *name)
++{
++   char path[MAX_PATH];
++   const UINT len = GetSystemDirectoryA(path, sizeof(path));
++   if (!len || len + 1 + strlen(name) >= sizeof(path))
++      return NULL;
++
++   path[len] = '\\';
++   strcpy(path + len + 1, name);
++   return LoadLibraryA(path);
++}
++
+ static IDXGIFactory4 *
+ dxgi_get_factory(bool debug)
+ {
+-   HMODULE dxgi_mod = LoadLibraryA("DXGI.DLL");
++   HMODULE dxgi_mod = wsi_load_system_library("dxgi.dll");
+    if (!dxgi_mod) {
+       return NULL;
+    }

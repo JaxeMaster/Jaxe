@@ -272,7 +272,29 @@ pub(crate) fn tier(device: &ID3D12Device) -> i32 {
 /// of 256 MB on a Series S run), which a test of the structures' memory must not change.
 fn rt_whole() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("JAXE_RT_WHOLE").is_some())
+    *ON.get_or_init(|| {
+        rt_whole_for(
+            std::env::var("JAXE_RT_WHOLE").ok().as_deref(),
+            jaxe_shader::emit::on_vkd3d() && !crate::host::on_wine(),
+        )
+    })
+}
+
+/// [`rt_whole`] from the switch: set to anything but `0` it is on, `0` turns it off, and unset it is on for
+/// `radv_windows`. The hangs it was made for there were a missing wait in the driver's shader compiler
+/// (tools/radv-windows, patch 0003). With that fixed both ways run; whole was the faster one on the one lap
+/// compared, for some 0.4 GB more video memory.
+fn rt_whole_for(switch: Option<&str>, radv_windows: bool) -> bool {
+    switch.map_or(radv_windows, |v| v.trim() != "0")
+}
+
+#[test]
+fn ray_tracing_memory_is_whole_by_default_only_on_radv_windows() {
+    assert!(rt_whole_for(None, true));
+    assert!(!rt_whole_for(None, false));
+    assert!(!rt_whole_for(Some("0"), true));
+    assert!(rt_whole_for(Some("1"), false));
+    assert!(rt_whole_for(Some(""), false));
 }
 
 // Avoid reserved geometry copies on legacy AMD drivers. This

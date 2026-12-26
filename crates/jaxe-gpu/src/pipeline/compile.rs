@@ -103,7 +103,7 @@ pub(super) fn driver_activity() -> String {
 }
 
 pub(super) fn driver() -> Permit<'static> {
-    let ceiling = if super::make::amd_host() {
+    let ceiling = if super::make::amd_driver() {
         AMD_CALLS
     } else {
         MAX_IN_FLIGHT

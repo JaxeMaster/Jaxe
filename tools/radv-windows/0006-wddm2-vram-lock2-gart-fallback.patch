@@ -1,0 +1,24 @@
+Subject: [PATCH] radv/wddm2: add GART_USWC fallback heap for CPU-visible VRAM Lock2
+
+
+diff --git a/src/amd/vulkan/winsys/wddm2/radv_wddm2_bo.c b/src/amd/vulkan/winsys/wddm2/radv_wddm2_bo.c
+index 435ff24..a11f0f4 100644
+--- a/src/amd/vulkan/winsys/wddm2/radv_wddm2_bo.c
++++ b/src/amd/vulkan/winsys/wddm2/radv_wddm2_bo.c
+@@ -200,8 +200,15 @@ radv_wddm2_fill_alloc_heaps(enum radeon_bo_domain initial_domain, enum radeon_bo
+       assert(!host_allocated);
+       if (!(flags & RADEON_FLAG_CPU_ACCESS))
+          radv_wddm2_add_alloc_heap(bo_info, &heap_count, ALLOC_HEAP_INVISIBLE);
+-      if (!(flags & RADEON_FLAG_NO_CPU_ACCESS))
++      if (!(flags & RADEON_FLAG_NO_CPU_ACCESS)) {
+          radv_wddm2_add_alloc_heap(bo_info, &heap_count, ALLOC_HEAP_LOCAL);
++         /* AMD's KMD (observed on 32.0.32031.5009 / Win10 19045) rejects D3DKMTLock2 with
++          * STATUS_INVALID_PARAMETER on resident LOCAL-only VRAM allocations; adding GART_USWC
++          * as a fallback heap keeps allocations resident in LOCAL VRAM (ReBAR) while allowing Lock2.
++          */
++         if (!(initial_domain & RADEON_DOMAIN_GTT))
++            radv_wddm2_add_alloc_heap(bo_info, &heap_count, ALLOC_HEAP_GART_USWC);
++      }
+    }
+ 
+    if ((initial_domain & RADEON_DOMAIN_GTT) || initial_domain == 0) {

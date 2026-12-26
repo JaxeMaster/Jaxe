@@ -1,0 +1,30 @@
+diff --git a/src/amd/compiler/aco_insert_waitcnt.cpp b/src/amd/compiler/aco_insert_waitcnt.cpp
+index 4f5c00d9..d19ff175 100644
+--- a/src/amd/compiler/aco_insert_waitcnt.cpp
++++ b/src/amd/compiler/aco_insert_waitcnt.cpp
+@@ -1084,6 +1084,10 @@ handle_block(Program* program, Block& block, wait_ctx& ctx)
+ 
+          if (is_ordered_count_acquire)
+             queued_imm.combine(ctx.bar[barrier_info_release_dep].imm[ffs(storage_gds) - 1]);
++      } else if (instr->format == Format::PSEUDO_BARRIER) {
++         /* Keep it: when a loop is processed again, it might have to wait for accesses from the
++          * previous iteration. insert_waitcnt() removes them at the end. */
++         new_instructions.emplace_back(std::move(instr));
+       }
+    }
+ 
+@@ -1182,6 +1186,14 @@ insert_waitcnt(Program* program)
+ 
+       out_ctx[current.index] = std::move(ctx);
+    }
++
++   for (Block& block : program->blocks) {
++      auto is_barrier = [](const aco_ptr<Instruction>& instr)
++      { return instr->format == Format::PSEUDO_BARRIER; };
++      block.instructions.erase(
++         std::remove_if(block.instructions.begin(), block.instructions.end(), is_barrier),
++         block.instructions.end());
++   }
+ }
+ 
+ } // namespace aco

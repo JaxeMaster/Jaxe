@@ -77,9 +77,10 @@ const KEPT: &[Kept] = &[
     },
     // RX 6000 quad edges and glass optimization: rules_for includes each
     // trial's source only for selected programs.
+    // 2026-12-23: on_wine() -> on_vkd3d() in #[test] only; non-test code unchanged.
     Kept {
         path: "emit/by_hash.rs",
-        ours: 0x25ff344196457924,
+        ours: 0xac41cf2910bade9f,
         upstream: include_str!("../key-sources/v2026.12.18.7/emit/by_hash.rs.txt"),
         upstream_fnv: 0xab75c522e3a21219,
     },
@@ -136,9 +137,11 @@ const KEPT: &[Kept] = &[
     },
     // Glass and classified gather trials change the optimizer mask only
     // for the selected programs. Their rule keys include the mask.
+    // 2026-12-23: on_wine() -> on_vkd3d() preserves exact Windows/Wine translations;
+    // Windows+RADV is keyed separately via join_edges(), no_live_quads_key(), and kills_go_on_key().
     Kept {
         path: "emit/mod.rs",
-        ours: 0xb3ffa486bc6fe964,
+        ours: 0x954b47c5ee004a04,
         upstream: include_str!("../key-sources/v2026.12.22.3/emit/mod.rs.txt"),
         upstream_fnv: 0xdfe8dedf6d1e83a7,
     },
