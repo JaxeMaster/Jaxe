@@ -45,7 +45,11 @@ change back first, and a notice tells you when one was made all the same.
 
 ## Not in this build
 
-Windows addons (`.asi`/`.dll`): they are Windows programs, and there is no Windows code in this game process.
+- Windows addons (`.asi`/`.dll`): they are Windows programs, and there is no Windows code in this game process.
+- KERO Radio, Take Screenshot and what only addons use (map markers, game pop-ups and the like): they need parts of
+  ViceHook that have no match here yet. Their rows are grey and say so.
+- The game's own Pricedown for titles. With the letter pictures of Kerosene 0.14.5 still in `Kerosene/pricedown/` titles
+  use those; without them they are in the menu's font.
 
 ## Build
 
@@ -55,7 +59,7 @@ Windows addons (`.asi`/`.dll`): they are Windows programs, and there is no Windo
 It fetches Kerosene's source at the commit named in `build.sh`, applies `kerosene.patch` to it, adds `port/` and builds
 against `crates/jaxe-mod/include`. Kerosene itself isn't in this repository. It needs git, make and g++ 13 or newer.
 
-The tests are of the crash guard, spawning, saves, sounds, the clipboard, HTTPS and fonts, then the mod in a stand-in for
+The tests are of the crash guard, spawning, a car's handling and plate (against made-up cars, also through Kerosene's undo list), saves, sounds, the clipboard, HTTPS and fonts, then the mod in a stand-in for
 jaxe (`port/test/mock_host.cpp`) that opens the menu by key and pad, walks into a page and closes it. Two more in
 `port/Makefile` need something extra: `vise-test` an unpacked VISE Linux bundle, `hook-test` jaxe's own mod runtime.
 
@@ -68,6 +72,7 @@ jaxe (`port/test/mock_host.cpp`) that opens the menu by key and pad, walks into 
 | `port/host.cpp` | jaxe's entry point; natives, script fibers, keys, pads, mouse, files, memory |
 | `port/overlay.cpp` | ViceHook's drawing functions over jaxe's overlay |
 | `port/guard.cpp` | guarded blocks over jaxe's `run_guarded` |
+| `port/vehicles.cpp` | a car's own handling, its plate, and traffic that stops for it (after ViceHook, MIT) |
 | `port/services.cpp` | the save hold, sounds, the clipboard, folders and HTTPS |
 | `port/fonts.cpp` | a theme's fonts, from files or installed (stb_truetype, fontconfig) |
 | `port/scripts.cpp` | the game's running scripts, for spawning from a script that can't make vehicles itself |

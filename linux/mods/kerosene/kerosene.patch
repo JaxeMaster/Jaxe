@@ -1,5 +1,56 @@
+diff --git a/.gitignore b/.gitignore
+index c8c7fe7..e65d002 100644
+--- a/.gitignore
++++ b/.gitignore
+@@ -70,3 +70,4 @@ tests/sim/menu.json
+ # Raw tables read from the game: kept on your own PC (tools/re/README.md says how to make them)
+ tools/re/wardrobe_audit/npc_kit_items.json
+ tools/re/wardrobe_audit/flags.json
++jaxe/out/
+diff --git a/src/addons.cpp b/src/addons.cpp
+index 985c50f..0c8e62d 100644
+--- a/src/addons.cpp
++++ b/src/addons.cpp
+@@ -2864,6 +2864,15 @@ bool Bucket::take(double most, double perSecond, bool onlyAsk) {
+ // A file or folder in the addon's own folder, by its path in there. Stricter than addonPath: no other place, not by ".." and not by
+ // a link in the folder either.
+ std::wstring finalPath(const std::wstring& path, bool* folder) {  // "" when there's nothing
++#ifdef KEROSENE_JAXE
++    char* const real = realpath(kj::nativePath(path.c_str()).c_str(), nullptr);
++    if (!real) return L"";
++    const std::wstring out = kj::toWide(real, strlen(real));
++    free(real);
++    const DWORD attr = GetFileAttributesW(out.c_str());
++    *folder = attr != INVALID_FILE_ATTRIBUTES && (attr & FILE_ATTRIBUTE_DIRECTORY);
++    return out;
++#else
+     const HANDLE h = CreateFileW(path.c_str(), FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
+                                  OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, nullptr);
+     if (h == INVALID_HANDLE_VALUE) return L"";
+@@ -2874,6 +2883,7 @@ std::wstring finalPath(const std::wstring& path, bool* folder) {  // "" when the
+     *folder = (is.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
+     out.resize(n < out.size() ? n : 0);
+     return out;
++#endif
+ }
+ int32_t ownPath(const Addon& a, const char* path, bool folder, std::wstring* out) {
+     std::string s;
+@@ -2888,7 +2898,12 @@ int32_t ownPath(const Addon& a, const char* path, bool folder, std::wstring* out
+     const std::wstring is = root.empty() ? L"" : finalPath(dir + util::toWide(s), &isFolder);
+     if (is.empty() || isFolder != folder) return KEROSENE_NOT_FOUND;
+     if (_wcsicmp(is.c_str(), root.c_str()) != 0) {  // or it is that folder itself
+-        if (root.back() != L'\\') root += L'\\';
++#ifdef KEROSENE_JAXE
++        const wchar_t slash = L'/';
++#else
++        const wchar_t slash = L'\\';
++#endif
++        if (root.back() != slash) root += slash;
+         if (_wcsnicmp(is.c_str(), root.c_str(), root.size()) != 0) return KEROSENE_BAD_ARG;
+     }
+     *out = dir + util::toWide(s);
 diff --git a/src/ammo.cpp b/src/ammo.cpp
-index 1c98d45..ca1c90a 100644
+index e188121..2281bf7 100644
 --- a/src/ammo.cpp
 +++ b/src/ammo.cpp
 @@ -44,6 +44,9 @@
@@ -55,7 +106,7 @@ index 1c98d45..ca1c90a 100644
      }
      g_searchedAt = util::now();
      util::log("ammo: none of your weapons found (%d pool(s) without them; searched %zu MB in %.1f s)", pools, searched >> 20, util::now() - t0);
-@@ -387,7 +401,7 @@ void topUp(const Ped& p, uint32_t hash) {
+@@ -431,7 +445,7 @@ void topUp(const Ped& p, uint32_t hash) {
      refillEmptied(hash);
  }
  
@@ -65,10 +116,10 @@ index 1c98d45..ca1c90a 100644
  void setTestMemory(const std::vector<std::pair<const void*, size_t>>& parts) {
      g_testMemory.clear();
 diff --git a/src/bodyshape.cpp b/src/bodyshape.cpp
-index 7d76e95..7ed4cbf 100644
+index 70a6fdf..b1c39aa 100644
 --- a/src/bodyshape.cpp
 +++ b/src/bodyshape.cpp
-@@ -53,10 +53,15 @@
+@@ -56,10 +56,15 @@
  #include <map>
  #include <set>
  
@@ -85,16 +136,16 @@ index 7d76e95..7ed4cbf 100644
  
  namespace bodyshape {
  namespace {
-@@ -330,7 +335,7 @@ std::string g_why;             // why the body controls can't run ("" when they
+@@ -291,7 +296,7 @@ std::string g_why;             // why the body controls can't run ("" when they
  std::string g_poseWhy;         // why face / fit / bounce / standing can't run
  int g_state = 0;               // 0 not checked, 1 usable, -1 not usable
  
 -#if defined(_WIN32) && defined(_MSC_VER)
 +#if KEROSENE_GAME_MEMORY
- constexpr uint32_t kImageSize = 0x0B06D000u;
+ constexpr uint32_t kImageSize = 0x0B06D000u;  // only a range for pointers (inImage), not a check of the build
  constexpr uint32_t kEntityFromId = 0x04D9FA40, kSetParam = 0x04F95310;
  constexpr uint32_t kBoneIndex = 0x000746E0, kSkelUpdate = 0x04DA4DB0, kSkelPose = 0x04DA5740;
-@@ -423,7 +428,7 @@ bool check() {
+@@ -388,7 +393,7 @@ bool check() {
  std::atomic<bool> g_coreFault{false};
  uintptr_t guardedEntity(uint32_t id) {
      __try {
@@ -103,7 +154,7 @@ index 7d76e95..7ed4cbf 100644
      } __except (EXCEPTION_EXECUTE_HANDLER) {
          g_coreFault = true;
          return 0;
-@@ -431,7 +436,7 @@ uintptr_t guardedEntity(uint32_t id) {
+@@ -396,7 +401,7 @@ uintptr_t guardedEntity(uint32_t id) {
  }
  bool guardedSet(uintptr_t store, uint32_t id, float v) {
      __try {
@@ -112,7 +163,7 @@ index 7d76e95..7ed4cbf 100644
          return true;
      } __except (EXCEPTION_EXECUTE_HANDLER) {
          g_coreFault = true;
-@@ -517,10 +522,13 @@ float sizeNow(uintptr_t ped) {
+@@ -482,10 +487,13 @@ float sizeNow(uintptr_t ped) {
  constexpr uint64_t kPoseMagic = 0x3145534F504F524Bull;     // "KROPOSE1"
  constexpr uint64_t kCopyMagic = 0x3259504F434F524Bull;     // "KROCOPY2"
  constexpr uint64_t kPoseJobMagic = 0x33424F4A504F524Bull;  // "KROPJOB3"
@@ -127,7 +178,7 @@ index 7d76e95..7ed4cbf 100644
      volatile LONG busy;         // threads inside the callback
      uint32_t installed;
      uint8_t saved[24];
-@@ -560,6 +568,22 @@ void buildHook(Hook* h, uintptr_t target, size_t patch, uint64_t magic) {
+@@ -525,6 +533,22 @@ void buildHook(Hook* h, uintptr_t target, size_t patch, uint64_t magic) {
      memcpy(t, &back, 8);
      h->tramp = reinterpret_cast<uint64_t>(h->trampCode);
      uint8_t* p = h->stub;
@@ -150,7 +201,7 @@ index 7d76e95..7ed4cbf 100644
      emit(p, {0x53, 0x56, 0x48, 0x83, 0xEC, 0x28, 0x48, 0x89, 0xCB});
      emit(p, {0xFF, 0x15});
      rel32(p, &h->tramp);
-@@ -573,6 +597,7 @@ void buildHook(Hook* h, uintptr_t target, size_t patch, uint64_t magic) {
+@@ -538,6 +562,7 @@ void buildHook(Hook* h, uintptr_t target, size_t patch, uint64_t magic) {
      emit(p, {0x48, 0x89, 0xF0, 0x48, 0x83, 0xC4, 0x28, 0x5E, 0x5B, 0xC3});
      // unwind data (push rbx, push rsi, sub rsp 28h), so the system and RtlVirtualUnwind can walk through the stub
      const uint8_t uw[12] = {0x01, 0x06, 0x03, 0x00, 0x06, 0x42, 0x02, 0x60, 0x01, 0x30, 0x00, 0x00};
@@ -158,7 +209,7 @@ index 7d76e95..7ed4cbf 100644
      memcpy(h->unwind, uw, sizeof uw);
      const auto base = reinterpret_cast<uintptr_t>(h);
      h->rf.BeginAddress = DWORD(reinterpret_cast<uintptr_t>(h->stub) - base);
-@@ -582,6 +607,11 @@ void buildHook(Hook* h, uintptr_t target, size_t patch, uint64_t magic) {
+@@ -547,6 +572,11 @@ void buildHook(Hook* h, uintptr_t target, size_t patch, uint64_t magic) {
  // Writes n bytes over code while every other thread is held, and only if none of them is inside the first `guard`
  // bytes. Nothing in the held part allocates or takes a lock. Returns the threads held, or -1/-2/-3.
  int patchCode(uintptr_t target, const uint8_t* bytes, size_t n, size_t guard) {
@@ -170,7 +221,7 @@ index 7d76e95..7ed4cbf 100644
      HANDLE th[1024];
      char held[1024] = {};
      int count = 0;
-@@ -619,6 +649,7 @@ int patchCode(uintptr_t target, const uint8_t* bytes, size_t n, size_t guard) {
+@@ -584,6 +614,7 @@ int patchCode(uintptr_t target, const uint8_t* bytes, size_t n, size_t guard) {
          CloseHandle(th[i]);
      }
      return result == 1 ? count : result;
@@ -178,7 +229,7 @@ index 7d76e95..7ed4cbf 100644
  }
  // A stub put in place by an earlier Kerosene in this game (before an Insert reload): found by its address, kept in
  // the process environment.
-@@ -652,11 +683,20 @@ std::string installHook(int which) {
+@@ -618,11 +649,20 @@ std::string installHook(int which) {
      }
      if (!sigOk(*s.sig)) return std::string("the game's ") + s.what + " routine isn't what 1.0.2.1 has (another mod may hook it)";
      if (!s.h) {
@@ -200,7 +251,7 @@ index 7d76e95..7ed4cbf 100644
          char v[40];
          snprintf(v, sizeof v, "%llx", static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(h)));
          SetEnvironmentVariableA(s.env, v);
-@@ -671,7 +711,7 @@ std::string installHook(int which) {
+@@ -637,7 +677,7 @@ std::string installHook(int which) {
      util::log("bodyshape: %s hook in place at %p (stub %p, %d threads held for the write)", s.what, reinterpret_cast<void*>(target), static_cast<void*>(s.h->stub), r);
      return "";
  }
@@ -209,7 +260,7 @@ index 7d76e95..7ed4cbf 100644
      Hook* h = g_sites[which].h;
      if (h && h->installed) InterlockedExchangePointer(&h->cb, reinterpret_cast<void*>(cb));
  }
-@@ -698,7 +738,7 @@ struct Skel {
+@@ -664,7 +704,7 @@ struct Skel {
  };
  uintptr_t guardedGetter(uintptr_t fn, uintptr_t ctx) {
      __try {
@@ -218,7 +269,7 @@ index 7d76e95..7ed4cbf 100644
      } __except (EXCEPTION_EXECUTE_HANDLER) {
          return 0;
      }
-@@ -722,7 +762,7 @@ int boneIndex(uintptr_t skel, const char* name) {
+@@ -688,7 +728,7 @@ int boneIndex(uintptr_t skel, const char* name) {
      int ix = -1;
      const uint32_t id = util::joaat(name);
      __try {
@@ -227,7 +278,7 @@ index 7d76e95..7ed4cbf 100644
      } __except (EXCEPTION_EXECUTE_HANDLER) {
          ix = -1;
      }
-@@ -750,7 +790,7 @@ bool worldPos(uintptr_t skel, int bone, float* o) {
+@@ -716,7 +756,7 @@ bool worldPos(uintptr_t skel, int bone, float* o) {
      V4 v;
      if (bone < 0) return false;
      __try {
@@ -236,7 +287,7 @@ index 7d76e95..7ed4cbf 100644
      } __except (EXCEPTION_EXECUTE_HANDLER) {
          return false;
      }
-@@ -762,7 +802,7 @@ bool worldRot(uintptr_t skel, int bone, float* q) {
+@@ -728,7 +768,7 @@ bool worldRot(uintptr_t skel, int bone, float* q) {
      V4 v;
      if (bone < 0) return false;
      __try {
@@ -245,7 +296,7 @@ index 7d76e95..7ed4cbf 100644
      } __except (EXCEPTION_EXECUTE_HANDLER) {
          return false;
      }
-@@ -797,7 +837,7 @@ inline void arc(const float* a, const float* b, float* q) {  // the shortest tur
+@@ -763,7 +803,7 @@ inline void arc(const float* a, const float* b, float* q) {  // the shortest tur
      if (n < 1e-6f) return;
      for (int i = 0; i < 4; ++i) q[i] = c[i] / n;
  }
@@ -254,7 +305,7 @@ index 7d76e95..7ed4cbf 100644
  
  // Sets are bound on the UI fiber and read by whichever game thread poses the skeleton. Three of each rotate and a set
  // is rebound at most every 100 ms, so a set a pose thread still reads is never the one being filled.
-@@ -1175,6 +1215,17 @@ inline float* hlFrameZ(uintptr_t frame, uintptr_t map, size_t lim) {  // the roo
+@@ -1141,6 +1181,17 @@ inline float* hlFrameZ(uintptr_t frame, uintptr_t map, size_t lim) {  // the roo
  }
  // The frame this skeleton was posed from: the pose job holds it in rsi and the bone -> frame map in rdi across the call
  // at 0x048AB43B; they're read back by unwinding out of the stub. Nothing unless the caller is exactly that call.
@@ -272,15 +323,15 @@ index 7d76e95..7ed4cbf 100644
  bool hlJobFrame(uintptr_t skel, uintptr_t& frame, uintptr_t& map) {
      const Hook* h = g_sites[H_POSE].h;
      if (!h) return false;
-@@ -1199,6 +1250,7 @@ bool hlJobFrame(uintptr_t skel, uintptr_t& frame, uintptr_t& map) {
-     }
-     return false;
+@@ -1153,6 +1204,7 @@ bool hlJobFrame(uintptr_t skel, uintptr_t& frame, uintptr_t& map) {
+     map = uintptr_t(c.Rdi);
+     return frame > 0x10000 && map > 0x10000 && (frame & 15) == 0;
  }
 +#endif
  // After the game's pose job: which character's jobs are the player's.
  void hlPoseJob(uintptr_t job) {
      if (g_hlOff.load(std::memory_order_relaxed) == 0) return;
-@@ -1409,7 +1461,17 @@ std::string hipBind(uintptr_t ped, float off) {
+@@ -1363,7 +1415,17 @@ std::string hipBind(uintptr_t ped, float off) {
  
  // ---- the callbacks the stubs call --------------------------------------------------------------
  std::atomic<int> g_poseFault{0};  // 1: a fault inside the pose callback switched the pose features off
@@ -299,7 +350,7 @@ index 7d76e95..7ed4cbf 100644
      __try {
          hipPose(skel);
          facePose(skel);
-@@ -1423,7 +1485,7 @@ void poseCallback(uintptr_t skel) {
+@@ -1377,7 +1439,7 @@ void poseCallback(uintptr_t skel) {
          g_poseFault.store(1);
      }
  }
@@ -308,7 +359,7 @@ index 7d76e95..7ed4cbf 100644
      __try {
          hlCopyJob(job);
      } __except (EXCEPTION_EXECUTE_HANDLER) {
-@@ -1431,7 +1493,7 @@ void copyJobCallback(uintptr_t job) {
+@@ -1385,7 +1447,7 @@ void copyJobCallback(uintptr_t job) {
          g_poseFault.store(1);
      }
  }
@@ -317,7 +368,7 @@ index 7d76e95..7ed4cbf 100644
      __try {
          hlPoseJob(job);
      } __except (EXCEPTION_EXECUTE_HANDLER) {
-@@ -1478,7 +1540,7 @@ void wanted(const Shape& sh, const std::vector<std::pair<uint32_t, bool>>& prese
+@@ -1433,7 +1495,7 @@ void wanted(const Shape& sh, const std::vector<std::pair<uint32_t, bool>>& prese
      }
  }
  
@@ -326,7 +377,7 @@ index 7d76e95..7ed4cbf 100644
  std::vector<Dof> g_dofs;
  uint64_t pedObject() { return metaped::pedObject(game::me()); }
  
-@@ -1598,7 +1660,7 @@ void applyPose(uintptr_t ped, const Shape& sh, double now, bool changed) {
+@@ -1618,7 +1680,7 @@ void applyPose(uintptr_t ped, const Shape& sh, double now, bool changed) {
              util::toast("Body Shape: face, fit and bounce aren't available: %s", i18n::tr(why).c_str());
              return;
          }
@@ -335,7 +386,7 @@ index 7d76e95..7ed4cbf 100644
          g_poseOk = true;
      }
      if (hipShare >= 0.01f && !g_hipJobs) {
-@@ -1642,7 +1704,7 @@ void applyPose(uintptr_t ped, const Shape& sh, double now, bool changed) {
+@@ -1662,7 +1724,7 @@ void applyPose(uintptr_t ped, const Shape& sh, double now, bool changed) {
  //  Public
  // ============================================================================================
  bool supported(std::string* why) {
@@ -344,7 +395,7 @@ index 7d76e95..7ed4cbf 100644
      const bool ok = check();
      if (!ok && why) *why = g_why;
      return ok;
-@@ -1663,7 +1725,7 @@ void tick(double now) {
+@@ -1743,7 +1805,7 @@ void tick(double now) {
          g_dirtySave = false;
          save();
      }
@@ -353,7 +404,7 @@ index 7d76e95..7ed4cbf 100644
      if (!check()) return;
      if (g_coreFault.load()) {
          static bool told = false;
-@@ -1765,7 +1827,7 @@ void tick(double now) {
+@@ -1854,7 +1916,7 @@ void tick(double now) {
  }
  
  void off() {
@@ -362,7 +413,7 @@ index 7d76e95..7ed4cbf 100644
      if (g_state > 0 && g_ped && g_pedWho >= 0) {
          if (const uintptr_t store = storeOf(g_ped))
              for (const auto& w : g_written) {
-@@ -1791,7 +1853,7 @@ void off() {
+@@ -1880,7 +1942,7 @@ void off() {
  }
  
  void shutdown(bool processExit) {
@@ -371,16 +422,16 @@ index 7d76e95..7ed4cbf 100644
      // DllMain: no game calls. The stubs stay (they're never freed); only our callbacks go, once no thread is inside
      // them. When the whole game is exiting its other threads are gone already: nothing to wait for.
      g_face.live.store(nullptr);
-@@ -1809,7 +1871,7 @@ void shutdown(bool processExit) {
+@@ -1898,7 +1960,7 @@ void shutdown(bool processExit) {
  // ============================================================================================
  namespace {
- void refreshWho() {
+ void refreshWho(bool fresh = false) {  // fresh: the game is asked now, not the answer kept for 2 s
 -#if defined(_WIN32) && defined(_MSC_VER)
 +#if KEROSENE_GAME_MEMORY
+     if (fresh) g_whoPed = Ped{};
      if (check()) g_who = playedWho();
  #else
-     g_who = g_simOn ? g_simWho : -1;
-@@ -1852,7 +1914,7 @@ void setAll(Shape& s, int kind, float v) {
+@@ -1943,7 +2005,7 @@ void setAll(Shape& s, int kind, float v) {
  // The body controls the character's body has (a man's body has no breast controls, say).
  std::set<uint32_t> presentControls() {
      std::set<uint32_t> out;
@@ -390,7 +441,7 @@ index 7d76e95..7ed4cbf 100644
      if (const uintptr_t store = storeOf(uintptr_t(pedObject()))) {
          dofsOf(store, g_dofs);
 diff --git a/src/carry.cpp b/src/carry.cpp
-index 534a9c2..9c2197b 100644
+index 3352ab6..0475dc2 100644
 --- a/src/carry.cpp
 +++ b/src/carry.cpp
 @@ -29,7 +29,10 @@
@@ -403,10 +454,10 @@ index 534a9c2..9c2197b 100644
 +#include "seh.h"
 +#endif
  namespace {
- constexpr uint32_t kImageSize = 0x0B06D000u;
  constexpr uint64_t kManagerRva = 0x0A922BD8;   // CInventoryManager*
+ constexpr uint64_t kLookupRva = 0x00B44D50;    // CInventory* (manager, int id), takes the manager's own lock
 diff --git a/src/core.h b/src/core.h
-index 11f811a..4530efd 100644
+index 9fd7b85..bb251a0 100644
 --- a/src/core.h
 +++ b/src/core.h
 @@ -30,6 +30,14 @@
@@ -424,17 +475,17 @@ index 11f811a..4530efd 100644
  // Xbox pad keys as ViceHook reports them (winuser.h guards these behind _WIN32_WINNT >= 0x0604).
  #ifndef VK_GAMEPAD_A
  #define VK_GAMEPAD_A 0xC3
-@@ -514,7 +522,7 @@ bool vhKeysChangeable();                    // this ViceHook.dll can change them
+@@ -525,7 +533,7 @@ bool vhKeysChangeable();                    // this ViceHook.dll can change them
  bool vhSetKey(int which, int vk);           // false: this ViceHook can't, or refused it
  bool vhReload();                            // ViceHook reloads every plugin after this frame (Kerosene too); false: can't
  bool vhReloadable();                        // this ViceHook.dll can reload plugins on request (Reset Kerosene)
--enum class Layer : uint8_t { Victory, Darner, Larp, Vodka, Shadder };  // Shadder: 0.13.1
-+enum class Layer : uint8_t { Victory, Darner, Larp, Vodka, Shadder, Jaxe };  // Shadder: 0.13.1; Jaxe: the native mod (jaxe/)
+-enum class Layer : uint8_t { Victory, Darner, Larp, Vodka, Shadder, DarlingLucia };  // Shadder: 0.13.1; DarlingLucia: 0.15.0
++enum class Layer : uint8_t { Victory, Darner, Larp, Vodka, Shadder, DarlingLucia, Jaxe };  // Shadder: 0.13.1; DarlingLucia: 0.15.0; Jaxe: the native mod (jaxe/)
  Layer layer();                              // the layer the game runs in, by its program's name
  bool underDarner();                         // the game runs in darner (not VIctory)
  bool underMiniXS();                         // the game runs in MiniXS (layer() is Larp then)
 diff --git a/src/drivetrain.cpp b/src/drivetrain.cpp
-index ebfd1af..100610f 100644
+index 65d180c..5e6cefe 100644
 --- a/src/drivetrain.cpp
 +++ b/src/drivetrain.cpp
 @@ -440,7 +440,7 @@ void tick(double seconds) {
@@ -447,7 +498,7 @@ index ebfd1af..100610f 100644
  #endif
          d.update(sample.ecs, wheelNow);
 diff --git a/src/drivetrain/vehicle_audio.cpp b/src/drivetrain/vehicle_audio.cpp
-index e7e7c63..3ff911c 100644
+index 9c5bafa..9dcfb05 100644
 --- a/src/drivetrain/vehicle_audio.cpp
 +++ b/src/drivetrain/vehicle_audio.cpp
 @@ -9,10 +9,14 @@
@@ -732,10 +783,10 @@ index 0f80b8b..8279bb4 100644
  #define KEROSENE_EXCEPT __except (EXCEPTION_EXECUTE_HANDLER)
  #else
 diff --git a/src/failsafe.cpp b/src/failsafe.cpp
-index 1d2a2ca..2148421 100644
+index 8d35e34..da8fc0d 100644
 --- a/src/failsafe.cpp
 +++ b/src/failsafe.cpp
-@@ -97,7 +97,7 @@ constexpr double kAutoEvery = 2.0;      // seconds between looks at the lead you
+@@ -98,7 +98,7 @@ constexpr double kAutoEvery = 2.0;      // seconds between looks at the lead you
  constexpr double kAutoAfter = 8.0;      // without a head or body this long: repaired (Wear Their Look puts its look back in 1 to 4 s)
  constexpr double kAutoWindow = 600.0;   // at most kAutoMost repairs per lead in this long
  constexpr int kAutoMost = 2;
@@ -744,7 +795,7 @@ index 1d2a2ca..2148421 100644
  bool g_auto = true;
  #else
  bool g_auto = false;  // the simulator: on where a test asks (testAuto), so the other runs' made-up looks are left alone
-@@ -744,6 +744,13 @@ bool broken() {
+@@ -746,6 +746,13 @@ bool broken() {
  void tick(double now) {
      load();
      autoTick(now);       // 0.13.1: Repair Automatically
@@ -759,7 +810,7 @@ index 1d2a2ca..2148421 100644
      saveSeenTick(now);   // 0.14.2 (#364)
      if ((g_taken[0] || g_changed[0]) && (g_taken[1] || g_changed[1])) return;  // both kept: nothing more this session
 diff --git a/src/firstperson.cpp b/src/firstperson.cpp
-index 95505ab..b56d3bd 100644
+index 3de6df4..277f350 100644
 --- a/src/firstperson.cpp
 +++ b/src/firstperson.cpp
 @@ -25,11 +25,14 @@
@@ -775,10 +826,10 @@ index 95505ab..b56d3bd 100644
  
 -#if defined(_WIN32) && defined(_MSC_VER)
 +#if KEROSENE_GAME_MEMORY
- constexpr uint32_t kImageSize = 0x0B06D000u;
  constexpr uint64_t kCallSite = 0x04224457;   // call rel32 -> view-mode switch, rcx = the component
  constexpr uint64_t kSwitchRva = 0x00AA00F0;  // void (component*)
-@@ -61,7 +64,7 @@ bool g_faulted = false;
+ constexpr uint64_t kVtableRva = 0x065B7D70;  // the component's vtable
+@@ -60,7 +63,7 @@ bool g_faulted = false;
  double g_waitSince = 0, g_nextVerify = 0;
  bool g_warnedWait = false;
  
@@ -787,7 +838,7 @@ index 95505ab..b56d3bd 100644
  uint64_t g_base = 0;
  uint8_t* g_stub = nullptr;  // never freed (see top)
  int32_t g_origRel = 0;
-@@ -114,6 +117,9 @@ bool check() {
+@@ -112,6 +115,9 @@ bool check() {
  
  // A page within +-2 GB of the call site, so a rel32 call can reach it.
  uint8_t* allocNear(uint64_t at) {
@@ -797,7 +848,7 @@ index 95505ab..b56d3bd 100644
      SYSTEM_INFO si;
      GetSystemInfo(&si);
      const uint64_t gran = si.dwAllocationGranularity ? si.dwAllocationGranularity : 0x10000;
-@@ -129,6 +135,7 @@ uint8_t* allocNear(uint64_t at) {
+@@ -127,6 +133,7 @@ uint8_t* allocNear(uint64_t at) {
          }
      }
      return nullptr;
@@ -805,7 +856,7 @@ index 95505ab..b56d3bd 100644
  }
  
  // Stub: mov [rip+0x39], rcx  (slot at +0x40) ; jmp [rip+0] ; dq switch
-@@ -150,6 +157,9 @@ volatile uint64_t* slotPtr() { return reinterpret_cast<volatile uint64_t*>(g_stu
+@@ -148,6 +155,9 @@ volatile uint64_t* slotPtr() { return reinterpret_cast<volatile uint64_t*>(g_stu
  // One aligned-enough 4-byte store (it doesn't cross a cache line), so a game thread sees the old or the new target.
  bool writeRel(int32_t rel) {
      void* at = reinterpret_cast<void*>(g_base + kCallSite + 1);
@@ -815,7 +866,7 @@ index 95505ab..b56d3bd 100644
      DWORD old = 0;
      if (!VirtualProtect(at, 4, PAGE_EXECUTE_READWRITE, &old)) return false;
      bool ok = true;
-@@ -162,6 +172,7 @@ bool writeRel(int32_t rel) {
+@@ -160,6 +170,7 @@ bool writeRel(int32_t rel) {
      VirtualProtect(at, 4, old, &tmp);
      FlushInstructionCache(GetCurrentProcess(), at, 4);
      return ok;
@@ -823,7 +874,7 @@ index 95505ab..b56d3bd 100644
  }
  
  bool arm() {
-@@ -229,11 +240,18 @@ uint64_t component(double now) {
+@@ -227,11 +238,18 @@ uint64_t component(double now) {
          g_comp = 0;
          g_applied = false;
          g_restoring = false;
@@ -842,7 +893,7 @@ index 95505ab..b56d3bd 100644
              g_nextVerify = now + 3.0;
              if (c != g_comp) adopt(c);
          } else if (!g_comp && !g_warnedWait && now - g_waitSince > 5.0) {
-@@ -303,7 +321,7 @@ const char* pauseReason() {
+@@ -301,7 +319,7 @@ const char* pauseReason() {
  }  // namespace
  
  bool supported(std::string* why) {
@@ -851,7 +902,7 @@ index 95505ab..b56d3bd 100644
      const bool ok = !g_faulted && check();
  #else
      const bool ok = false;
-@@ -314,7 +332,7 @@ bool supported(std::string* why) {
+@@ -312,7 +330,7 @@ bool supported(std::string* why) {
  }
  
  int mode() {
@@ -860,7 +911,7 @@ index 95505ab..b56d3bd 100644
      int m = -1;
      if (g_comp && readInt(g_comp + kModeOff, &m)) return m;
  #endif
-@@ -332,7 +350,7 @@ void set(bool want) {
+@@ -330,7 +348,7 @@ void set(bool want) {
          return;
      }
      g_on = want;
@@ -869,7 +920,7 @@ index 95505ab..b56d3bd 100644
      if (!want) {
          putBack(util::now());
          disarm();
-@@ -344,7 +362,7 @@ void set(bool want) {
+@@ -342,7 +360,7 @@ void set(bool want) {
  void tick(double now) {
      loadSettings();
      if (ui::hotkeyPressed(ui::Hotkey::FirstPerson)) set(!g_on);
@@ -878,7 +929,7 @@ index 95505ab..b56d3bd 100644
      if (g_faulted) return;
      finishRestore(now);
      if (!g_on) return;
-@@ -366,7 +384,7 @@ void tick(double now) {
+@@ -364,7 +382,7 @@ void tick(double now) {
  }
  
  void off() {
@@ -887,7 +938,7 @@ index 95505ab..b56d3bd 100644
      putBack(util::now());
      disarm();
  #endif
-@@ -376,7 +394,7 @@ void off() {
+@@ -374,7 +392,7 @@ void off() {
  // DllMain (process detach): no natives, no notifications, no waiting; just put the game back. The request is
  // left at third person (0), the game's normal view, because there's no next frame to restore -1 on.
  void shutdown() {
@@ -896,7 +947,7 @@ index 95505ab..b56d3bd 100644
      if (g_state > 0 && !g_faulted) {
          putBack(0);
          g_restoring = false;
-@@ -390,7 +408,7 @@ std::string status() {
+@@ -388,7 +406,7 @@ std::string status() {
      std::string why;
      if (!supported(&why)) return "N/A";
      if (!g_on) return "Off";
@@ -905,7 +956,7 @@ index 95505ab..b56d3bd 100644
      if (!g_comp) return "Finding camera...";
      const char* p = pauseReason();
      if (!strcmp(p, "freecam")) return "Paused (freecam)";
-@@ -434,7 +452,7 @@ void rows(ui::Menu& m) {
+@@ -432,7 +450,7 @@ void rows(ui::Menu& m) {
  }
  
  void lab(const std::string& sub) {
@@ -915,10 +966,10 @@ index 95505ab..b56d3bd 100644
      const bool ok = supported(&why);
      util::log("lab: fp: supported %d%s%s, on %d, patched %d, component %llX, applied %d, saved %d, restoring %d, in vehicles %d",
 diff --git a/src/game.cpp b/src/game.cpp
-index 71108f6..db4f63e 100644
+index 7b90fe1..3799301 100644
 --- a/src/game.cpp
 +++ b/src/game.cpp
-@@ -736,6 +736,75 @@ bool switchLead(bool toJason, std::string* why) {
+@@ -738,6 +738,75 @@ bool switchLead(bool toJason, std::string* why) {
      return true;
  }
  
@@ -994,19 +1045,122 @@ index 71108f6..db4f63e 100644
  // 0.13.1 (#177): whose own body `key` is: 1 Jason's, 0 Lucia's, -1 neither. Their known bodies (and what the game keeps
  // for them), or the body the game has each lead in now when that isn't a model Kerosene put anyone in. Picking one in the
  // Model Changer used to make a copy of it, which the game still took for the lead you were: "Become Jason" as Lucia left
+diff --git a/src/gamefont.cpp b/src/gamefont.cpp
+index 78a3d6f..606bc31 100644
+--- a/src/gamefont.cpp
++++ b/src/gamefont.cpp
+@@ -18,6 +18,93 @@
+ #include <type_traits>
+ #include <unordered_map>
+ 
++#ifdef KEROSENE_JAXE
++// jaxe has no gameAtlasSdf. The letter pictures Kerosene shipped until 0.14.5 (Kerosene\\pricedown, outline and shadow in
++// them) are used where a player still has them from then; without them titles are in the menu's font.
++#include <fstream>
++#include <map>
++#include <sstream>
++
++namespace gamefont {
++namespace {
++struct Glyph { float advance = 0.f, width = 0.f; int tex[2] = {-1, -1}; };  // white, gold
++Glyph g_glyphs[128];
++std::map<int, float> g_kern;  // (a << 8 | b)
++float g_cap = 1.f, g_pad = 0.f, g_height = 1.f, g_baseline = 0.f;
++int g_state = 0;  // 0 not looked, 1 ready, -1 not there
++
++float advance(const std::string& s, size_t i, float track) {  // in the pictures' pixels
++    const int c = (unsigned char)s[i];
++    float a = g_glyphs[c].advance;
++    if (i + 1 >= s.size()) return a;
++    const auto k = g_kern.find(c << 8 | (unsigned char)s[i + 1]);
++    return a + (k == g_kern.end() ? 0.f : k->second) + (c == ' ' ? 0.f : track * g_cap);
++}
++int picture(char set, int code) {
++    const std::wstring path = util::dataDir() + util::toWide(util::fmt("pricedown\\%c_%03d.png", set, code));
++    return util::fileExists(path) ? createTexture(util::toUtf8(path).c_str()) : -1;
++}
++}  // namespace
++
++bool ready() {
++    if (g_state) return g_state > 0;
++    g_state = -1;
++    int found = 0;
++    for (const std::string& line : util::readLines(util::dataDir() + L"pricedown\\metrics.txt")) {
++        std::istringstream in(line);
++        std::string kind;
++        in >> kind;
++        if (kind == "font") {
++            in >> g_cap >> g_pad >> g_height >> g_baseline;
++        } else if (kind == "c") {
++            int code = 0;
++            float adv = 0.f, width = 0.f;
++            if (!(in >> code >> adv) || code < 32 || code > 126) continue;
++            in >> width;
++            Glyph& g = g_glyphs[code];
++            g.advance = adv, g.width = width;
++            if (code == 32) continue;
++            g.tex[0] = picture('w', code), g.tex[1] = picture('g', code);
++            found += g.tex[0] >= 0 && g.tex[1] >= 0;
++        } else if (kind == "k") {
++            int a = 0, b = 0;
++            float k = 0.f;
++            if (in >> a >> b >> k) g_kern[a << 8 | b] = k;
++        }
++    }
++    if (found < 90 || !(g_cap > 1.f) || !(g_height > 1.f)) return util::log("titles use the menu's font: no letter pictures in Kerosene\\pricedown"), false;
++    g_state = 1;
++    return util::log("titles use the Pricedown letter pictures (%d letters)", found), true;
++}
++
++bool can(const std::string& s) {
++    if (!ready()) return false;
++    for (unsigned char c : s)
++        if (c < 32 || c > 126 || (c != 32 && g_glyphs[c].tex[0] < 0)) return false;
++    return true;
++}
++
++float width(const std::string& s, float track) {
++    float w = 0.f;
++    for (size_t i = 0; i < s.size(); ++i)
++        if ((unsigned char)s[i] < 128) w += advance(s, i, track);
++    return w / g_cap;
++}
++
++void draw(const std::string& s, float x, float base, float cap, float track, uint32_t rgba, float winW, float winH) {
++    if (!ready() || !(cap > 0.f) || !(winW > 0.f) || !(winH > 0.f)) return;
++    const float k = cap / g_cap, alpha = float(rgba & 0xFF) / 255.f, top = base - g_baseline * k;
++    const int set = (rgba & 0xFFu) != rgba && (rgba >> 8 & 0xFF) < 0x80 ? 1 : 0;  // little blue in it: the gold ones
++    for (size_t i = 0; i < s.size(); ++i) {
++        const unsigned char c = (unsigned char)s[i];
++        if (c >= 128) continue;
++        const Glyph& g = g_glyphs[c];
++        if (g.tex[set] >= 0) drawImage(g.tex[set], (x - g_pad * k) / winW, top / winH, g.width * k / winW, g_height * k / winH, alpha);
++        x += advance(s, i, track) * k;
++    }
++}
++}  // namespace gamefont
++#else
+ namespace gamefont {
+ namespace {
+ 
+@@ -191,3 +278,4 @@ void draw(const std::string& s, float x, float base, float cap, float track, uin
+ }
+ 
+ }  // namespace gamefont
++#endif  // KEROSENE_JAXE
 diff --git a/src/heat.cpp b/src/heat.cpp
-index 4bb22c8..23f6c33 100644
+index b0c7c84..42893ed 100644
 --- a/src/heat.cpp
 +++ b/src/heat.cpp
-@@ -40,7 +40,6 @@
- //   - a request while a search runs joins it (one more search after it) instead of "still looking".
- // Clear Wanted Level (player.cpp) asks for the heat with clearAsync and goes on: it doesn't wait for the search either.
+@@ -46,7 +46,6 @@
+ // fails (fieldPass). The fields need the script thread (they call the game's lookups): every caller here is on the UI
+ // fiber, which is a script fiber. heat_tier takes 0 only (the game's own clear), a look takes 0 (hidden, kept) or 1.
  #include "kerosene.h"
 -#include "heat_scan.h"
  
  #include <algorithm>
  #include <atomic>
-@@ -48,9 +47,12 @@
+@@ -54,9 +53,12 @@
  #include <functional>
  #include <memory>
  #include <mutex>
@@ -1019,7 +1173,7 @@ index 4bb22c8..23f6c33 100644
  namespace heat {
  namespace {
  using heatscan::isRecord;
-@@ -148,6 +150,19 @@ bool launch(Order* o) {
+@@ -155,6 +157,19 @@ bool launch(Order* o) {
      CloseHandle(t);
      return true;
  }
@@ -1039,7 +1193,7 @@ index 4bb22c8..23f6c33 100644
  #else
  bool launch(Order* o) {  // the simulator: the search runs at once, and the UI fiber takes its answer next frame
      searchMain(*o);
-@@ -420,7 +435,9 @@ void tick(double now) {  // UI fiber: the search's answers every frame; once a s
+@@ -550,7 +565,9 @@ void tick(double now) {  // UI fiber: the search's answers every frame; once a s
      forgetGone();
  }
  
@@ -1233,19 +1387,19 @@ index 818bd4d..deeb22a 100644
      } __except(EXCEPTION_EXECUTE_HANDLER) { ok=false;return 0; }
  }
 diff --git a/src/kerosene.h b/src/kerosene.h
-index 3d8399d..233f577 100644
+index 6f9735b..b4b8527 100644
 --- a/src/kerosene.h
 +++ b/src/kerosene.h
-@@ -95,6 +95,8 @@ bool playingAsNpc();                          // you're playing as such an NPC (
- const char* npcSwitchBlocked();               // why you can't switch into an NPC now; nullptr when you can
+@@ -97,6 +97,8 @@ const char* npcSwitchBlocked();               // why you can't switch into an NP
  int lead();                                   // 1 you're Jason, 0 Lucia, -1 neither (a model, an NPC)
+ int leadOf(const Ped& p);                     // the same for any ped: the lead whose ped it is, -1 neither
  bool switchLead(bool toJason, std::string* why = nullptr);  // the character swap: control into the other lead (worker fiber)
 +bool showBeside(const Ped& p, Vector3 at);      // waits: a story character put at a spot, awake and visible, and kept so for a moment
 +bool bringOtherLead(std::string* why = nullptr);  // waits: the lead you aren't, beside you (worker fiber)
  int leadOfModel(uint64_t key);                // 1 Jason's own body, 0 Lucia's, -1 neither (0.13.1, #177: "Become Jason" is a swap)
  // The lead Kerosene swapped you away from by itself (0.12.0): Match Body puts a woman's look on Lucia and a man's on Jason,
  // so wearing one can swap you, and a save made then loads you as the other lead. Kept in state.ini across game runs, and
-@@ -372,6 +374,7 @@ void clearIdentification();  // the clothing, appearance and vehicle icons off
+@@ -384,6 +386,7 @@ void clearIdentification();  // the clothing, appearance and vehicle icons off
  std::string levelText();     // the highest heat level in the records found ("-" none, "..." while looking)
  bool* outfitIcon();          // the icon switches: off erases that part of the description (saved), on writes it back
  bool* faceIcon();
@@ -1253,7 +1407,7 @@ index 3d8399d..233f577 100644
  bool* carIcon();
  void iconsChanged();
  void tick(double now);
-@@ -1110,6 +1113,11 @@ bool giveItemRawTo(const Ped& p, const uint64_t parent[2], uint32_t item, uint64
+@@ -1202,6 +1205,11 @@ bool giveItemRawTo(const Ped& p, const uint64_t parent[2], uint32_t item, uint64
  // 0.13.0: `quantity` of an item (mode 1: exactly that many); landing 0 add, 1 swap, 2 store; parent {0,0}: the ped.
  bool giveQuantity(const Ped& p, const uint64_t parent[2], uint32_t item, int quantity, uint64_t landing, std::string* why);
  int slot();
@@ -1266,7 +1420,7 @@ index 3d8399d..233f577 100644
  // 0.13.1: the last vehicle / ped / object create was given up on while the game still had it (it may land later:
  // don't ask again), how many such are waiting, and the per-frame watch that removes what they make when they land.
 diff --git a/src/looks.cpp b/src/looks.cpp
-index 9d412bf..b26ed04 100644
+index a24a983..411c3b5 100644
 --- a/src/looks.cpp
 +++ b/src/looks.cpp
 @@ -98,7 +98,10 @@ std::string g_why;
@@ -1279,13 +1433,13 @@ index 9d412bf..b26ed04 100644
 +#include "seh.h"
 +#endif
  namespace {
- constexpr uint32_t kImageSize = 0x0B06D000u;
  constexpr uint64_t kResolveRva = 0x0526E340, kModelRva = 0x000BF810, kLookRva = 0x05B56080, kRecordRva = 0x02778940,
+                    kDressRva = 0x019E4E60, kResidentRva = 0x019E4DD0;
 diff --git a/src/main.cpp b/src/main.cpp
-index 69be335..7b980bb 100644
+index 42e663c..3259e66 100644
 --- a/src/main.cpp
 +++ b/src/main.cpp
-@@ -338,6 +338,7 @@ BOOL APIENTRY DllMain(HMODULE module, DWORD reason, LPVOID reserved) {
+@@ -366,6 +366,7 @@ BOOL APIENTRY DllMain(HMODULE module, DWORD reason, LPVOID reserved) {
          wmods::shutdown();        // No Spread / No Recoil (Gamen0ut's #242): the game's values back (no natives)
          vpreview::shutdown();     // the vehicle pictures' thread stops (no natives)
          workshop::shutdown();     // the Workshop's download thread is told to stop (no natives)
@@ -1294,10 +1448,10 @@ index 69be335..7b980bb 100644
          scriptUnregister(module);
          instance::release();      // a copy that waits can take the game over (no natives)
 diff --git a/src/metaped.cpp b/src/metaped.cpp
-index 50a6415..e4872d6 100644
+index 8190526..d7eef6c 100644
 --- a/src/metaped.cpp
 +++ b/src/metaped.cpp
-@@ -164,7 +164,10 @@ std::string name(uint32_t h) {
+@@ -178,7 +178,10 @@ std::string name(uint32_t h) {
      return util::fmt("%08X", h);
  }
  
@@ -1307,15 +1461,15 @@ index 50a6415..e4872d6 100644
 +#include "seh.h"
 +#endif
  namespace {
- constexpr uint32_t kImageSize = 0x0B06D000u;
  constexpr uint64_t kResolveRva = 0x0526E340, kMetaRva = 0x00FE83B0, kRemoveRva = 0x027AB720;
+ // Dressing a ped from its inventory, the way the game does it at 0x0384FA70 (it dresses peds there; the wardrobe is
 diff --git a/src/native_wardrobe.cpp b/src/native_wardrobe.cpp
-index 504440a..08e68e9 100644
+index 104c245..bfafff1 100644
 --- a/src/native_wardrobe.cpp
 +++ b/src/native_wardrobe.cpp
-@@ -11,13 +11,16 @@
- // Windows (MSVC) only: it reads the TLS slots and guards the call with SEH, which the Linux simulator can't build.
+@@ -12,13 +12,16 @@
  #include "kerosene.h"
+ #include "undo.h"
  
 -#if defined(_WIN32) && defined(_MSC_VER)
 +#if KEROSENE_GAME_MEMORY
@@ -1331,7 +1485,7 @@ index 504440a..08e68e9 100644
  
  namespace nativeWardrobe {
  namespace {
-@@ -152,7 +155,7 @@ ControllerSearch findController(uintptr_t image, ScriptContext script) {
+@@ -153,7 +156,7 @@ ControllerSearch findController(uintptr_t image, ScriptContext script) {
  }
  
  struct FunctionRef { uint32_t offset, padding; uintptr_t program; };
@@ -1393,10 +1547,10 @@ index 92d3343..0ee8eca 100644
          .action("Go to Ped", "Move yourself next to the selected ped.", [] {
              if (!needSel()) return;
 diff --git a/src/pads.cpp b/src/pads.cpp
-index 0480e51..d0076e5 100644
+index 3fc75ff..d3447c9 100644
 --- a/src/pads.cpp
 +++ b/src/pads.cpp
-@@ -2323,6 +2323,74 @@ void shutdown() {
+@@ -2587,6 +2587,74 @@ void shutdown() {
  
  }  // namespace pads
  
@@ -1472,10 +1626,10 @@ index 0480e51..d0076e5 100644
  
  namespace pads {
 diff --git a/src/peds.cpp b/src/peds.cpp
-index 468c1ac..54f8b75 100644
+index 7695437..ebe54f4 100644
 --- a/src/peds.cpp
 +++ b/src/peds.cpp
-@@ -985,9 +985,18 @@ int buildMenu() {
+@@ -987,9 +987,18 @@ int buildMenu() {
          const std::string nm = charName(c);
          ch.action(util::fmt("Spawn %s", nm.c_str()), "Spawn this story character next to you (only while the game has the character loaded).", [cc, nm] {
                jobs::post(util::fmt("Spawning %s", nm.c_str()).c_str(), [cc, nm] {
@@ -1496,10 +1650,10 @@ index 468c1ac..54f8b75 100644
                });
            }).exp();
 diff --git a/src/player.cpp b/src/player.cpp
-index 0901a2d..86f8b9a 100644
+index a3a0156..dfb0d4a 100644
 --- a/src/player.cpp
 +++ b/src/player.cpp
-@@ -1408,10 +1408,11 @@ int buildMenu(int wardrobeM, int modelChangerM, int animsM) {
+@@ -1457,10 +1457,11 @@ int buildMenu(int wardrobeM, int modelChangerM, int animsM) {
              return s_text;
          })
          .action("Bring Other Protagonist", "Moves the other story character in front of you.", [] {
@@ -1515,6 +1669,29 @@ index 0901a2d..86f8b9a 100644
          })
          // 0.12.0: the swap itself, as a button. Before it the only way was Match Body (a look made for the other body), so
          // a player Match Body swapped and who saved then loaded as the other lead and had nothing that swapped back
+diff --git a/src/radio_songs.cpp b/src/radio_songs.cpp
+index c817c96..2aa5eeb 100644
+--- a/src/radio_songs.cpp
++++ b/src/radio_songs.cpp
+@@ -6,6 +6,9 @@
+ #include <algorithm>
+ #include <random>
+ #include <vector>
++#ifdef KEROSENE_JAXE
++#include "seh.h"  // after every other header
++#endif
+ 
+ namespace songs {
+ namespace {
+@@ -15,7 +18,7 @@ constexpr char kPlayersRadio[] = "56 48 83 EC 20 48 89 CE 8B 89 A0 0F 00 00 48 8
+ // Where they are in build 1.0.2.1: looked at first, because a search through the whole game holds it up for about 70 ms.
+ constexpr uintptr_t kManagerAt = 0x4C08390, kPlayersRadioAt = 0x4FD4560;
+ constexpr size_t kState = 0x200, kIsOn = 0x3D7;  // in a radio: 1 on, 2 off (1 too in a car whose radio nobody touched yet); and see the header
+-using PlayersRadio = uint8_t* (*)(uint8_t* manager);
++using PlayersRadio = uint8_t* (__fastcall*)(uint8_t* manager);
+ 
+ struct Song {
+     std::wstring path;
 diff --git a/src/relationship.cpp b/src/relationship.cpp
 index a12bb3d..bbb22e1 100644
 --- a/src/relationship.cpp
@@ -1929,13 +2106,27 @@ index 85729fa..9530d82 100644
  }
  
  void unloadNow();  // below: the reload's unload handler
+diff --git a/src/settings.cpp b/src/settings.cpp
+index b0efdcb..566ab65 100644
+--- a/src/settings.cpp
++++ b/src/settings.cpp
+@@ -183,6 +183,9 @@ void exportDiagnosticLog() {
+             const std::wstring parent = parentOf(mods);
+             constexpr size_t kTailBytes = 256u * 1024u;
+             const std::pair<const char*, std::wstring> logs[] = {
++#ifdef KEROSENE_JAXE
++                {"kerosene.log", parent.empty() ? L"" : parent + L".jaxe\\logs\\kerosene.log"},
++#endif
+                 {"ViceHook.log", mods + L"ViceHook.log"},
+                 {"ViceHook.log (parent)", parent.empty() ? L"" : parent + L"ViceHook.log"},
+                 {"vise.log", mods + L"vise.log"},
 diff --git a/src/siren.cpp b/src/siren.cpp
-index 45909a0..f9108d4 100644
+index 7a66107..7d0e91d 100644
 --- a/src/siren.cpp
 +++ b/src/siren.cpp
-@@ -23,7 +23,10 @@
- 
- namespace siren {
+@@ -36,7 +36,10 @@ constexpr uint64_t kRemovePart = 0xBAF45734DD937C4Eull;  // (vehicle, item)
+ bool sounds(const Vehicle& v) { return game::nativeOk(kSirenIsOn) && game::exists(v) && VEHICLE::IS_VEHICLE_SIREN_ON(v); }
+ }  // namespace
  
 -#if defined(_WIN32) && defined(_MSC_VER)
 +#if KEROSENE_GAME_MEMORY
@@ -1943,7 +2134,7 @@ index 45909a0..f9108d4 100644
 +#include "seh.h"
 +#endif
  namespace {
- constexpr uint32_t kParts[] = {0x4FD248B1u, 0xE98F6CA0u, 0xECEABCD5u, 0x8B99F1D5u};
+ constexpr uint32_t kParts[] = {0x4FD248B1u, 0xE98F6CA0u, 0xECEABCD5u};  // its sound, the siren, its lights
  constexpr int kCount = int(sizeof kParts / sizeof kParts[0]);
 diff --git a/src/spawn.cpp b/src/spawn.cpp
 index 6b1704b..30ba85e 100644
@@ -2178,19 +2369,42 @@ index 6b1704b..30ba85e 100644
                  const bool gone = made && game::deleteEntity(e);
                  util::log("spawn: the %s given up on %.0f s ago was made after all: %s", l.what.c_str(), now - l.since,
 diff --git a/src/spooner.cpp b/src/spooner.cpp
-index ebf6eea..438591c 100644
+index cecbb99..a9615b2 100644
 --- a/src/spooner.cpp
 +++ b/src/spooner.cpp
-@@ -212,13 +212,24 @@ bool button(int vk) {
+@@ -346,6 +346,31 @@ bool button(int vk) {
      }
      return isDown;
  }
 +#elif defined(KEROSENE_JAXE)  // jaxe hands mods the buttons and the wheel
 +bool attach(HWND) { return true; }
 +void detach() {}
++void logNote() {}
++cammotion::Source g_source;
++const char* g_sourceName = "not moved";
++// The mouse's own counts, as jaxe hands them to mods. False: the game's camera turns the Spooner's, as before.
++bool turn(HWND h, bool on, bool rawOk, float, float* dx, float* dy) {
++    *dx = *dy = 0.f;
++    int x = 0, y = 0;
++    kj::takeMouse(&x, &y);
++    if (!on || !h) {
++        if (!h) g_source.reset(), g_sourceName = "not moved";
++        return false;
++    }
++    if (!g_source.raw(rawOk, x || y, false)) {
++        g_sourceName = "through the game's camera";
++        return false;
++    }
++    g_sourceName = "its own counts";
++    *dx = float(x);
++    *dy = float(y);
++    return true;
++}
 +bool button(int vk) { return kj::mouseHeld(vk); }
  #else
  bool attach(HWND) { return false; }
+ void logNote() {}
+@@ -355,8 +380,15 @@ bool turn(HWND, bool, bool, float, float* dx, float* dy) { *dx = *dy = 0.f; retu
  void detach() {}
  bool button(int) { return false; }
  #endif
@@ -2207,10 +2421,10 @@ index ebf6eea..438591c 100644
  
  // ============================================================================================
 diff --git a/src/studio.cpp b/src/studio.cpp
-index bcb95b2..62e5ced 100644
+index f92a840..72cb7b0 100644
 --- a/src/studio.cpp
 +++ b/src/studio.cpp
-@@ -457,8 +457,14 @@ void resetPart(const std::string& part) {
+@@ -462,8 +462,14 @@ void resetPart(const std::string& part) {
  void openFolder() {
      if (!g_s.on) return;
      using ShellExec = void*(WINAPI*)(HWND, const wchar_t*, const wchar_t*, const wchar_t*, const wchar_t*, int);
@@ -2225,7 +2439,7 @@ index bcb95b2..62e5ced 100644
      const std::wstring dir = g_s.dir;
      if (!fn || reinterpret_cast<intptr_t>(fn(nullptr, L"open", dir.c_str(), nullptr, nullptr, 1 /* SW_SHOWNORMAL */)) <= 32)
          return util::notify("Couldn't open the folder: it's %s", util::toUtf8(dir).c_str());
-@@ -1484,8 +1490,14 @@ void openExports() {
+@@ -1497,8 +1503,14 @@ void openExports() {
      const std::wstring dir = util::dataDir() + L"exports\\";
      CreateDirectoryW(dir.substr(0, dir.size() - 1).c_str(), nullptr);
      using ShellExec = void*(WINAPI*)(HWND, const wchar_t*, const wchar_t*, const wchar_t*, const wchar_t*, int);
@@ -2240,6 +2454,45 @@ index bcb95b2..62e5ced 100644
      if (!fn || reinterpret_cast<intptr_t>(fn(nullptr, L"open", dir.c_str(), nullptr, nullptr, 1)) <= 32)
          util::notify("Couldn't open the folder: it's %s", util::toUtf8(dir).c_str());
  }
+@@ -1540,8 +1552,12 @@ void deleteStudioTheme(const std::string& file) {
+             return util::notify("Can't delete a linked theme folder");
+     }
+     if (ec) return util::notify("Couldn't read the theme folder");
++#else
++#ifdef KEROSENE_JAXE
++    const fs::path folder(kj::nativePath(src.c_str()));
+ #else
+     const fs::path folder(simPath(src.c_str()));
++#endif
+ #endif
+     const themedelete::Result done = themedelete::removeTheme(folder);
+     if (done.why)
+@@ -1685,8 +1701,12 @@ int buildMenu() {
+     // What a deleted theme left behind because it was still in use (Delete This Theme).
+ #ifdef _WIN32
+     const std::filesystem::path themes(ui::themesFolder());
++#else
++#ifdef KEROSENE_JAXE
++    const std::filesystem::path themes(kj::nativePath(ui::themesFolder().c_str()));
+ #else
+     const std::filesystem::path themes(simPath(ui::themesFolder().c_str()));
++#endif
+ #endif
+     if (const int n = themedelete::sweep(themes)) util::log("theme: finished deleting %d theme folder(s)", n);
+     g_main = ui::create("Theme Studio");
+diff --git a/src/surface_grip.h b/src/surface_grip.h
+index 88c945d..31676a6 100644
+--- a/src/surface_grip.h
++++ b/src/surface_grip.h
+@@ -2,7 +2,7 @@
+ #include "surface_grip_profile.h"
+ 
+ namespace surfaceGrip {
+-#if defined(_WIN32) && defined(_MSC_VER) && !defined(KEROSENE_NO_VEHICLE_AUDIO)
++#if ((defined(_WIN32) && defined(_MSC_VER)) || defined(KEROSENE_JAXE)) && !defined(KEROSENE_NO_VEHICLE_AUDIO)
+ bool usable();  // game build 1.0.2.1, with ViceHook's unload handler (after init)
+ void init(HMODULE module);
+ void tick(const Vehicle& car);
 diff --git a/src/teleport.cpp b/src/teleport.cpp
 index 6d40a05..cade8d9 100644
 --- a/src/teleport.cpp
@@ -2283,7 +2536,7 @@ index 6d40a05..cade8d9 100644
          float gz;
          if (game::groundZ(p, &gz)) { if (probeSince < 0) probeSince = util::now(); }
          else probeSince = -1;
-@@ -141,5 +157,9 @@ bool holdUntilLoaded(const Entity& e, Vector3 p, int minMs, int maxMs, const Req
+@@ -141,7 +157,11 @@ bool holdUntilLoaded(const Entity& e, Vector3 p, int minMs, int maxMs, const Req
  // ---- The street beside a building (0.14.0, #84) ----
  constexpr float kStreetMaxGap = 40.f, kStreetMinDrop = 3.f, kStreetStep = 8.f;
  constexpr int kStreetSteps = 6;
@@ -2293,6 +2546,8 @@ index 6d40a05..cade8d9 100644
  constexpr int kStreetWaitMs = 1500;  // the navigation data around you streams in after the collision
 +#endif
  constexpr float kRoadNear = 60.f;    // a road node this close at the ground's height: the ground is the street, not a roof
+ constexpr int kSafeNotInterior = 4, kSafeNotWater = 8;  // GTA V's GSC_FLAG_* values (unchecked in GTA VI)
+ constexpr uint64_t kSafeCoord = 0x75BE663549E37178ull, kVehicleNode = 0x34DBCCABDC3002B3ull;
 @@ -189,8 +209,18 @@ bool streetBeside(const Entity& e, float x, float y, float ground, bool below, V
      if (!game::nativeOk(ped ? kSafeCoord : kVehicleNode)) return false;
      const auto lower = [&](const Vector3& s) { return s.z <= ground - kStreetMinDrop; };
@@ -2415,7 +2670,7 @@ index 6d40a05..cade8d9 100644
      if (!r.quiet) util::notify(i18n::tr(L.water ? "Teleported to %s (in the water)" : "Teleported to %s").c_str(), label.c_str());
      out.ok = true;
 diff --git a/src/training_data.cpp b/src/training_data.cpp
-index 10a3f38..83c6d7d 100644
+index 03b79ad..c324256 100644
 --- a/src/training_data.cpp
 +++ b/src/training_data.cpp
 @@ -58,7 +58,7 @@ bool ambiguous[2]{};
@@ -2436,16 +2691,16 @@ index 10a3f38..83c6d7d 100644
              return {};
          const uintptr_t next = uintptr_t(region.BaseAddress) + region.RegionSize;
          if (next <= cursor)
-@@ -205,7 +205,7 @@ void syncRewards(int who, Skill skill, int from, int to) {
+@@ -206,7 +206,7 @@ void syncRewards(int who, Skill skill, int from, int to) {
                skill == Strength ? "max health" : "max stamina", old, target, steps);
  }
  bool replaceBytes(uintptr_t field, const void *before, const void *after, size_t size) {
 -#if defined(_WIN32)
 +#if defined(_WIN32) || defined(KEROSENE_JAXE)
-     unsigned char current[sizeof(Value)];
+     unsigned char current[16];
      SIZE_T n = 0;
      auto *dest = reinterpret_cast<void *>(field);
-@@ -261,7 +261,7 @@ unsigned ready(double now, unsigned wanted) {
+@@ -421,7 +421,7 @@ unsigned ready(double now, unsigned wanted) {
              forgetLocation();
              return 0;
          }
@@ -2454,7 +2709,7 @@ index 10a3f38..83c6d7d 100644
          testScanned += bytes;
  #endif
          for (size_t i = 0; i < bytes / sizeof(uintptr_t); ++i)
-@@ -342,7 +342,7 @@ bool fitness(int who, Fitness &out) {
+@@ -610,7 +610,7 @@ bool fitness(int who, Fitness &out) {
      out = {get(kAttrMaxHealth), get(kAttrMaxStamina), get(kAttrMuscle), get(kAttrWeight)};
      return out.maxHealth >= 0 || out.maxStamina >= 0 || out.muscle >= 0 || out.weight >= 0;
  }
@@ -2464,7 +2719,7 @@ index 10a3f38..83c6d7d 100644
  void setTestArena(void *data, size_t length, uintptr_t mapType) {
      forgetLocation();
 diff --git a/src/ttpf.cpp b/src/ttpf.cpp
-index 01f86f8..5b5429d 100644
+index 4e54e86..726ea55 100644
 --- a/src/ttpf.cpp
 +++ b/src/ttpf.cpp
 @@ -66,6 +66,8 @@
@@ -2488,10 +2743,10 @@ index 01f86f8..5b5429d 100644
      std::string s;
      for (size_t i = 0; i < w.size(); i++) {
 diff --git a/src/ui.cpp b/src/ui.cpp
-index 548d52a..46ac76a 100644
+index 4a280f8..c132178 100644
 --- a/src/ui.cpp
 +++ b/src/ui.cpp
-@@ -597,6 +597,9 @@ FontAsk fontAsk(const std::string& given) {
+@@ -600,6 +600,9 @@ FontAsk fontAsk(const std::string& given) {
      }
      return a;
  }
@@ -2501,7 +2756,7 @@ index 548d52a..46ac76a 100644
  int fontSlot(const std::string& given, std::string* why) {
      const FontAsk ask = fontAsk(given);
      auto say = [why](const std::string& m) { *why += (why->empty() ? "" : "; ") + m; };  // every reason, in order
-@@ -649,6 +652,9 @@ int fontSlot(const std::string& given, std::string* why) {
+@@ -652,6 +655,9 @@ int fontSlot(const std::string& given, std::string* why) {
      const std::string madeKey = util::lower(target) + style;
      auto it = s_made.find(madeKey);
      const int id = it != s_made.end() ? it->second : (s_made[madeKey] = g_vt.createFont(target.c_str(), ask.weight, ask.italic ? TRUE : FALSE));
@@ -2511,25 +2766,25 @@ index 548d52a..46ac76a 100644
      if (id <= 0) {
          say(name + ": ViceHook couldn't load it as a font: " + (builtIn >= 0 ? "drawn as it comes" : "Segoe UI instead"));
          return builtIn >= 0 ? builtInSlot() : 0;
-@@ -2051,6 +2057,8 @@ const int kAutoVodka[] = {VK_F4, VK_F3, VK_F2, VK_F11, VK_F12, 0, 0, 0, 0, 0, VK
- // menu, F11 borderless full screen, [ and ] aim sensitivity. Vodka's keys but F11, so Noclip goes to Home. worldsmith,
- // which SHADDER ships switched on in engine\mods, has F5, F6 and F8 (none of these).
- const int kAutoShadder[] = {VK_F4, VK_F3, VK_F2, VK_HOME, VK_F12, 0, 0, 0, 0, 0, VK_F1, 0, 0, 0, VK_OEM_PLUS};
+@@ -2093,6 +2099,8 @@ const int kAutoShadder[] = {VK_F4, VK_F3, VK_F2, VK_END, VK_F12, 0, 0, 0, 0, 0,
+ // its settings, F3 its overlay, F4 and Insert its own mod menu, F5 on-foot keys, F6 the mouse, F7 first person, F8
+ // auto-center, F12 screenshots, [ and ] mouse sensitivity.
+ const int kAutoLucia[] = {VK_F9, VK_NEXT, VK_HOME, VK_F11, VK_END, 0, 0, 0, 0, 0, VK_PRIOR, 0, 0, 0, VK_OEM_PLUS, VK_OEM_PERIOD, VK_OEM_COMMA, 0};
 +// jaxe on Linux (Kerosene as its native mod, jaxe/): it uses F1, F3, F8, F9, F10, F12 and Home itself (its KEYBINDS.txt).
-+const int kAutoJaxe[] = {VK_F4, VK_F2, VK_F6, VK_F11, VK_END, 0, 0, 0, 0, 0, VK_F7, 0, 0, 0, VK_OEM_PLUS};
++const int kAutoJaxe[] = {VK_F4, VK_F2, VK_F6, VK_F11, VK_END, 0, 0, 0, 0, 0, VK_F7, 0, 0, 0, VK_OEM_PLUS, VK_OEM_PERIOD, VK_OEM_COMMA, 0};
  // Teleport to Waypoint, Undo Last Teleport, Auto Drive (0.11.0, akarakalp's #92 and #94), Vehicle Jump (0.11.0,
  // Gamen0ut's #72: its F3 under larp is larp's clean recording key now, and larp has no F key left) and Restore Original
- // Character (0.11.0, issue #41) have no automatic key (0 above) on any layer (Spooner Mode, 0.12.0, Kyuhl's #106, has one:
-@@ -2061,7 +2069,7 @@ static_assert(std::size(kHotkeyLabels) == size_t(Hotkey::Count) && std::size(kHo
+ // Character (0.11.0, issue #41) and Take Screenshot (0.15.0, #305) have no automatic key (0 above) on any layer (Spooner Mode, 0.12.0, Kyuhl's #106, has one:
+@@ -2103,7 +2111,7 @@ static_assert(std::size(kHotkeyLabels) == size_t(Hotkey::Count) && std::size(kHo
                    std::size(kAutoVictory) == size_t(Hotkey::Count) && std::size(kAutoDarner) == size_t(Hotkey::Count) &&
                    std::size(kAutoLarp) == size_t(Hotkey::Count) && std::size(kAutoNerr) == size_t(Hotkey::Count) &&
                    std::size(kAutoMiniXS) == size_t(Hotkey::Count) && std::size(kAutoVodka) == size_t(Hotkey::Count) &&
--                  std::size(kAutoShadder) == size_t(Hotkey::Count) && std::size(kAutoLmb) == size_t(Hotkey::Count),
-+                  std::size(kAutoShadder) == size_t(Hotkey::Count) && std::size(kAutoJaxe) == size_t(Hotkey::Count) && std::size(kAutoLmb) == size_t(Hotkey::Count),
+-                  std::size(kAutoShadder) == size_t(Hotkey::Count) && std::size(kAutoLmb) == size_t(Hotkey::Count) &&
++                  std::size(kAutoJaxe) == size_t(Hotkey::Count) && std::size(kAutoShadder) == size_t(Hotkey::Count) && std::size(kAutoLmb) == size_t(Hotkey::Count) &&
+                   std::size(kAutoNerr7) == size_t(Hotkey::Count) && std::size(kAutoBogdy) == size_t(Hotkey::Count) && std::size(kAutoLucia) == size_t(Hotkey::Count),
                "every hotkey table has one entry per ui::Hotkey");
  static_assert(size_t(Hotkey::Count) <= sizeof(Settings::keys) / sizeof(int), "Settings::keys holds every hotkey");
- // Where an automatic hotkey goes when its key is taken (by a key you picked for another hotkey): the first free one.
-@@ -2152,6 +2160,9 @@ static bool underLarpMoreBetter() {
+@@ -2208,6 +2216,9 @@ static bool underLarpMoreBetter() {
  // before the rename shipped the runtime as larp.exe: a larp*.exe with vodka-launcher.exe beside it is Vodka (it has
  // Vodka's keys, not larp's).
  Layer layer() {
@@ -2539,17 +2794,17 @@ index 548d52a..46ac76a 100644
      static const Layer detected = [] {
          std::wstring folder, nameBuf;
          programPath(folder, nameBuf);
-@@ -2194,6 +2205,7 @@ const char* layerName() {
-                                : underLarpMoreBetter() ? "larp-more-better (larp)" : "larp (CNF)";
-         case Layer::Vodka: return underVodkaRdna() ? "vodka-rdna (Vodka)" : "Vodka";
+@@ -2269,6 +2280,7 @@ const char* layerName() {
+                                 : programIs(L"vodka-continued") ? "Vodka Continued" : underVodkaRdna() ? "vodka-rdna (Vodka)" : "Vodka";
          case Layer::Shadder: return "SHADDER (larp)";
+         case Layer::DarlingLucia: return "DarlingLucia";
 +        case Layer::Jaxe: return "jaxe";
          default: return "VIctory";
      }
  }
-@@ -2237,6 +2249,14 @@ bool reservedKey(int vk, std::string* who) {
-                       : vk == VK_F3 ? "darner's stats panel" : vk == VK_F7 ? "darner's hard GPU flush" : "darner's soft GPU flush";
-         return true;
+@@ -2333,6 +2345,14 @@ bool reservedKey(int vk, std::string* who) {
+                 return true;
+             }
      }
 +    if (layer() == Layer::Jaxe) {
 +        const char* s = vk == VK_F1 ? "jaxe's performance panel" : vk == VK_F3 ? "jaxe's feed message key"
@@ -2560,17 +2815,17 @@ index 548d52a..46ac76a 100644
 +        if (s) return true;
 +    }
      if (layer() == Layer::Larp) {
-         struct Taken { int vk; const char* who; };
          static const Taken kLarp[] = {
-@@ -2323,6 +2343,7 @@ int autoHotkey(Hotkey h) {
-         case Layer::Larp: return (underMiniXS() ? kAutoMiniXS : underNerr() ? kAutoNerr : underLarpMoreBetter() ? kAutoLmb : kAutoLarp)[int(h)];
-         case Layer::Vodka: return kAutoVodka[int(h)];
+             {VK_F2, "the mouse release in GIMZZY's larp"}, {VK_F5, "larp's force on-foot toggle"},
+@@ -2424,6 +2444,7 @@ int autoHotkey(Hotkey h) {
+         case Layer::Vodka: return (underBogdy() ? kAutoBogdy : kAutoVodka)[int(h)];
          case Layer::Shadder: return kAutoShadder[int(h)];
+         case Layer::DarlingLucia: return kAutoLucia[int(h)];
 +        case Layer::Jaxe: return kAutoJaxe[int(h)];
          default: return kAutoVictory[int(h)];
      }
  }
-@@ -2883,6 +2904,10 @@ static HWND overlayWindow(double now) {
+@@ -3011,6 +3032,10 @@ static HWND overlayWindow(double now) {
  // in front, and the overlay still isn't showing, say why in the log (once per open): which window was in front,
  // whether it fills the screen, and which window the overlay covers.
  static void overlayWatch(double now, bool open) {
@@ -2581,7 +2836,7 @@ index 548d52a..46ac76a 100644
      static double s_hiddenSince = 0;
      static bool s_logged = false;
      if (!open) { s_hiddenSince = 0; s_logged = false; return; }
-@@ -3234,6 +3259,16 @@ std::string clipboardLine() {
+@@ -3362,6 +3387,16 @@ std::string clipboardLine() {
          }
      }
      CloseClipboard();
@@ -2598,7 +2853,7 @@ index 548d52a..46ac76a 100644
  #endif
      return util::trim(out);
  }
-@@ -3252,6 +3287,8 @@ void clipboardSet(const std::string& text) {
+@@ -3380,6 +3415,8 @@ void clipboardSet(const std::string& text) {
          }
      }
      CloseClipboard();
@@ -2607,7 +2862,7 @@ index 548d52a..46ac76a 100644
  #endif
  }
  
-@@ -6806,6 +6843,12 @@ void tick(double now, float dt) {
+@@ -6908,6 +6945,12 @@ void tick(double now, float dt) {
      static double nextMetrics = 0;
      if (now >= nextMetrics) { updateWindowMetrics(); nextMetrics = now + 0.5; }
      if (g_fade > 0.001f) drawMenu();
@@ -2620,6 +2875,43 @@ index 548d52a..46ac76a 100644
      drawToasts(dt);  // 0.13.1: Kerosene's own notifications (over or beside the menu)
      studio::tick(now);  // 0.13.5: the Theme Studio saves, follows Undo / Redo keys, shows changes made elsewhere
  }
+diff --git a/src/undo.cpp b/src/undo.cpp
+index db8e432..4cc154c 100644
+--- a/src/undo.cpp
++++ b/src/undo.cpp
+@@ -19,6 +19,9 @@
+ #include <map>
+ #include <set>
+ #include <tuple>
++#ifdef KEROSENE_JAXE
++#include "seh.h"  // after every other header
++#endif
+ 
+ namespace undo {
+ namespace {
+@@ -180,7 +183,7 @@ double g_next = 0;
+ double g_look[kPools] = {};  // no look before a refusal until then
+ 
+ // False: F faulted. A function of its own, not inlined: __try and destructors don't go together.
+-#ifdef _WIN32
++#if defined(_WIN32) || defined(KEROSENE_JAXE)
+ template <class F>
+ __declspec(noinline) bool safely(const F& f) {
+     __try {
+@@ -366,7 +369,12 @@ void handlingOff(const Key& k, int) {
+         i -= int(before - g_list.size());  // the refused ones went, and they were here or before
+     }
+     if (grip && topOf(gripKey(k)) < 0) {
+-        if (grip->lost) gripSet(*grip, grip->own);
++#ifdef KEROSENE_JAXE
++        forget(g_grips, grip);  // jaxe/vehicles.cpp gives each wheel its own back, and a wheel the game replaced has another than g.own
++        grip = nullptr;
++#endif
++        if (!grip);
++        else if (grip->lost) gripSet(*grip, grip->own);
+         else forget(g_grips, grip);
+     }
+     // This car's other fields are done too. The last one is this one: run() takes it off.
 diff --git a/src/updates.cpp b/src/updates.cpp
 index ac7ee0e..249a860 100644
 --- a/src/updates.cpp
@@ -2694,10 +2986,10 @@ index ac7ee0e..249a860 100644
          util::notify(wine::scripts(i18n::tr("Kerosene %s is out (you have v%s): kerosene.gg/download, or update.bat in the Kerosene folder")).c_str(),
                       latestText().c_str(), KEROSENE_VERSION_STRING);
 diff --git a/src/util.cpp b/src/util.cpp
-index 22b9432..bb0a86d 100644
+index 0df3306..fed10c9 100644
 --- a/src/util.cpp
 +++ b/src/util.cpp
-@@ -431,7 +431,7 @@ const std::string& gameSessionId() {
+@@ -423,7 +423,7 @@ const std::string& gameSessionId() {
      static const std::string id = [] {
          FILETIME start{}, exit{}, kernel{}, user{};
          if (GetProcessTimes(GetCurrentProcess(), &start, &exit, &kernel, &user))
@@ -2706,11 +2998,42 @@ index 22b9432..bb0a86d 100644
          return std::string();
      }();
      return id;
+diff --git a/src/vault.cpp b/src/vault.cpp
+index cce98ca..01acf02 100644
+--- a/src/vault.cpp
++++ b/src/vault.cpp
+@@ -24,13 +24,16 @@
+ 
+ #include <cmath>
+ #include <cstring>
++#ifdef KEROSENE_JAXE
++#include "seh.h"  // after every other header
++#endif
+ 
+ namespace vault {
+ namespace {
+ constexpr float kRadius = 10.0f;  // metres around you
+ constexpr uint64_t kVaultModels[] = {0x88F8E77793317CE0ull, 0xEE9320A659DC5F42ull};
+ 
+-#if defined(_WIN32) && defined(_MSC_VER)
++#if KEROSENE_GAME_MEMORY
+ constexpr uint64_t kObjectPoolRva = 0x0ABBE2E8;
+ constexpr uint64_t kPlayerRva = 0x0AB56E38;
+ constexpr uint64_t kDoorCompRva = 0x04FBBE70;     // comp* (uint32 entity id)
+@@ -214,7 +217,7 @@ void faulted(uint64_t door) {
+ }  // namespace
+ 
+ void openNearest() {
+-#if defined(_WIN32) && defined(_MSC_VER)
++#if KEROSENE_GAME_MEMORY
+     if (!game::exists(game::me())) {
+         util::log("vault: no player right now");
+         return util::notify("Open Nearest Vault: no player right now");
 diff --git a/src/vehicles.cpp b/src/vehicles.cpp
-index 14cf8b4..5408102 100644
+index 356f387..84142d7 100644
 --- a/src/vehicles.cpp
 +++ b/src/vehicles.cpp
-@@ -670,8 +670,12 @@ void spawnNow(uint64_t key, const std::string& label0, const std::string& setup,
+@@ -722,8 +722,12 @@ void spawnNow(uint64_t key, const std::string& label0, const std::string& setup,
      }
      bool oldGone = false;
      if (inOld && game::exists(cur) && game::vehicle() != cur) {
@@ -2725,7 +3048,7 @@ index 14cf8b4..5408102 100644
          if (oldGone) g_spawned.erase(std::remove(g_spawned.begin(), g_spawned.end(), cur), g_spawned.end());
          removed += oldGone ? 1 : 0;
      }
-@@ -679,7 +683,7 @@ void spawnNow(uint64_t key, const std::string& label0, const std::string& setup,
+@@ -731,7 +735,7 @@ void spawnNow(uint64_t key, const std::string& label0, const std::string& setup,
      if (seat && game::vehicle() == v && speed > 2.f) VEHICLE::SET_VEHICLE_FORWARD_SPEED(v, speed, FALSE);
      util::log("spawn \"%s\": made at (%.1f, %.1f, %.1f) heading %.2f, ground %s %.1f, %d earlier removed%s, %s", label.c_str(),
                spot.pos.x, spot.pos.y, spot.pos.z, spot.heading, spot.level ? "found at" : "assumed at", spot.ground, removed,
@@ -2735,7 +3058,7 @@ index 14cf8b4..5408102 100644
      util::notify("Spawned %s", label.c_str());
  
 diff --git a/src/vehmods.cpp b/src/vehmods.cpp
-index 4bed022..0371b8a 100644
+index 6857b22..d2c07af 100644
 --- a/src/vehmods.cpp
 +++ b/src/vehmods.cpp
 @@ -14,7 +14,10 @@
@@ -2748,8 +3071,8 @@ index 4bed022..0371b8a 100644
 +#include "seh.h"
 +#endif
  namespace {
- constexpr uint32_t kImageSize = 0x0B06D000u;
  constexpr uint64_t kEntityResolveRva = 0x007BA630;  // entity* (const guid16*)
+ constexpr uint64_t kVehicleResolveRva = 0x00D35050; // CVehicle* (const guid16*)
 diff --git a/src/vehpresets.cpp b/src/vehpresets.cpp
 index a8203ed..e7edede 100644
 --- a/src/vehpresets.cpp
@@ -2763,11 +3086,35 @@ index a8203ed..e7edede 100644
      MEMORY_BASIC_INFORMATION mi;
      for (uint64_t q = p & ~0xFFFull; q < p + n; q += 0x1000)
          if (!VirtualQuery(reinterpret_cast<void*>(q), &mi, sizeof(mi)) || mi.State != MEM_COMMIT ||
+diff --git a/src/vhx.cpp b/src/vhx.cpp
+index a8dd584..924ceb7 100644
+--- a/src/vhx.cpp
++++ b/src/vhx.cpp
+@@ -112,6 +112,9 @@ std::string summary(size_t missing) {
+ void writeLog() {
+     const std::vector<const Line*> missing = withAnswer(Answer::Missing), cannot = withAnswer(Answer::Cannot);
+     std::string line = summary(missing.size());
++#ifdef KEROSENE_JAXE
++    return util::log("jaxe: %d of %d newer features ready; not in this build: %s", readyCount(), kFeatures, names(missing, kLogMost - 80).c_str());
++#endif
+     if (missing.empty() && cannot.empty()) return util::log("vicehook: %s, every feature is ready", line.c_str());
+ 
+     uint32_t get = 0;
+@@ -148,6 +151,9 @@ State state(Feature f) { return g_state[int(f)]; }
+ bool sure(Feature f) { return g_sure[int(f)]; }
+ 
+ std::string why(Feature f) {
++#ifdef KEROSENE_JAXE
++    if (state(f) != State::Ready) return i18n::tr("Not in Kerosene for jaxe yet: it needs a part of ViceHook that jaxe has no match for.");  // no ViceHook to update here
++#endif
+     switch (state(f)) {
+         case State::OldViceHook:
+             // New enough by its number and still without the call: "needs 0.29.0, you have 0.29.2" would help nobody.
 diff --git a/src/visuals.cpp b/src/visuals.cpp
-index 3a0178d..04f9710 100644
+index a3daa19..60b77ac 100644
 --- a/src/visuals.cpp
 +++ b/src/visuals.cpp
-@@ -1350,6 +1350,7 @@ int buildMenu() {
+@@ -1354,6 +1354,7 @@ int buildMenu() {
  
      const int recM = ui::create("Recording & Capture");
      ui::get(recM)
@@ -2775,7 +3122,7 @@ index 3a0178d..04f9710 100644
          .toggle("Hide From Capture", &S.hideCapture,
                  "Screen recordings, OBS, screenshots and screen sharing won't show the menu or visuals, but you "
                  "still see them. Windows 10 2004 or later.",
-@@ -1360,6 +1361,7 @@ int buildMenu() {
+@@ -1364,6 +1365,7 @@ int buildMenu() {
              if (!S.hideCapture) return std::string();
              return i18n::tr(st == 1 ? "Hidden" : st == -1 ? "Refused" : "Waiting");
          })
@@ -2784,10 +3131,10 @@ index 3a0178d..04f9710 100644
                  "Keep drawing visuals in Clean Recording Mode. Use with Hide From Capture, or they'll be recorded.", sv)
          .info("Clean Recording Mode", "Hides everything Kerosene draws (menu closed). Switch it with its hotkey or in Creator & Freecam.",
 diff --git a/src/vpreview.cpp b/src/vpreview.cpp
-index dcb454f..cb74ca4 100644
+index 2de6a65..8fe1abc 100644
 --- a/src/vpreview.cpp
 +++ b/src/vpreview.cpp
-@@ -248,6 +248,10 @@ std::wstring findStore(std::string* tried) {
+@@ -251,6 +251,10 @@ std::wstring findStore(std::string* tried) {
      }
      if (std::wstring p = tryDirs(dirs, "the game's module, the program or Vodka's settings"); !p.empty()) return p;
      if (tried) *tried = util::fmt("%d files the game has open, %d mapped, the game's module, the program, the working directory, Vodka's settings", open, mapped);
@@ -2798,7 +3145,7 @@ index dcb454f..cb74ca4 100644
  #else
      if (tried) *tried = "settings.ini game_folder=";
  #endif
-@@ -490,7 +494,7 @@ bool fillFrom(const picture_keys::Binding (&rows)[N], const std::string& id, siz
+@@ -497,7 +501,7 @@ bool fillFrom(const picture_keys::Binding (&rows)[N], const std::string& id, siz
  // The phone app's highlighted vehicle, read from the game's memory (scooter_focus.h: the app object, found in the
  // script heap the game names at image +0xABCE178 / +0xABCE1B0, build 1.0.2.1 only). Reads only, through
  // ReadProcessMemory: a page gone or guarded fails the read instead of faulting.
@@ -2807,7 +3154,7 @@ index dcb454f..cb74ca4 100644
  bool readStory(uintptr_t p, void* dest, size_t size) {
      SIZE_T got = 0;
      return ReadProcessMemory(GetCurrentProcess(), reinterpret_cast<const void*>(p), dest, size, &got) && got == size;
-@@ -538,7 +542,7 @@ void drawPhoneVehicle(uint64_t key) {
+@@ -545,7 +549,7 @@ void drawPhoneVehicle(uint64_t key) {
  // UI fiber, every frame: the vehicle highlighted in ScooterBros (its list, or the request screen), and its card. Off
  // while the menu is open, during a character switch or a fade, and on other game builds.
  void drawPhone(double now) {
@@ -2817,7 +3164,7 @@ index dcb454f..cb74ca4 100644
      static double wake = 0;
      static uint64_t previous = 0;
 diff --git a/src/wallet.cpp b/src/wallet.cpp
-index c538733..cad927c 100644
+index 60283fb..f55716e 100644
 --- a/src/wallet.cpp
 +++ b/src/wallet.cpp
 @@ -44,7 +44,10 @@ const char* text(Result r) {
@@ -2830,9 +3177,9 @@ index c538733..cad927c 100644
 +#include "seh.h"
 +#endif
  namespace {
- constexpr uint32_t kImageSize = 0x0B06D000u;
  constexpr uint32_t kMoneyItem = 0x7C407083u;      // joaat("currency_cash"): the item's type
-@@ -936,11 +939,11 @@ bool addSigsOk() {
+ constexpr uint32_t kBucketHash[3] = {0x96F2DE61u, 0x545AA73Au, 0xA1768710u};  // wallet, bank, stash (VISE's PATHSET_PLAYER_CURRENCY[_BANK|_STASH])
+@@ -942,11 +945,11 @@ bool addSigsOk() {
  int guardedAddAt(int invId, uint32_t item, const uint64_t parent[2], uint32_t slot, int quantity) {
      __try {
          void* const mutex = reinterpret_cast<void*>(g_base + kAddMutex);
@@ -2846,7 +3193,7 @@ index c538733..cad927c 100644
              if (!inventory) {
                  r = -1;
              } else {
-@@ -949,20 +952,20 @@ int guardedAddAt(int invId, uint32_t item, const uint64_t parent[2], uint32_t sl
+@@ -955,20 +958,20 @@ int guardedAddAt(int invId, uint32_t item, const uint64_t parent[2], uint32_t sl
                  f.item = item;
                  f.quantity = quantity;
                  f.slot = slot;
@@ -2875,10 +3222,10 @@ index c538733..cad927c 100644
          return r;
      } __except (EXCEPTION_EXECUTE_HANDLER) {
 diff --git a/src/wardrobe.cpp b/src/wardrobe.cpp
-index 17c9558..e436872 100644
+index c7fdc19..0eac058 100644
 --- a/src/wardrobe.cpp
 +++ b/src/wardrobe.cpp
-@@ -5677,7 +5677,10 @@ void lookSaveSteps(const Ped* ped, LookSave* s) {
+@@ -6235,7 +6235,10 @@ void lookSaveSteps(const Ped* ped, LookSave* s) {
      vh::invoke<void>(0x8D7FC24751107432ull, s->look2);
      s->step = 9;
  }
@@ -2890,7 +3237,7 @@ index 17c9558..e436872 100644
  void guardedLookSave(const Ped* ped, LookSave* s) {
      __try {
          lookSaveSteps(ped, s);
-@@ -5716,7 +5719,7 @@ void keepLog(const char* fmt, ...) {
+@@ -6286,7 +6289,7 @@ void keepLog(const char* fmt, ...) {
      va_end(ap);
      util::log("wardrobe: %s", msg);
      const std::wstring path = util::dataDir() + L"keep_changes.log";
@@ -2899,7 +3246,7 @@ index 17c9558..e436872 100644
      FILE* f = _wfopen(path.c_str(), L"ab");
  #else
      FILE* f = fopen(util::toUtf8(path).c_str(), "ab");
-@@ -5724,7 +5727,7 @@ void keepLog(const char* fmt, ...) {
+@@ -6294,7 +6297,7 @@ void keepLog(const char* fmt, ...) {
      if (!f) return;
      if (ftell(f) > 256 * 1024) {
          fclose(f);
@@ -2909,10 +3256,10 @@ index 17c9558..e436872 100644
  #else
          f = fopen(util::toUtf8(path).c_str(), "wb");
 diff --git a/src/weaponmods.cpp b/src/weaponmods.cpp
-index a469086..d930001 100644
+index fd3dde5..59be60e 100644
 --- a/src/weaponmods.cpp
 +++ b/src/weaponmods.cpp
-@@ -451,7 +451,10 @@ bool tuned() { return g_noSpread || g_spreadPct != 100 || g_bloomPct != 100 || g
+@@ -477,7 +477,10 @@ bool tuned() { return g_noSpread || g_spreadPct != 100 || g_bloomPct != 100 || g
  std::map<uintptr_t, std::array<float, 8>> g_recoilKept;  // range box -> its +0x10..+0x2C
  constexpr uintptr_t kWeaponDefFn = 0x0081790, kRecoilOwnerFn = 0x50975B0, kEntityFn = 0x4F3A1D0, kRangeBoxVtbl = 0x63E5680;
  
@@ -2924,7 +3271,7 @@ index a469086..d930001 100644
  bool memRead(uintptr_t a, void* out, size_t n) {
      __try { memcpy(out, reinterpret_cast<const void*>(a), n); return true; } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
  }
-@@ -462,7 +465,7 @@ uintptr_t gameBase() { return getGameVersion() == KEROSENE_GAME_BUILD ? reinterp
+@@ -488,7 +491,7 @@ uintptr_t gameBase() { return getGameVersion() == KEROSENE_GAME_BUILD ? reinterp
  uintptr_t weaponDef(uint32_t h) {
      const uintptr_t b = gameBase();
      if (!b) return 0;
@@ -2933,7 +3280,7 @@ index a469086..d930001 100644
  }
  uintptr_t recoilOwner(uintptr_t ped) {
      const uintptr_t b = gameBase();
-@@ -470,8 +473,8 @@ uintptr_t recoilOwner(uintptr_t ped) {
+@@ -496,8 +499,8 @@ uintptr_t recoilOwner(uintptr_t ped) {
      uint32_t id = 0;  // as the camera does (0x17B2C40): the ped's entity id at +0x9C to the object that holds its weapon state
      if (!memRead(ped + 0x9C, &id, 4) || (id & 0x3E0000) != 0x60000) return 0;
      __try {
@@ -2945,10 +3292,10 @@ index a469086..d930001 100644
          return 0;
      }
 diff --git a/src/weatherfix.cpp b/src/weatherfix.cpp
-index 876d901..5646ff8 100644
+index 26d378b..246c465 100644
 --- a/src/weatherfix.cpp
 +++ b/src/weatherfix.cpp
-@@ -168,6 +168,8 @@ bool writeCode(uint32_t rva, const uint8_t* bytes, size_t n) {
+@@ -169,6 +169,8 @@ bool writeCode(uint32_t rva, const uint8_t* bytes, size_t n) {
      VirtualProtect(at, n, old, &tmp);
      FlushInstructionCache(GetCurrentProcess(), at, n);
      return ok;
@@ -2958,7 +3305,7 @@ index 876d901..5646ff8 100644
      memcpy(at, bytes, n);
      return true;
 diff --git a/src/workshop.cpp b/src/workshop.cpp
-index 1f0acef..40092a0 100644
+index a64902a..a2e64bf 100644
 --- a/src/workshop.cpp
 +++ b/src/workshop.cpp
 @@ -44,6 +44,7 @@
@@ -3039,7 +3386,7 @@ index 1f0acef..40092a0 100644
      for (;;) {
          std::shared_ptr<Task> t;
          {
-@@ -2012,11 +2027,13 @@ void buildSettingsPage(ui::Menu& m) {
+@@ -2410,11 +2425,13 @@ void buildSettingsPage(ui::Menu& m) {
          .noSave()
          .toggle("Auto-Update Themes", &g_cfg.autoThemes, "Installs new versions of your themes by themselves at the start.", persist)
          .noSave()
@@ -3053,7 +3400,7 @@ index 1f0acef..40092a0 100644
          .integer("Picture Cache", &g_cfg.thumbMb, 5, 500, 5, "%d MB", "How much room the Workshop's pictures may take on disk.", [] {
              settingsm::save();
              trimPictures();
-@@ -2137,6 +2154,9 @@ void readSettings(const util::Ini& ini) {
+@@ -2535,6 +2552,9 @@ void readSettings(const util::Ini& ini) {
      g_cfg.autoThemes = ini.geti("workshop_auto_themes", 1) != 0;
      g_cfg.autoAddons = ini.geti("workshop_auto_addons", 0) != 0;
      g_cfg.showAddons = ini.geti("workshop_show_addons", 1) != 0;
@@ -3063,7 +3410,7 @@ index 1f0acef..40092a0 100644
      g_cfg.thumbMb = std::clamp(ini.geti("workshop_picture_cache_mb", 50), 5, 500);
      g_cfg.sequence = strtoull(ini.get("workshop_sequence", "0").c_str(), nullptr, 10);
      const std::string url = util::trim(ini.get("workshop_url", kDefaultUrl));
-@@ -2161,7 +2181,7 @@ void writeSettings(util::Ini& ini) {
+@@ -2559,7 +2579,7 @@ void writeSettings(util::Ini& ini) {
  void shutdown() {
      g_stop = true;
      g_cancel = true;
@@ -3085,10 +3432,10 @@ index 4f33d45..f5dc399 100644
  #define WINAPI
  typedef void* HMODULE; typedef void* HWND; typedef void* LPVOID; typedef void* FARPROC;
 diff --git a/tests/sim/sim.cpp b/tests/sim/sim.cpp
-index 6dde6bb..9ad8820 100644
+index ac2b05b..dc51c58 100644
 --- a/tests/sim/sim.cpp
 +++ b/tests/sim/sim.cpp
-@@ -92,6 +92,7 @@ static std::map<uint64_t, uint64_t> g_simDrivers;  // an ambient vehicle's drive
+@@ -93,6 +93,7 @@ static std::map<uint64_t, uint64_t> g_simDrivers;  // an ambient vehicle's drive
  static bool g_simRefuseOccupied = false;  // the game won't delete a vehicle you still sit in (0.11.1, #112)
  static int g_simLateExit = 0, g_simExitIn = 0;  // CLEAR_PED_TASKS_IMMEDIATELY gets you out this many frames later (#112)
  static uint64_t g_playerPed = 0x1000;  // CHANGE_PLAYER_PED moves this
@@ -3096,7 +3443,7 @@ index 6dde6bb..9ad8820 100644
  static std::map<uint64_t, uint32_t> g_brawl;          // brawling style per ped (0.11.0)
  static std::map<std::pair<uint64_t, int>, bool> g_pflags;  // ped config flags set by Kerosene
  static int g_simInterior = 0;  // 0.14.0: the interior the player stands in (0: outside)
-@@ -145,6 +146,7 @@ namespace failsafe { void testReset(); void restore(int w, bool golden); void te
+@@ -146,6 +147,7 @@ namespace failsafe { void testReset(); void restore(int w, bool golden); void te
  namespace game { int lead(); int swappedFrom(); bool transformed(); int leadOfModel(uint64_t key); }
  namespace peds { void testBecome(uint64_t key, const std::string& label, int look); bool testIsAnimal(uint64_t key); void testRestore(); }
  namespace player { void testSwap(); void reset(); }  // Swap Character, as the row does (0.12.0)
@@ -3104,7 +3451,7 @@ index 6dde6bb..9ad8820 100644
  namespace wearlook { int* mode(); bool* keep(); bool* match(); char bodyOf(uint64_t model); int start(uint64_t model, int index, std::string* why); std::string status(); void revert(); void again(); void testReset(); uint64_t model(); bool active(); int onMask(); bool anyOn(); }
  namespace animals { bool controlling(); void becameAnimal(const Ped& me); }
  namespace vmods {  // the simulator's mod component (vehmods.cpp)
-@@ -275,6 +277,7 @@ static float tpT(float x, float y) {
+@@ -276,6 +278,7 @@ static float tpT(float x, float y) {
  struct TpBox { float x, y, half, height; };  // a building: flat roof `height` m above the ground
  static std::vector<TpBox> g_boxes;
  static int g_safeMode = 0;
@@ -3112,7 +3459,7 @@ index 6dde6bb..9ad8820 100644
  static int g_safeFailFirst = 0;  // 0.14.0: GET_SAFE_COORD_FOR_PED answers FALSE this many more times (the navigation data streaming in)
  static bool g_wpOn = false; static float g_wp[2] = {0, 0};  // the waypoint, when a test sets one
  static uint64_t g_tallKey = 0; static const float kTallBase = 2.5f;  // a vehicle whose origin is 2.5 m above its wheels' base  // GET_SAFE_COORD_FOR_PED: 0 the street by a building, 1 FALSE, 2 a point as high as the roof, 3 a street point 60 m further, 4 walkable roofs and slopes (a query within 4 m of a roof answers the roof, one below a hill's surface a point 3.5+ m down the slope)
-@@ -344,6 +347,7 @@ static bool tpNative(const std::string& n, const std::vector<uint64_t>& c, uint6
+@@ -345,6 +348,7 @@ static bool tpNative(const std::string& n, const std::vector<uint64_t>& c, uint6
          const float mn[3] = {-1.2f, -3.f, -kTallBase}, mx[3] = {1.2f, 3.f, 1.f}; memcpy((void*)c[1], mn, 12); memcpy((void*)c[2], mx, 12); return true;
      }
      if (n == "GET_CLOSEST_VEHICLE_NODE_WITH_HEADING") {  // 0.14.0: a road along y -5040 by the test buildings, at ground level
@@ -3120,7 +3467,7 @@ index 6dde6bb..9ad8820 100644
          const float x = F(0, 0), y = F(0, 1);
          if (x > 1400.f && x < 2200.f && std::fabs(y + 5040.f) < 100.f) { put(c[2], x); put(c[2] + 4, -5040.f); put(c[2] + 8, tpT(x, -5040.f)); ret[0] = 1; }
          return true;
-@@ -617,7 +621,7 @@ uint64_t* nativeCall() {
+@@ -653,7 +657,7 @@ uint64_t* nativeCall() {
      else if (n == "_0xF3C87E2F9F2FF6B1") { static int inv = 0; g_ret[0] = uint64_t(++inv); }  // a new look inventory
      else if (n == "_0xC4A66B60B1AB2291" || n == "_0x01905CE10F8F2159") g_ret[0] = alive(E(0)) ? 1 : 0;  // filled from the ped
      else if (n == "_0xFE3B247C095DE5E5") { g_ret[0] = 1; ++g_simKeptOutfits; }  // kept as the character's outfit
@@ -3129,7 +3476,7 @@ index 6dde6bb..9ad8820 100644
      else if (n == "IS_PED_RUNNING_MOBILE_PHONE_TASK") g_ret[0] = g_simPhone && E(0) == g_playerPed;
      else if (n == "GET_PLAYER_INDEX") g_ret[0] = 0;
      else if (n == "GET_VEHICLE_PED_IS_USING") retEnt(E(0) == PLAYER && alive(g_playerVeh) ? g_playerVeh : 0);
-@@ -741,7 +745,7 @@ uint64_t* nativeCall() {
+@@ -777,7 +781,7 @@ uint64_t* nativeCall() {
      else if (n == "DELETE_PED" || n == "DELETE_VEHICLE" || n == "DELETE_ENTITY") {
          uint64_t* ref = (uint64_t*)E(0); if (ref && alive(ref[0]) && ref[0] != PLAYER && !(g_simRefuseOccupied && ref[0] == g_playerVeh)) { W[ref[0]].deleted = true; ref[0] = ref[1] = 0; } }
      else if (n == "FREEZE_ENTITY_POSITION") { Ent* e = ent(0); if (e) e->frozen = E(2) != 0; }
@@ -3138,7 +3485,7 @@ index 6dde6bb..9ad8820 100644
      else if (n == "SET_ENTITY_COLLISION") { Ent* e = ent(0); if (e) e->collision = E(2) != 0; }
      else if (n == "GET_PED_NEARBY_PEDS" || n == "GET_PED_NEARBY_VEHICLES") {
          // As in game: a pointer to the game's managed array goes into the first cell; references from qword 5.
-@@ -1307,6 +1311,19 @@ static int tpRun() {
+@@ -1343,6 +1347,19 @@ static int tpRun() {
                "0.14.0: in a vehicle, a building's place: on the road beside it (%.1f, %.1f, z %.1f), not the roof or the pavement", v.x, v.y, v.z);
          W[PLAYER].x = v.x + 2.f; W[PLAYER].y = v.y; W[PLAYER].z = v.z; g_playerVeh = 0; frames(5); }
  
@@ -3158,7 +3505,7 @@ index 6dde6bb..9ad8820 100644
      { g_safeMode = 4; const float T = tpT(-4476.2f, 5312.8f); float sx, sy; const bool slope = tpSlopeBelow(-4476.2f, 5312.8f, &sx, &sy);
        auto [n, t] = go("L529"); frames(180); const Ent& p = playerPos();
        CHECK(slope && std::hypot(p.x + 4476.2f, p.y - 5312.8f) < 0.5f && std::fabs(p.z - (T + 1.f)) < 0.6f && !p.frozen,
-@@ -7254,6 +7271,26 @@ int main() {
+@@ -7611,6 +7628,26 @@ int main() {
                      CHECK(g_playerPed == 0x8899 && notedSince("You're already your own character, Lucia", m), "Restore keeps a swap you chose");
                      player::testSwap(); waitJobs();
                      CHECK(g_playerPed == 0x8888, "Swap Character again: Jason");
@@ -3185,7 +3532,7 @@ index 6dde6bb..9ad8820 100644
                      // A Match Body swap undone by Swap Character is forgotten too
                      pick(mandy, "Mandy", 0);
                      player::testSwap(); waitJobs();
-@@ -7320,6 +7357,13 @@ int main() {
+@@ -7677,6 +7714,13 @@ int main() {
                      player::testSwap(); waitJobs();
                      CHECK(g_playerPed == 0x8899 && game::lead() == 0, "#177 (%s): Swap Character: Lucia", mode ? "Become Them" : "Wear Their Look");
                      size_t m = g_notes.size();
