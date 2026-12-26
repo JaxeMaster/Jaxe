@@ -68,9 +68,36 @@ pub fn remove_loaders(base: &Base, bundle: &Path) {
     }
 }
 
+/// The bundle actually put in bin this start. A release tag or a leftover plugin tells us neither.
+#[derive(Default)]
+pub struct Active {
+    version: Vec<u32>,
+    pub luau: bool,
+}
+
+impl Active {
+    pub fn meets(&self, minimum: &[u32]) -> bool {
+        self.version.as_slice() >= minimum
+    }
+}
+
+// As with PowerShell's [version], a missing or invalid component cannot qualify a bundle.
+fn version_parts(value: &str) -> Vec<u32> {
+    let parts: Result<Vec<_>, _> = value.split('.').map(str::parse::<u32>).collect();
+    match parts {
+        Ok(parts)
+            if (2..=4).contains(&parts.len()) && parts.iter().all(|n| *n <= i32::MAX as u32) =>
+        {
+            parts
+        }
+        _ => vec![],
+    }
+}
+
 /// `Set-Vise`: the menu into `bin` or out of it. Whether it is in.
 pub fn set(base: &Base, ui: &dyn Ui, on: bool) -> Done<bool> {
     base.session().vise_conflict = None;
+    base.session().active_vise = Active::default();
     let bundle = vise::dir(base);
     let is_ready = on && vise::get(base, ui)?;
     let _turn = Turn::wait(base, ui)?;
@@ -98,7 +125,7 @@ pub fn set(base: &Base, ui: &dyn Ui, on: bool) -> Done<bool> {
             }
         }
     }
-    let bad = copy_files(base, &bundle, &mut loaders);
+    let (active, bad) = copy_files(base, &bundle, &mut loaders);
     // Only checked hashes: a later repair in this session still knows the loaders when their source is gone.
     base.session().loaders = loaders;
     if !bad.is_empty() {
@@ -108,6 +135,7 @@ pub fn set(base: &Base, ui: &dyn Ui, on: bool) -> Done<bool> {
         base.session().vise_why = Some(why);
         return Ok(false);
     }
+    base.session().active_vise = active;
     vise_menu::initialize(base);
     copy_extras(base, &bundle);
     if let Err(e) = enable_overlay(&base.bin().join("vise.ini")) {
@@ -138,13 +166,17 @@ fn copy_files(
     base: &Base,
     bundle: &Path,
     loaders: &mut HashMap<&'static str, String>,
-) -> Vec<String> {
+) -> (Active, Vec<String>) {
     let mut bad = vec![];
     let version = fs::read(bundle.join("vise-bundle.json"))
         .ok()
         .and_then(|text| serde_json::from_slice::<Value>(&text).ok())
         .and_then(|all| Some(all["version"].as_str()?.to_owned()))
         .unwrap_or_default();
+    let mut active = Active {
+        version: version_parts(&version),
+        luau: false,
+    };
     for (folder, name) in FILES {
         let place = Path::new(folder).join(name);
         // Each rebuilt file goes with its own bundle only.
@@ -167,11 +199,12 @@ fn copy_files(
             Ok(hash) if is_loader => {
                 loaders.insert(name, hash);
             }
+            Ok(_) if name == "vise-luau.asi" => active.luau = true,
             Ok(_) => {}
             Err(e) => bad.push(format!("{name} ({e})")),
         }
     }
-    bad
+    (active, bad)
 }
 
 /// Copies one file and returns its hash once it is right at its new place.

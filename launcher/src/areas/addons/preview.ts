@@ -21,6 +21,9 @@ function out(world: World, key: string): Text | null {
   const mod = catalog.mods.find((one) => one.key === key)!;
   if (!isOn(world, key) || !versions[key]) return null;
   if (isOn(world, "Multiplayer")) return text("addons.out.multiplayer");
+  if (key === "AddPandaMart" || key === "AddHustling") {
+    return isOn(world, "ModMenu") ? null : text("addons.out.minimum", key === "AddPandaMart" ? "0.9.8" : "0.5.0");
+  }
   if (mod.vise === "Needed") return isOn(world, "ModMenu") ? null : text("addons.out.vise");
   return isOn(world, "Mods") ? null : text("addons.out.mods");
 }
@@ -113,7 +116,7 @@ export const preview: PreviewArea = {
         await stage.pause(900);
         if (versions[key]) return text("addons.modNewest", known.name, versions[key]);
         await download(stage, text("app.download", `${known.name}.zip`));
-        versions[key] = "v2.1.0";
+        versions[key] = key === "AddPandaMart" ? "v8" : "v2.1.0";
         const why = out(world, key);
         const installed = text("addons.modInstalled", known.name, versions[key]);
         if (!isOn(world, key)) return text("addons.sentences", installed, text("addons.turnOn"));

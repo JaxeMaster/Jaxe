@@ -72,6 +72,7 @@ pub struct Session {
     /// The file in `bin` that may be another mod's: `$script:viseConflict`.
     pub vise_conflict: Option<&'static str>,
     pub vise_checked: bool,
+    pub active_vise: super::vise_files::Active,
     /// The hashes of VISE's loaders as this launcher put them into `bin`.
     pub loaders: HashMap<&'static str, String>,
     pub sixm_checked: bool,

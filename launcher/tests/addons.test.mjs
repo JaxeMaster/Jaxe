@@ -148,3 +148,15 @@ test("in the preview a file is looked at first, and only that look can be added 
   preview.actions.forgetMod({ id: next }, world);
   assert.equal(facts.addons.adding, null);
 });
+
+test("the preview installs PandaMart v8 and needs VISE even with Mods on", async () => {
+  const stage = { step: () => {}, pause: async () => {} };
+  const world = { values: { AddPandaMart: "On", Mods: "On" }, job: (name, work) => work(stage) };
+  const input = { key: "AddPandaMart" };
+  await preview.actions.update(input, world);
+  const known = () => preview.actions.mod(input, world);
+  assert.equal(known().version, "v8");
+  assert.deepEqual(known().out, { key: "addons.out.minimum", args: ["0.9.8"] });
+  Object.assign(world.values, { Mods: "Off", ModMenu: "On" });
+  assert.equal(known().out, null);
+});

@@ -6,6 +6,7 @@ mod delete;
 mod faults;
 mod manage;
 mod parity;
+mod plugins;
 mod together;
 
 use std::collections::{BTreeMap, HashMap};

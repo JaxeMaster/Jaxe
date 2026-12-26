@@ -315,8 +315,66 @@ fn fetch(
     };
     match count {
         0 => Err(text!("addons.why.packed").into()),
-        _ => Ok(()),
+        _ => check_layout(m, &files),
     }
+}
+
+/// Check the entire download before taking a working copy out of the game.
+fn check_layout(m: &Mod, files: &Path) -> Done {
+    let plugins = files.join("bin/plugins");
+    if m.key == "AddPandaMart"
+        && plugins.is_dir()
+        && (files.join("mods").exists()
+            || !plugins.join("phonemod.asi").is_file()
+            || !plugins.join("pandamart.ini").is_file()
+            || !plugins.join("catalog").is_dir())
+    {
+        return Err(text!("addons.why.phone").into());
+    }
+    if m.key == "AddHustling"
+        && (!plugins.join("drug-inv.asi").is_file()
+            || !files.join("bin/scripts/drug_dealer.luau").is_file())
+    {
+        return Err(text!("addons.why.hustling").into());
+    }
+    Ok(())
+}
+
+fn is_phone(base: &Base, m: &Mod) -> bool {
+    m.key == "AddPandaMart"
+        && dir(base, m)
+            .join("files/bin/plugins/phonemod.asi")
+            .is_file()
+}
+
+fn requires_complete_deployment(m: &Mod) -> bool {
+    matches!(m.key.as_str(), "AddPandaMart" | "AddHustling")
+}
+
+fn old_phone(base: &Base) -> bool {
+    [base.mods(), base.bin().join("mods")].iter().any(|folder| {
+        fs::read_dir(folder)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .any(|entry| {
+                let name = entry.file_name().to_string_lossy().to_ascii_lowercase();
+                name.starts_with("phonemod")
+                    && (name.ends_with(".dll") || name.ends_with(".asi"))
+                    && entry.path().is_file()
+            })
+    })
+}
+
+fn migrate_phone(base: &Base) -> Done {
+    for name in ["pandamart.ini", "phonemod.ini"] {
+        let from = base.mods().join(name);
+        let to = base.bin().join("plugins").join(name);
+        if from.is_file() && !to.is_file() {
+            copy_file(&from, &to, false).map_err(|_| text!("addons.why.migratePhone"))?;
+        }
+    }
+    Ok(())
 }
 
 /// Why a mod whose switch is on stays out of the game.
@@ -327,6 +385,7 @@ pub enum Out {
     Benchmark,
     App,
     Vise,
+    Minimum(&'static str),
     Mods,
 }
 
@@ -337,6 +396,7 @@ impl Out {
             Self::Multiplayer => text!("addons.out.multiplayer"),
             Self::Benchmark => text!("addons.out.benchmark"),
             Self::App => text!("addons.out.spotify"),
+            Self::Minimum(version) => text!("addons.out.minimum", version),
             Self::Vise => text!("addons.out.vise"),
             Self::Mods => text!("addons.out.mods"),
         }
@@ -355,7 +415,16 @@ pub struct Start<'a> {
 /// `Get-AddonBlock`, with the switch itself.
 pub fn stays_out(base: &Base, m: &Mod, start: Start) -> Option<Out> {
     let s = start.settings;
-    let needs_vise = m.vise == "Needed";
+    let minimum = if is_phone(base, m) {
+        Some("0.9.8")
+    } else if m.key == "AddHustling" {
+        Some("0.5.0")
+    } else {
+        None
+    };
+    let needs_vise = minimum.is_some() || m.vise == "Needed";
+    // A first download may bring either layout.
+    let first_phone = m.key == "AddPandaMart" && start.vise_in && !is_there(base, m);
     [
         (!s.on(&m.key), Out::Off),
         (s.on("Multiplayer"), Out::Multiplayer),
@@ -364,8 +433,14 @@ pub fn stays_out(base: &Base, m: &Mod, start: Start) -> Option<Out> {
             m.app.as_ref().is_some_and(|app| !(base.has_app)(app)),
             Out::App,
         ),
-        (needs_vise && !start.vise_in, Out::Vise),
-        (!needs_vise && s.is("Mods", "Off"), Out::Mods),
+        (
+            needs_vise && !start.vise_in,
+            minimum.map_or(Out::Vise, Out::Minimum),
+        ),
+        (
+            !needs_vise && !first_phone && s.is("Mods", "Off"),
+            Out::Mods,
+        ),
     ]
     .into_iter()
     .find_map(|(is_so, out)| is_so.then_some(out))
@@ -415,11 +490,47 @@ fn set_files(base: &Base, ui: &dyn Ui, m: &Mod, on: bool) -> Done<bool> {
     Ok(set(base, &Turn::wait(base, ui)?, m, on))
 }
 
+/// After an automatic update the package, and thus the loader it needs, may have changed.
+fn blocked_at_play(base: &Base, m: &Mod, start: Start) -> Option<Text> {
+    if let Some(out) = stays_out(base, m, start) {
+        return Some(text!("addons.modOut", &m.name, out.text()));
+    }
+    if is_phone(base, m) {
+        if !base.session().active_vise.meets(&[0, 9, 8]) {
+            return Some(text!(
+                "addons.requirement",
+                &m.name,
+                text!("msg.viseMinimum", "0.9.8")
+            ));
+        }
+        if old_phone(base) {
+            return Some(text!("addons.oldPhone"));
+        }
+    } else if m.key == "AddHustling" {
+        let session = base.session();
+        if !session.active_vise.meets(&[0, 5, 0]) {
+            return Some(text!(
+                "addons.requirement",
+                &m.name,
+                text!("msg.viseMinimum", "0.5.0")
+            ));
+        }
+        if !session.active_vise.luau {
+            return Some(text!("addons.noLuau"));
+        }
+    }
+    None
+}
+
 /// One mod in or out, and what the player should know about it.
 fn set_one(base: &Base, ui: &dyn Ui, m: &'static Mod, start: Start) -> Done<Option<Text>> {
     if let Some(out) = stays_out(base, m, start) {
         if !set_files(base, ui, m, false)? {
-            return Ok(Some(text!("addons.notTakenOut", &m.name)));
+            let why = text!("addons.notTakenOut", &m.name);
+            if requires_complete_deployment(m) {
+                return Err(why.into());
+            }
+            return Ok(Some(why));
         }
         let expected = matches!(out, Out::Off | Out::Multiplayer | Out::Benchmark);
         let tell = m.pin.is_none() && !expected;
@@ -435,11 +546,35 @@ fn set_one(base: &Base, ui: &dyn Ui, m: &'static Mod, start: Start) -> Done<Opti
     };
     // One that is on by default is not worth a message at every start.
     let tell = m.pin.is_none();
-    if fetch {
+    let keep_legacy = m.key == "AddPandaMart"
+        && matches!(have, Copy::Whole(_))
+        && (!start.vise_in || !base.session().active_vise.meets(&[0, 9, 8]));
+    if fetch && !keep_legacy {
         let result = install(base, ui, m, pinned)?;
         if let (Copy::None, Err(why)) = (&have, result) {
             return Ok(tell.then(|| text!("addons.modNotInstalled", &m.name, why)));
         }
+    }
+    if requires_complete_deployment(m) {
+        let turn = Turn::wait(base, ui)?;
+        let blocked = if version(base, m).is_empty() {
+            Some(text!("addons.modBroken", &m.name))
+        } else {
+            blocked_at_play(base, m, start)
+        };
+        if let Some(why) = blocked {
+            if !set(base, &turn, m, false) {
+                return Err(text!("addons.notTakenOut", &m.name).into());
+            }
+            return Ok(Some(why));
+        }
+        if is_phone(base, m) {
+            migrate_phone(base)?;
+        }
+        if !set(base, &turn, m, true) {
+            return Err(text!("addons.notPutIn", &m.name).into());
+        }
+        return Ok(None);
     }
     if !set_files(base, ui, m, true)? {
         return Ok(Some(text!("addons.notPutIn", &m.name)));

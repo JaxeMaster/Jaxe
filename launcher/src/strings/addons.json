@@ -1,4 +1,12 @@
 {
+  "msg.viseMinimum": "VISE {0} or newer required. Use Tools > Update VISE.",
+  "addons.why.phone": "expected the complete PandaMart plugin package",
+  "addons.why.hustling": "expected both the Vice Hustling plugin and scripts",
+  "addons.out.minimum": "it needs Mod menu (VISE {0} or newer) on",
+  "addons.oldPhone": "Move the old phonemod DLL or ASI out of the mods folder before using PandaMart.",
+  "addons.noLuau": "Vice Hustling needs vise-luau.asi. Update VISE.",
+  "addons.why.migratePhone": "Could not migrate PandaMart settings. Check the plugins folder.",
+  "addons.requirement": "{0} – {1}",
   "msg.viseConflict": "VISE was skipped. Jaxe could not verify bin\\{0} and left it unchanged. If it belongs to another mod, turn off VISE or move the file outside bin before using VISE.",
   "addons.preparing": "Preparing the mods and add-ons",
   "addons.looking": "Looking for a newer release",
