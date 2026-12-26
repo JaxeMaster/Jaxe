@@ -325,6 +325,19 @@ pub fn ask_quit() {
 /// and `raw_vks` (currently held keyboard virtual keys for live key rebinding).
 /// Returns true if the title is to get no input from this poll.
 pub fn input_with_keys(held: u32, anything: bool, raw_vks: &[u8]) -> bool {
+    input_with_rebind(held, anything, raw_vks, |i| {
+        mnk::BoundKey::plain(mnk::normalize_rebind_vk(raw_vks[i]))
+    })
+}
+
+/// Keep shortcuts and release tracking on raw virtual keys. Only the key chosen for a
+/// binding needs its scan code, which the game input poll supplies by index.
+pub(crate) fn input_with_rebind(
+    held: u32,
+    anything: bool,
+    raw_vks: &[u8],
+    capture: impl FnOnce(usize) -> mnk::BoundKey,
+) -> bool {
     let mut guard = state();
     let Some(s) = guard.as_mut() else {
         return false;
@@ -362,9 +375,10 @@ pub fn input_with_keys(held: u32, anything: bool, raw_vks: &[u8]) -> bool {
             s.menu.held = held;
             return true;
         }
-        let mouse_vk = mnk::take_rebind_mouse_vk();
-        let key_vk = raw_vks.iter().copied().find(|&vk| vk != 0x79); // Ignore F10 itself during rebind.
-        if let Some(vk) = mouse_vk.or(key_vk) {
+        let mouse = mnk::take_rebind_mouse_vk().map(mnk::BoundKey::plain);
+        let keyboard = || raw_vks.iter().position(|&vk| vk != 0x79).map(capture); // Skip F10.
+        if let Some(key) = mouse.or_else(keyboard) {
+            let vk = key.vk;
             let meta = control_meta(rb.control_idx);
             if matches!(vk, mnk::WHEEL_UP | mnk::WHEEL_DOWN) && !mnk::wheel_works(meta.key) {
                 s.menu.note = Some(jaxe_core::i18n::text("menu.binding.no_wheel").to_owned());
@@ -393,7 +407,7 @@ pub fn input_with_keys(held: u32, anything: bool, raw_vks: &[u8]) -> bool {
                     }
                 }
             } else {
-                match mnk::rebind_control(meta.key, vk) {
+                match mnk::rebind_control(meta.key, key) {
                     Ok((name, path)) => {
                         println!(
                             "mnk            rebound {} -> {} (written to {})",
@@ -1704,7 +1718,7 @@ fn controls_panel(s: &State) -> Panel {
     } else if let Some(ControlRow::Bind(i)) = list.get(at).copied() {
         let meta = mnk::CONTROLS[i];
         let conflicts = mnk::current().conflicts(meta.key);
-        let default = match mnk::Bindings::default().keys_for(meta.key) {
+        let default = match mnk::Bindings::default().bound_keys(meta.key) {
             keys if keys.is_empty() => meta.default_text.to_owned(),
             keys => mnk::key_text(&keys),
         };

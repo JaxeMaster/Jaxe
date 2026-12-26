@@ -415,6 +415,67 @@ pub(super) fn letter_in_layout(vk: u8, map_scan_to_vk: impl FnOnce(u32) -> u32) 
     }
 }
 
+/// A US letter position takes precedence over the layout's virtual key.
+pub(super) fn legacy_vk(key: &super::KeyState) -> u8 {
+    LETTER_POSITIONS
+        .iter()
+        .find(|&&(scan, _)| scan == key.scan_code)
+        .map_or(key.virtual_key, |&(_, letter)| letter)
+}
+
+/// The key name understood by older engines, plus the physical position for a letter
+/// or punctuation key chosen in F10. A zero scan retains the original matching rule.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct BoundKey {
+    pub(crate) vk: u8,
+    pub(super) scan: u16,
+}
+
+impl BoundKey {
+    pub(crate) fn plain(vk: u8) -> Self {
+        Self { vk, scan: 0 }
+    }
+
+    pub(super) fn captured(key: &super::KeyState) -> Self {
+        let vk = normalize_rebind_vk(legacy_vk(key));
+        let scan = u16::try_from(key.scan_code).unwrap_or_default();
+        Self::with_scan(vk, scan)
+    }
+
+    fn with_scan(vk: u8, scan: u16) -> Self {
+        // Letters and OEM punctuation can trade places. Keep modifier pairs, mouse
+        // buttons, the wheel and numpad keys on their existing virtual-key paths.
+        if vk.is_ascii_uppercase() || matches!(vk, 0xBA..=0xC0 | 0xDB..=0xDF | 0xE2) {
+            Self { vk, scan }
+        } else {
+            Self::plain(vk)
+        }
+    }
+
+    /// Two exact bindings overlap only at the same position.
+    pub(super) fn overlaps(self, other: Self) -> bool {
+        if self.scan != 0 && other.scan != 0 {
+            self.scan == other.scan
+        } else {
+            self.vk == other.vk
+        }
+    }
+
+    fn in_layout(self, map: impl FnOnce(u32) -> u32) -> u8 {
+        if self.scan == 0 {
+            let printed = letter_in_layout(self.vk, map);
+            // Plain letters retain their historical label when that position has no letter.
+            return if self.vk.is_ascii_uppercase() && !printed.is_ascii_uppercase() {
+                self.vk
+            } else {
+                printed
+            };
+        }
+        let vk = map(u32::from(self.scan));
+        if (1..=254).contains(&vk) { vk as u8 } else { self.vk }
+    }
+}
+
 /// Whether `vk` names a mouse button (`Mouse1`..`Mouse5` are Windows VK 1, 2, 4, 5, 6).
 pub(super) fn is_mouse_button(vk: u8) -> bool {
     matches!(vk, 1..=6)
@@ -467,21 +528,24 @@ pub(crate) fn vk_name(vk: u8) -> String {
     }
 }
 
-/// [`vk_name`] as the player's keyboard prints it: a letter in the bindings is a place on a US
-/// keyboard, so `Z` reads "Y" on QWERTZ. `printed` is from [`printed_letters`].
-fn printed_name(vk: u8, printed: &[u8; 26]) -> String {
-    let name = match vk {
-        // No letter at that place: AZERTY's M acts as M, though a comma sits at the US place.
-        b'A'..=b'Z' => Some(printed[usize::from(vk - b'A')]).filter(u8::is_ascii_uppercase),
-        _ => None,
-    };
-    vk_name(name.unwrap_or(vk))
+/// Resolve the label only for display. In particular a letter outside the US letter
+/// rows must not be translated a second time via the position of its fallback letter.
+fn printed_vk(key: BoundKey) -> u8 {
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{MAPVK_VSC_TO_VK, MapVirtualKeyW};
+    // SAFETY: plain query of the calling thread's keyboard layout.
+    key.in_layout(|scan| unsafe { MapVirtualKeyW(scan, MAPVK_VSC_TO_VK) })
+}
+
+fn printed_name(vk: u8) -> String {
+    match vk {
+        0xBC => ",".to_owned(),
+        _ => vk_name(vk),
+    }
 }
 
 /// The keys as F10 shows them, printed the way the player's keyboard prints them.
-pub(crate) fn key_text(keys: &[u8]) -> String {
-    let printed = printed_letters();
-    let names: Vec<_> = keys.iter().map(|&vk| printed_name(vk, &printed)).collect();
+pub(crate) fn key_text(keys: &[BoundKey]) -> String {
+    let names: Vec<_> = keys.iter().map(|&key| printed_name(printed_vk(key))).collect();
     names.join(", ")
 }
 
@@ -497,11 +561,33 @@ fn key_names_in_f10_are_the_printed_letters() {
     };
     let qwertz = layout(&[(b'Y', b'Z'), (b'Z', b'Y')]);
     let azerty = layout(&[(b'Q', b'A'), (b'A', b'Q'), (b'W', b'Z'), (b'Z', b'W'), (b'M', 0xBC)]);
-    let show = |keys: &[u8], map| keys.iter().map(|&vk| printed_name(vk, map)).collect::<Vec<_>>();
+    let show = |keys: &[u8], map: &[u8; 26]| {
+        keys.iter().map(|&vk| {
+            let key = BoundKey::plain(vk);
+            printed_name(key.in_layout(|_| u32::from(map[usize::from(vk - b'A')])))
+        }).collect::<Vec<_>>()
+    };
     assert_eq!(show(b"WASDYZ", &us), ["W", "A", "S", "D", "Y", "Z"]);
     assert_eq!(show(b"YZF", &qwertz), ["Z", "Y", "F"]);
     assert_eq!(show(b"WASDM", &azerty), ["Z", "Q", "S", "D", "M"]);
     assert_eq!(show(&[32, 1, 0x64, b'1'], &azerty), ["Space", "Mouse1", "Num4", "1"]);
+    let azerty = |scan| match scan {
+        0x32 => 0xBC,
+        0x27 => u32::from(b'M'),
+        _ => 0,
+    };
+    let b = parse("Y = M # jaxe-scan M:32\nX = M # jaxe-scan M:27").unwrap();
+    let label = |name| printed_name(b.bound_keys(name)[0].in_layout(azerty));
+    assert_eq!(label("Y"), ",");
+    assert_eq!(label("X"), "M");
+    // On a US keyboard the comma is outside the letter rows. Its position also survives
+    // switching to a layout with another key at that position.
+    let mut b = Bindings::default();
+    let comma = super::message_key(0xBC, 0x33 << 16);
+    b.set_bound_keys("Y", vec![BoundKey::captured(&comma)]);
+    let b = parse(&b.to_ini()).unwrap();
+    assert!(super::native_mouse::presses(&b, "Y", super::message_key(0xBE, 0x33 << 16)));
+    assert!(!super::native_mouse::presses(&b, "Y", super::message_key(0xBC, 0x32 << 16)));
 }
 
 /// Mouse buttons the window's message loop has seen down, one bit per VK.
@@ -680,7 +766,7 @@ fn note_click(vk: u8, down: bool) {
         && !jaxe_gpu::pipeline::holding_input()
     {
         lock_taps(&CLICKS).event(vk, down, super::now());
-        if down && current().camera.contains(&vk) {
+        if down && current().camera.contains(&BoundKey::plain(vk)) {
             crate::firstperson::camera_press();
         }
     }
@@ -1002,7 +1088,7 @@ fn scroll_in_play(delta: i32) {
     if let Some(key) = notch
         && super::native_mouse::mouse_captured()
         && !super::native_mouse::cached_radial_wheel_active()
-        && current().camera.contains(&key)
+        && current().camera.contains(&BoundKey::plain(key))
     {
         crate::firstperson::camera_press();
     }
@@ -1220,22 +1306,22 @@ pub(crate) struct Bindings {
     pub(crate) menu_mouse: bool,
     pub(crate) prompts: PromptMode,
     pub(crate) sensitivity: f32,
-    pub(crate) buttons: Vec<(u8, u32)>,
-    pub(crate) axes: [Vec<u8>; 10],
+    pub(crate) buttons: Vec<(BoundKey, u32)>,
+    pub(crate) axes: [Vec<BoundKey>; 10],
     /// Keys bound to vehicle handbrake (sends Xbox A while in the driver seat).
-    pub(crate) handbrake: Vec<u8>,
+    pub(crate) handbrake: Vec<BoundKey>,
     /// Keys bound to Focus / Special ability (sends Xbox LS + RS simultaneously).
-    pub(crate) focus: Vec<u8>,
+    pub(crate) focus: Vec<BoundKey>,
     /// Modifier key(s) held to steer the analog Right Stick with the mouse.
-    pub(crate) right_stick_mouse: Vec<u8>,
+    pub(crate) right_stick_mouse: Vec<BoundKey>,
     /// Temporarily use on-foot bindings in the driver seat. Unbound unless the player opts in.
-    pub(crate) on_foot_hold: Vec<u8>,
+    pub(crate) on_foot_hold: Vec<BoundKey>,
     /// Keys that cycle the camera distances and first person (`crate::firstperson::camera`).
-    pub(crate) camera: Vec<u8>,
+    pub(crate) camera: Vec<BoundKey>,
     /// Keys of the partial-trigger controls, in [`ANALOG`]'s order.
-    pub(crate) analog: [Vec<u8>; 7],
+    pub(crate) analog: [Vec<BoundKey>; 7],
     /// Keys of the aircraft controls, in [`AIRCRAFT`]'s order.
-    pub(crate) aircraft: [Vec<u8>; 10],
+    pub(crate) aircraft: [Vec<BoundKey>; 10],
 }
 
 impl Default for Bindings {
@@ -1251,7 +1337,7 @@ impl Bindings {
 
     /// Intentional overlaps in the built-in layout and controls used in
     /// separate vehicle contexts do not need a conflict warning.
-    pub(crate) fn conflicts(&self, key: &str) -> Vec<(u8, usize)> {
+    pub(crate) fn conflicts(&self, key: &str) -> Vec<(BoundKey, usize)> {
         fn context(name: &str) -> u8 {
             if name.starts_with("Aircraft") {
                 return 4;
@@ -1263,7 +1349,7 @@ impl Bindings {
                 _ => 3,
             }
         }
-        let keys = self.keys_for(key);
+        let keys = self.bound_keys(key);
         static DEFAULTS: OnceLock<Bindings> = OnceLock::new();
         let defaults = DEFAULTS.get_or_init(Self::default);
         let original = defaults.keys_for(key);
@@ -1272,11 +1358,11 @@ impl Bindings {
             if key == other.key || context(key) & context(other.key) == 0 {
                 continue;
             }
-            for vk in self.keys_for(other.key) {
-                if keys.contains(&vk)
-                    && !(original.contains(&vk) && defaults.keys_for(other.key).contains(&vk))
+            for bound in self.bound_keys(other.key) {
+                if keys.iter().any(|k| k.overlaps(bound))
+                    && !(original.contains(&bound.vk) && defaults.keys_for(other.key).contains(&bound.vk))
                 {
-                    found.push((vk, i));
+                    found.push((bound, i));
                 }
             }
         }
@@ -1285,7 +1371,7 @@ impl Bindings {
 
     /// An explicit binding always takes precedence over vehicle radio scrolling.
     pub(super) fn uses_wheel(&self) -> bool {
-        let wheel = |key: &u8| matches!(*key, WHEEL_UP | WHEEL_DOWN);
+        let wheel = |key: &BoundKey| matches!(key.vk, WHEEL_UP | WHEEL_DOWN);
         self.buttons.iter().any(|(key, _)| wheel(key))
             || self.axes.iter().chain(&self.analog).flatten().any(wheel)
             || [
@@ -1300,8 +1386,17 @@ impl Bindings {
             .any(wheel)
     }
 
-    /// Returns the keys bound to a named control (e.g. `"A"`, `"Handbrake"`, `"MoveUp"`).
+    /// Plain file tokens, for defaults and migrations. Use bound_keys for matching.
     pub(crate) fn keys_for(&self, name: &str) -> Vec<u8> {
+        self.bound_keys(name).into_iter().map(|key| key.vk).collect()
+    }
+
+    fn printed_keys(&self, name: &str) -> Vec<u8> {
+        self.bound_keys(name).into_iter().map(printed_vk).collect()
+    }
+
+    /// Full bindings for a named control, including any exact positions.
+    pub(crate) fn bound_keys(&self, name: &str) -> Vec<BoundKey> {
         if name.eq_ignore_ascii_case("Handbrake") {
             return self.handbrake.clone();
         }
@@ -1339,6 +1434,10 @@ impl Bindings {
 
     /// Replaces the keys bound to a named control.
     pub(crate) fn set_keys_for(&mut self, name: &str, keys: Vec<u8>) -> bool {
+        self.set_bound_keys(name, keys.into_iter().map(BoundKey::plain).collect())
+    }
+
+    fn set_bound_keys(&mut self, name: &str, keys: Vec<BoundKey>) -> bool {
         if name.eq_ignore_ascii_case("Handbrake") {
             self.handbrake = keys;
             return true;
@@ -1387,7 +1486,8 @@ impl Bindings {
             "# Mouse & Keyboard settings and key bindings for jaxe.\n\
              # Editable live in-game via F10 -> Controls, or by editing this file.\n\
              # Multiple keys per action are comma-separated (e.g. A = Shift, Enter).\n\
-             # A letter names the key at that place on a US keyboard. F10 shows it as yours prints it.\n\
+             # Plain letters use US positions. F10 adds a jaxe-scan comment for the exact key.\n\
+             # Older versions ignore the comment. Remove it to use the plain key again.\n\
              # Names: A-Z, 0-9, Mouse1..Mouse5, WheelUp, WheelDown, Shift, Ctrl, Alt,\n\
              # Space, Tab, Enter, Esc, Backspace, Up, Down, Left, Right, F1..F12, Num0..Num9, or 0xXX.\n",
         );
@@ -1406,7 +1506,7 @@ impl Bindings {
         out.push_str(&format!("Prompts = {}\n", self.prompts.as_str()));
         out.push_str(&format!("Sensitivity = {:.3}\n", self.sensitivity));
         for c in CONTROLS {
-            let keys = self.keys_for(c.key);
+            let keys = self.bound_keys(c.key);
             // Older versions reject unknown entries. Keep unmodified and cleared profiles portable.
             if c.key == "OnFootHold" && keys.is_empty() {
                 continue;
@@ -1414,12 +1514,45 @@ impl Bindings {
             if keys.is_empty() {
                 out.push_str(&format!("{} = none\n", c.key));
             } else {
-                let text: Vec<String> = keys.into_iter().map(vk_name).collect();
-                out.push_str(&format!("{} = {}\n", c.key, text.join(", ")));
+                out.push_str(&format!("{} = {}\n", c.key, binding_text(&keys)));
             }
         }
         out
     }
+}
+
+/// Keep the plain tokens readable by older versions. Each tag repeats its token so a
+/// hand edit of the key name supersedes stale scan data.
+fn binding_text(keys: &[BoundKey]) -> String {
+    let names: Vec<_> = keys.iter().map(|k| vk_name(k.vk)).collect();
+    let mut text = names.join(", ");
+    if keys.iter().any(|k| k.scan != 0) {
+        text.push_str(" # jaxe-scan");
+        for (k, name) in keys.iter().zip(names) {
+            if k.scan == 0 {
+                text.push_str(" -");
+            } else {
+                text.push_str(&format!(" {name}:{:02X}", k.scan));
+            }
+        }
+    }
+    text
+}
+
+fn binding_keys<'a>(value: &'a str, comment: &'a str) -> impl Iterator<Item = Option<BoundKey>> + 'a {
+    let mut tags = comment.trim().strip_prefix("jaxe-scan ").unwrap_or("").split_whitespace();
+    value.split(',').map(move |name| {
+        let tag = tags.next();
+        let vk = key(name)?;
+        let mut bound = BoundKey::plain(vk);
+        if let Some((token, scan)) = tag.and_then(|t| t.split_once(':'))
+            && key(token) == Some(vk)
+            && let Ok(scan @ (1..=0xFE | 0xE001..=0xE0FE)) = u16::from_str_radix(scan, 16)
+        {
+            bound = BoundKey::with_scan(vk, scan);
+        }
+        Some(bound)
+    })
 }
 
 fn parse_bool(v: &str) -> Option<bool> {
@@ -1514,7 +1647,8 @@ pub(crate) fn parse(file: &str) -> Result<Bindings, String> {
     let mut seen_camera = false;
     let mut seen_look = [false; 4]; // LookLeft, LookRight, LookDown, LookUp
     for (i, line) in file.lines().enumerate() {
-        let line = line.split('#').next().unwrap_or("").trim();
+        let (line, comment) = line.split_once('#').unwrap_or((line, ""));
+        let line = line.trim();
         if line.is_empty() {
             continue;
         }
@@ -1562,9 +1696,7 @@ pub(crate) fn parse(file: &str) -> Result<Bindings, String> {
         let keys = if val.is_empty() || val.eq_ignore_ascii_case("none") {
             Vec::new()
         } else {
-            val.split(',')
-                .map(|k| key(k).ok_or_else(err))
-                .collect::<Result<Vec<_>, _>>()?
+            binding_keys(val, comment).collect::<Option<Vec<_>>>().ok_or_else(err)?
         };
         if out.eq_ignore_ascii_case("Handbrake") {
             seen_handbrake = true;
@@ -1619,24 +1751,24 @@ pub(crate) fn parse(file: &str) -> Result<Bindings, String> {
     // Existing bindings.ini files created before Handbrake / Focus / RightStickMouse / Look*
     // get sensible defaults automatically unless explicitly set to `none`.
     if !seen_handbrake {
-        b.handbrake.push(32); // Space
+        b.handbrake.push(BoundKey::plain(32)); // Space
     }
     if !seen_focus {
-        b.focus.push(20); // CapsLock
-        b.focus.push(5); // Mouse4
+        b.focus.push(BoundKey::plain(20)); // CapsLock
+        b.focus.push(BoundKey::plain(5)); // Mouse4
     }
     // Files from before the Camera key: the controller's View on V opened the map, so V moves to the camera and the
     // map's View goes to M (where nothing else sat).
     if !seen_camera {
-        b.camera.push(b'V');
+        b.camera.push(BoundKey::plain(b'V'));
         let view_bit = BUTTONS
             .iter()
             .find(|(n, _)| n.eq_ignore_ascii_case("View"))
             .map(|(_, bit)| *bit);
         if let Some(bit) = view_bit {
-            for (vk, bt) in b.buttons.iter_mut() {
-                if *bt == bit && *vk == b'V' {
-                    *vk = b'M';
+            for (bound, bt) in b.buttons.iter_mut() {
+                if *bt == bit && bound.vk == b'V' {
+                    *bound = BoundKey::plain(b'M');
                 }
             }
         }
@@ -1649,33 +1781,33 @@ pub(crate) fn parse(file: &str) -> Result<Bindings, String> {
                 .map(|(_, bit)| *bit)
         };
         if let (Some(ls), Some(bb), Some(xb)) = (bit_of("LS"), bit_of("B"), bit_of("X")) {
-            for (vk, bt) in b.buttons.iter_mut() {
-                if *bt == ls && *vk == 0x11 {
+            for (bound, bt) in b.buttons.iter_mut() {
+                if *bt == ls && bound.vk == 0x11 {
                     *bt = bb;
-                } else if *bt == bb && *vk == b'R' {
+                } else if *bt == bb && bound.vk == b'R' {
                     *bt = xb;
                 }
             }
         }
     }
     if !seen_right_stick_mouse {
-        b.right_stick_mouse.push(18); // Alt
+        b.right_stick_mouse.push(BoundKey::plain(18)); // Alt
     }
     const DEFAULT_LOOK: [u8; 4] = [b'J', b'L', b'K', b'I'];
     for (i, &default_vk) in DEFAULT_LOOK.iter().enumerate() {
         if !seen_look[i] {
-            b.axes[6 + i].push(default_vk);
+            b.axes[6 + i].push(BoundKey::plain(default_vk));
         }
     }
     // Files from before the partial-trigger controls get their keys, except one the
     // player already uses for something else.
     for (i, &(_, default_vk)) in ANALOG.iter().enumerate() {
-        let taken = b.buttons.iter().any(|&(vk, _)| vk == default_vk)
+        let taken = b.buttons.iter().any(|&(bound, _)| bound.vk == default_vk)
             || b.axes
                 .iter()
                 .chain(&b.analog)
                 .flatten()
-                .any(|&vk| vk == default_vk)
+                .any(|bound| bound.vk == default_vk)
             || [
                 &b.handbrake,
                 &b.focus,
@@ -1685,15 +1817,15 @@ pub(crate) fn parse(file: &str) -> Result<Bindings, String> {
             ]
             .into_iter()
             .flatten()
-            .any(|&vk| vk == default_vk);
+            .any(|bound| bound.vk == default_vk);
         if !seen_analog[i] && !taken {
-            b.analog[i].push(default_vk);
+            b.analog[i].push(BoundKey::plain(default_vk));
         }
     }
     // Files from before the aircraft controls get the defaults: they act only in a pilot's seat.
     for (i, &(_, defaults)) in AIRCRAFT.iter().enumerate() {
         if !seen_aircraft[i] {
-            b.aircraft[i].extend_from_slice(defaults);
+            b.aircraft[i].extend(defaults.iter().copied().map(BoundKey::plain));
         }
     }
     Ok(b)
@@ -1717,14 +1849,14 @@ fn parse_player(file: &str) -> (Bindings, Vec<usize>) {
         } else {
             refused.push(i + 1);
             if let Some((name, value)) = entry(line) {
-                let mut keys: Vec<_> = value.split(',').filter_map(key).collect();
+                let comment = line.split_once('#').map_or("", |(_, comment)| comment);
+                let mut keys: Vec<_> = binding_keys(&value, comment).flatten().collect();
                 let named = file.lines().filter_map(entry).filter(|e| e.0 == name).count();
                 if keys.is_empty() && named == 1 {
-                    keys = Bindings::default().keys_for(name);
+                    keys = Bindings::default().bound_keys(name);
                 }
                 // The name alone keeps the defaults for old files (a missing `Camera`) out.
-                let keys: Vec<_> = keys.into_iter().map(vk_name).collect();
-                good.push_str(&format!("{name} = {}", keys.join(", ")));
+                good.push_str(&format!("{name} = {}", binding_text(&keys)));
             } else {
                 unnamed = true;
             }
@@ -2002,7 +2134,7 @@ fn environment_overrides_stay_out_of_the_file_until_the_player_changes_that_sett
     let live = (false, 6.0, true, Off, false, PromptMode::Keyboard);
     assert_eq!(settings(&current()), live);
 
-    rebind_control("Y", b'E').unwrap();
+    rebind_control("Y", BoundKey::plain(b'E')).unwrap();
     assert_eq!(file().keys_for("Y"), [b'E']);
     assert_eq!(settings(&file()), (true, 3.0, false, Auto, true, PromptMode::Auto));
     assert_eq!(settings(&current()), live, "the overrides still act");
@@ -2010,7 +2142,7 @@ fn environment_overrides_stay_out_of_the_file_until_the_player_changes_that_sett
     // The very setting, changed: saved, here and in later saves. The others stay the file's.
     update(|b| b.menu_mouse = true).unwrap();
     update(|b| b.enabled = false).unwrap();
-    rebind_control("Y", b'F').unwrap();
+    rebind_control("Y", BoundKey::plain(b'F')).unwrap();
     assert_eq!(settings(&file()), (false, 3.0, false, Auto, true, PromptMode::Auto));
 
     reset_defaults().unwrap();
@@ -2028,9 +2160,45 @@ fn turning_the_keyboard_off_without_an_override_is_saved() {
         return;
     };
     update(|b| b.enabled = false).unwrap();
-    rebind_control("Y", b'E').unwrap();
+    rebind_control("Y", BoundKey::plain(b'E')).unwrap();
     let file = parse(&std::fs::read_to_string(path).unwrap()).unwrap();
     assert!(!file.enabled && !enabled());
+}
+
+#[test]
+fn a_rebound_letter_keeps_its_position_in_profiles_and_on_partial_lines() {
+    let Some(path) = alone(
+        "modules::gameinput::mnk::a_rebound_letter_keeps_its_position_in_profiles_and_on_partial_lines",
+        None,
+        &[],
+    ) else {
+        return;
+    };
+    let m = super::message_key(b'M', 0x27 << 16);
+    let comma = super::message_key(0xBC, 0x32 << 16);
+    crate::settings::listen_for_rebind("MoveUp");
+    super::menu_input([None; super::PADS], vec![m]);
+    super::menu_input([None; super::PADS], Vec::new());
+    let export = path.with_file_name("profile.ini");
+    transfer(&path, &export, false).unwrap();
+    reset_defaults().unwrap();
+    transfer(&path, &export, true).unwrap();
+    let file = std::fs::read_to_string(path).unwrap();
+    let line = file.lines().find(|line| line.starts_with("MoveUp = ")).unwrap();
+    assert_eq!(line.split('#').next().unwrap().trim(), "MoveUp = M");
+    for (text, bad) in [
+        (file.clone(), false),
+        (file.replace("MoveUp = M", "MoveUp = M, Typo"), true),
+    ] {
+        let (b, refused) = parse_player(&text);
+        assert_eq!(!refused.is_empty(), bad);
+        assert!(super::native_mouse::presses(&b, "MoveUp", m));
+        assert!(!super::native_mouse::presses(&b, "MoveUp", comma));
+    }
+    // A hand edit of the key name supersedes the earlier capture.
+    let edited = parse(&line.replace("= M", "= F")).unwrap();
+    assert!(super::native_mouse::presses(&edited, "MoveUp", super::message_key(b'F', 0x21 << 16)));
+    assert!(!super::native_mouse::presses(&edited, "MoveUp", m));
 }
 
 #[test]
@@ -2268,13 +2436,12 @@ pub(crate) fn wheel_works(control: &str) -> bool {
         && !ANALOG.iter().any(|a| a.0 == control)
 }
 
-/// Rebinds a single control to `vk` (replacing its binding), saves immediately,
+/// Rebinds a single control to `key` (replacing its binding), saves immediately,
 /// and returns the formatted key name.
-pub(crate) fn rebind_control(control_key: &str, raw_vk: u8) -> Result<(String, PathBuf), String> {
-    let vk = normalize_rebind_vk(raw_vk);
-    let name = key_text(&[vk]);
+pub(crate) fn rebind_control(control_key: &str, key: BoundKey) -> Result<(String, PathBuf), String> {
+    let name = key_text(&[key]);
     let path = update(|b| {
-        b.set_keys_for(control_key, vec![vk]);
+        b.set_bound_keys(control_key, vec![key]);
     })?;
     Ok((name, path))
 }
@@ -2303,7 +2470,7 @@ pub(super) fn standard_fps() -> Bindings {
 /// Formats the current binding for `control_key` for display in `F10 -> Controls`.
 pub(crate) fn format_binding(control_key: &str) -> String {
     let b = current();
-    let keys = b.keys_for(control_key);
+    let keys = b.bound_keys(control_key);
     if keys.is_empty() {
         "(unbound)".to_owned()
     } else {
@@ -2397,7 +2564,7 @@ fn the_saved_button_icons_count_unless_the_launcher_chose_some() {
 /// The manual mouse override works even when the camera is still polling.
 pub fn right_stick_mouse_keys() -> Vec<u8> {
     if super::native_mouse_enabled() {
-        current().right_stick_mouse.clone()
+        current().printed_keys("RightStickMouse")
     } else {
         Vec::new()
     }
@@ -2440,7 +2607,7 @@ pub(super) fn prompt_keys_for(b: &Bindings) -> Vec<(jaxe_game::prompts::PadContr
     pairs
         .into_iter()
         .map(|(name, ctrl)| {
-            let mut keys = b.keys_for(name);
+            let mut keys = b.printed_keys(name);
             // A button's key cap names a key of the keyboard first: the mouse's buttons act otherwise on the map and
             // in menus (the middle button is X there, not the right stick's click). The triggers keep the mouse.
             if !matches!(ctrl, C::LeftTrigger | C::RightTrigger) {
@@ -2485,18 +2652,18 @@ pub(super) fn prompt_keys_driving_for(
     let without = |keys: Vec<u8>, drop: &dyn Fn(&u8) -> bool| {
         keys.into_iter().filter(|vk| !drop(vk)).collect::<Vec<u8>>()
     };
-    let handbrake = b.handbrake.clone();
+    let handbrake = b.printed_keys("Handbrake");
     let mut a = handbrake.clone();
-    a.extend(without(b.keys_for("A"), &modifier));
-    let x = without(b.keys_for("X"), &|vk| handbrake.contains(vk));
-    let mut lt = without(b.keys_for("LT"), &|vk| !keyboard(vk));
-    lt.splice(0..0, b.keys_for("MoveDown"));
-    let mut rt = without(b.keys_for("RT"), &|vk| !keyboard(vk));
-    rt.splice(0..0, b.keys_for("MoveUp"));
-    let mut lb = b.keys_for("LB");
-    lb.extend(b.keys_for("LT").into_iter().filter(|vk| !keyboard(vk)));
-    let mut rb = b.keys_for("RB");
-    rb.extend(b.keys_for("RT").into_iter().filter(|vk| !keyboard(vk)));
+    a.extend(without(b.printed_keys("A"), &modifier));
+    let x = without(b.printed_keys("X"), &|vk| handbrake.contains(vk));
+    let mut lt = without(b.printed_keys("LT"), &|vk| !keyboard(vk));
+    lt.splice(0..0, b.printed_keys("MoveDown"));
+    let mut rt = without(b.printed_keys("RT"), &|vk| !keyboard(vk));
+    rt.splice(0..0, b.printed_keys("MoveUp"));
+    let mut lb = b.printed_keys("LB");
+    lb.extend(b.printed_keys("LT").into_iter().filter(|vk| !keyboard(vk)));
+    let mut rb = b.printed_keys("RB");
+    rb.extend(b.printed_keys("RT").into_iter().filter(|vk| !keyboard(vk)));
     prompt_keys_for(b)
         .into_iter()
         .map(|(control, keys)| {
@@ -2675,10 +2842,11 @@ pub(super) fn sample(keys: &[super::KeyState]) -> Option<PadState> {
         let thread = unsafe { wm::GetWindowThreadProcessId(hwnd, std::ptr::null_mut()) };
         unsafe { windows_sys::Win32::UI::Input::KeyboardAndMouse::GetKeyboardLayout(thread) }
     };
-    let held = |vk: u8| match vk {
-        WHEEL_UP | WHEEL_DOWN => wheel_key == Some(vk),
+    let held = |bound: BoundKey| match bound.vk {
+        WHEEL_UP | WHEEL_DOWN => wheel_key == Some(bound.vk),
+        _ if bound.scan != 0 => keys.iter().any(|key| key.scan_code == u32::from(bound.scan)),
         _ => {
-            let vk = letter_in_layout(vk, |scan| unsafe {
+            let vk = letter_in_layout(bound.vk, |scan| unsafe {
                 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
                     MAPVK_VSC_TO_VK, MapVirtualKeyExW,
                 };
@@ -2753,9 +2921,9 @@ mod tests {
         }
         // The built-in defaults list every aircraft control once.
         let defaults = Bindings::default();
-        for (i, (name, keys)) in AIRCRAFT.iter().enumerate() {
-            assert_eq!(defaults.aircraft[i], *keys, "{name}");
-            assert!(CONTROLS.iter().any(|c| c.key == *name), "{name} has no F10 row");
+        for (name, keys) in AIRCRAFT {
+            assert_eq!(defaults.keys_for(name), keys, "{name}");
+            assert!(CONTROLS.iter().any(|c| c.key == name), "{name} has no F10 row");
         }
     }
 
@@ -2765,7 +2933,7 @@ mod tests {
     fn an_old_file_gets_the_partial_trigger_keys() {
         let b = parse("A = Space").unwrap();
         for (i, (_, vk)) in ANALOG.iter().enumerate() {
-            assert_eq!(b.analog[i], [*vk]);
+            assert_eq!(b.analog[i], [BoundKey::plain(*vk)]);
         }
     }
 
@@ -2839,9 +3007,9 @@ mod tests {
     fn default_profile_round_trips_cleanly() {
         let b = parse(DEFAULT_BINDINGS).unwrap();
         assert!(b.enabled);
-        assert_eq!(b.axes[1], [1]);
-        assert_eq!(b.axes[0], [2]);
-        assert!(b.buttons.contains(&(b'F', Y)));
+        assert_eq!(b.axes[1], [BoundKey::plain(1)]);
+        assert_eq!(b.axes[0], [BoundKey::plain(2)]);
+        assert!(b.buttons.contains(&(BoundKey::plain(b'F'), Y)));
         let serialized = b.to_ini();
         let b2 = parse(&serialized).unwrap();
         assert_eq!(b2.keys_for("Y"), vec![b'F']);

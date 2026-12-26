@@ -959,15 +959,13 @@ fn menu_input(
         let loading = jaxe_gpu::pipeline::holding_input() || crate::mousehook::awaiting_player();
         jaxe_gpu::frame::set_phase(!loading && crate::mousehook::pause_for_cap(), loading);
     }
-    let raw_vks: Vec<u8> = if mnk::capturing_rebind() {
-        keys.iter().map(native_mouse::rebind_vk).collect()
-    } else {
-        keys.iter().map(|k| k.virtual_key).collect()
-    };
+    let raw_vks: Vec<u8> = keys.iter().map(|k| k.virtual_key).collect();
     let anything = !keys.is_empty() || pads.iter().flatten().any(PadState::pressed);
     padcfg::set_menu_raw(pads.iter().flatten().fold(0, |b, p| b | p.buttons));
     let was_open = menu::menu_open();
-    let taken = menu::input_with_keys(held, anything, &raw_vks);
+    let taken = menu::input_with_rebind(held, anything, &raw_vks, |i| {
+        mnk::BoundKey::captured(&keys[i])
+    });
     // Closed: the title gets its input back at once, but buttons and keys still held as the menu closed (its
     // chord, confirm, back) wait for their release; sticks and triggers pass (a drifting stick no longer kept
     // the pad from the title after F10 closed).
@@ -982,6 +980,74 @@ fn menu_input(
     let (mut pads, mut keys) = (pads, keys);
     keep_held_at_close(&mut pads, &mut keys, &mut held_at_close);
     (pads, keys)
+}
+
+#[test]
+fn azerty_comma_and_m_only_trigger_the_selected_key_after_reload() {
+    let Some(path) = mnk::alone(
+        "modules::gameinput::azerty_comma_and_m_only_trigger_the_selected_key_after_reload",
+        Some(b"Y = M\n"),
+        &[],
+    ) else {
+        return;
+    };
+    let key = |scan_code, virtual_key| KeyState {
+        scan_code,
+        virtual_key,
+        ..Default::default()
+    };
+    let comma = key(0x32, 0xBC);
+    let m = key(0x27, b'M');
+    // An old M has no record of which of the two the player pressed.
+    let old = mnk::current();
+    assert_eq!(old.keys_for("Y"), [b'M']);
+    for k in [comma, m] {
+        assert!(native_mouse::presses(&old, "Y", k));
+    }
+    for (layout, pressed, other) in [
+        ("US M", key(0x32, b'M'), key(0x33, 0xBC)),
+        ("US comma", key(0x33, 0xBC), key(0x32, b'M')),
+        ("QWERTZ Z", key(0x15, b'Z'), key(0x2C, b'Y')),
+        ("QWERTZ Y", key(0x2C, b'Y'), key(0x15, b'Z')),
+        ("AZERTY comma", comma, m),
+        ("AZERTY M", m, comma),
+    ] {
+        crate::settings::listen_for_rebind("Y");
+        menu_input([None; PADS], vec![pressed]);
+        menu_input([None; PADS], Vec::new());
+        let b = mnk::parse(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        let acts = |key: KeyState| native_mouse::presses(&b, "Y", key);
+        assert!(acts(pressed), "{layout}: {:?}", b.keys_for("Y"));
+        assert!(!acts(other), "{layout}: {:?}", b.keys_for("Y"));
+        assert!(native_mouse::presses(&mnk::current(), "Y", pressed));
+        assert!(!native_mouse::presses(&mnk::current(), "Y", other));
+    }
+}
+
+#[test]
+fn a_letter_outside_the_us_letter_rows_does_not_steal_another_key() {
+    let Some(path) = mnk::alone(
+        "modules::gameinput::a_letter_outside_the_us_letter_rows_does_not_steal_another_key",
+        None,
+        &[],
+    ) else {
+        return;
+    };
+    // On Dvorak, O is at the US S position, and S at the semicolon position.
+    let o = message_key(b'O', 0x1F << 16);
+    let s = message_key(b'S', 0x27 << 16);
+    let num = message_key(0x62, 0x50 << 16);
+    let down = message_key(0x28, (0x50 << 16) | (1 << 24));
+    for (selected, other) in [(num, down), (down, num), (s, o), (o, s)] {
+        crate::settings::listen_for_rebind("Camera");
+        menu_input([None; PADS], vec![selected]);
+        menu_input([None; PADS], Vec::new());
+        let b = mnk::parse(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert!(native_mouse::presses(&b, "Camera", selected));
+        assert!(!native_mouse::presses(&b, "Camera", other));
+        assert!(native_mouse::camera_key_held(&[selected]));
+        assert!(!native_mouse::camera_key_held(&[other]));
+    }
 }
 
 #[test]
@@ -1021,7 +1087,7 @@ fn a_rebound_key_is_the_one_pressed_on_every_keyboard_layout() {
         assert!(!acts(other), "{layout}: {:?}", b.keys_for("Y"));
     }
     // The menu's own keys while it listens.
-    mnk::rebind_control("Y", b'F').unwrap();
+    mnk::rebind_control("Y", mnk::BoundKey::plain(b'F')).unwrap();
     crate::settings::listen_for_rebind("Y");
     menu_input([None; PADS], vec![key(1, 0x1B)]);
     assert_eq!(mnk::current().keys_for("Y"), [b'F']);

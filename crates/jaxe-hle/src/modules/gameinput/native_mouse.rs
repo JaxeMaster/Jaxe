@@ -8,6 +8,7 @@ use std::sync::{LazyLock, Mutex};
 
 use crate::mousehook::VehicleSeat;
 
+use super::mnk::BoundKey;
 use super::{analog, mnk};
 use super::{
     A, B, DOWN, KeyState, LEFT_SHOULDER, LEFT_STICK, PADS, PadState, RIGHT_SHOULDER, RIGHT_STICK,
@@ -942,11 +943,11 @@ fn control_seat(
 ) -> VehicleSeat {
     if seat == VehicleSeat::Driver
         && matches!(mode, InputMode::Gameplay | InputMode::RadialWheel)
-        && bindings.on_foot_hold.iter().any(|&vk| {
-            if mnk::is_mouse_button(vk) || matches!(vk, mnk::WHEEL_UP | mnk::WHEEL_DOWN) {
-                mouse_held(vk)
+        && bindings.on_foot_hold.iter().any(|&bound| {
+            if mnk::is_mouse_button(bound.vk) || matches!(bound.vk, mnk::WHEEL_UP | mnk::WHEEL_DOWN) {
+                mouse_held(bound.vk)
             } else {
-                keys.iter().any(|key| binding_held(vk, key))
+                keys.iter().any(|key| binding_held(bound, key))
             }
         })
     {
@@ -968,6 +969,7 @@ fn overlay_mouse_mapping(
     wheel_key: Option<u8>,
     held: impl Fn(u8) -> bool + Copy,
 ) -> (u32, f32, f32, bool) {
+    let held = |key: BoundKey| held(key.vk);
     let handbrake_active = seat == VehicleSeat::Driver && !cinematic;
     let mut buttons = b
         .buttons
@@ -1055,7 +1057,7 @@ fn overlay_mouse_mapping(
 /// The mouse buttons bound to `Move*` and `Look*`, as [`fallback_with_bindings`] maps their keys.
 fn mouse_sticks(b: &mnk::Bindings, seat: VehicleSeat, held: impl Fn(u8) -> bool) -> PadState {
     let on = |i: usize| {
-        let down = b.axes[i].iter().any(|&vk| mnk::is_mouse_button(vk) && held(vk));
+        let down = b.axes[i].iter().any(|k| mnk::is_mouse_button(k.vk) && held(k.vk));
         f32::from(u8::from(down))
     };
     let mut pad = PadState {
@@ -2011,60 +2013,33 @@ fn focused_window() -> Option<windows_sys::Win32::Foundation::HWND> {
     }
 }
 
-fn pad_key(key: &KeyState) -> u8 {
-    match mnk::LETTER_POSITIONS
-        .iter()
-        .find(|(scan, _)| *scan == key.scan_code)
-    {
-        Some(&(_, letter)) => letter,
-        None if key.virtual_key.is_ascii_uppercase() => 0,
-        None => key.virtual_key,
-    }
-}
-
-/// What F10 stores for `key`, so that [`binding_held`] finds that very key again: the US letter
-/// of its place, else its virtual key.
-pub(super) fn rebind_vk(key: &KeyState) -> u8 {
-    match mnk::LETTER_POSITIONS.iter().find(|(scan, _)| *scan == key.scan_code) {
-        Some(&(_, letter)) => letter,
-        None => key.virtual_key,
-    }
+fn modifier_pair(a: u8, b: u8) -> bool {
+    a != b && (same_key(a, b) || same_key(b, a))
 }
 
 fn same_key(bound: u8, held: u8) -> bool {
-    bound == held
-        || matches!(
-            (bound, held),
-            (0x10, 0xA0 | 0xA1) | (0x11, 0xA2 | 0xA3) | (0x12, 0xA4 | 0xA5)
-        )
+    bound == held || bound == mnk::normalize_rebind_vk(held)
 }
 
-/// Whether `key` is the key a `bindings.ini` binding `bound` names. A key at one of the
-/// letter places is read by its place only ([`pad_key`]): on AZERTY the key printed Q sits at
-/// the US A place and is A, not also the Q a binding like `RB = Q` names (moving left took
-/// cover too). Other keys by the layout's virtual key, and Shift, Ctrl and Alt either side
-/// ([`same_key`]).
-fn binding_held(bound: u8, key: &KeyState) -> bool {
-    if mnk::LETTER_POSITIONS
-        .iter()
-        .any(|(scan, _)| *scan == key.scan_code)
-    {
-        pad_key(key) == bound
-    } else {
-        same_key(bound, key.virtual_key)
+/// F10 letter and punctuation bindings name exactly one scan. Plain bindings keep the old rule:
+/// a US letter position wins, otherwise use the virtual key (either side for modifiers).
+fn binding_held(bound: BoundKey, key: &KeyState) -> bool {
+    if bound.scan != 0 {
+        return u32::from(bound.scan) == key.scan_code;
     }
+    same_key(bound.vk, mnk::legacy_vk(key))
 }
 
 #[cfg(test)]
 pub(super) fn presses(b: &mnk::Bindings, control: &str, key: KeyState) -> bool {
-    b.keys_for(control).iter().any(|&vk| binding_held(vk, &key))
+    b.bound_keys(control).iter().any(|&vk| binding_held(vk, &key))
 }
 
 /// Whether any control has `key`.
 pub(super) fn is_bound(b: &mnk::Bindings, key: &KeyState) -> bool {
     mnk::CONTROLS
         .iter()
-        .flat_map(|c| b.keys_for(c.key))
+        .flat_map(|c| b.bound_keys(c.key))
         .any(|vk| binding_held(vk, key))
 }
 
@@ -2082,7 +2057,7 @@ pub(super) fn camera_button_held() -> bool {
         && mnk::current()
             .camera
             .iter()
-            .any(|&vk| mnk::is_mouse_button(vk) && mnk::button_down(vk))
+            .any(|key| mnk::is_mouse_button(key.vk) && mnk::button_down(key.vk))
 }
 
 fn scale_key_sticks(mut pad: PadState, factor: f32, in_menu: bool, scale_right: bool) -> PadState {
@@ -2103,19 +2078,19 @@ fn scale_key_sticks(mut pad: PadState, factor: f32, in_menu: bool, scale_right: 
     pad
 }
 
-/// Whether `vk` is one of the aircraft keys (`bindings.ini` `Aircraft*`); at a pilot's controls these press only
+/// Whether `key` is one of the aircraft keys (`bindings.ini` `Aircraft*`); at a pilot's controls these press only
 /// what [`aircraft_pad`] says, not what the ordinary binding of the same key does.
-fn is_aircraft_key(b: &mnk::Bindings, vk: u8) -> bool {
+fn is_aircraft_key(b: &mnk::Bindings, key: BoundKey) -> bool {
     b.aircraft
         .iter()
         .flatten()
-        .any(|&a| a == vk || same_key(a, vk) || same_key(vk, a))
+        .any(|&a| a.overlaps(key) || modifier_pair(a.vk, key.vk))
 }
 
 /// What the aircraft keys press at a pilot's controls: throttle on the triggers (up the right, down the left),
 /// pitch and roll on the left stick (nose down is up on the stick), yaw on X and B, the landing gear on the stick's
 /// click and the mounted weapons on the right bumper. `held` says which keys, mouse buttons or wheel notches are down.
-fn aircraft_pad(b: &mnk::Bindings, held: impl Fn(u8) -> bool) -> PadState {
+fn aircraft_pad(b: &mnk::Bindings, held: impl Fn(BoundKey) -> bool) -> PadState {
     let any = |i: usize| b.aircraft[i].iter().any(|&vk| held(vk));
     let axis = |i: usize| f32::from(u8::from(any(i)));
     let mut buttons = 0;
@@ -2155,14 +2130,15 @@ fn fallback_with_bindings(
     // and Shift and Ctrl are the triggers, the throttle and the brake; on foot's sprint keys do not click the stick.
     let flying = seat == VehicleSeat::AircraftPilot;
     let handbrake_active = driving && !cinematic;
-    let held = |vk: u8| {
+    let held = |key: BoundKey| {
+        let vk = key.vk;
         if mnk::is_mouse_button(vk) {
             return false; // Mouse buttons are handled with swallow + seat awareness in `sample_overlay`.
         }
         if matches!(vk, mnk::WHEEL_UP | mnk::WHEEL_DOWN) {
             return wheel_key == Some(vk);
         }
-        keys.iter().any(|k| binding_held(vk, k))
+        keys.iter().any(|k| binding_held(key, k))
     };
     let axis = |i: usize| -> f32 {
         if b.axes[i].iter().any(|&vk| held(vk)) {
@@ -2171,19 +2147,33 @@ fn fallback_with_bindings(
             0.0
         }
     };
-    let is_handbrake_key = |vk: u8| {
-        b.handbrake
-            .iter()
-            .any(|&h| h == vk || same_key(h, vk) || same_key(vk, h))
-    };
     let strip_mod = (driving && !cinematic) || flying;
+    let button_held = |bound: BoundKey, bit| {
+        if strip_mod && mnk::on_foot_modifier(bound.vk, bit) {
+            return false;
+        }
+        let handbrake = handbrake_active && bit == X;
+        if !flying && !handbrake {
+            return held(bound);
+        }
+        let reserved = |key: BoundKey| {
+            (flying && is_aircraft_key(b, key))
+                || (handbrake && b.handbrake.iter().any(|&h| {
+                    h.overlaps(key) || modifier_pair(h.vk, key.vk)
+                }))
+        };
+        // One of a legacy letter's two positions can be reserved while the other still
+        // presses this button. Apply the seat's priority to the actual press.
+        if bound.scan == 0 && bound.vk.is_ascii_uppercase() {
+            return keys.iter().any(|k| binding_held(bound, k) && !reserved(BoundKey::captured(k)));
+        }
+        held(bound) && !reserved(bound)
+    };
     let mut buttons = b
         .buttons
         .iter()
-        .filter(|&&(vk, bit)| !(strip_mod && mnk::on_foot_modifier(vk, bit)))
-        .filter(|&&(vk, bit)| !(handbrake_active && bit == X && is_handbrake_key(vk)))
-        .filter(|&&(vk, _)| !(flying && is_aircraft_key(b, vk)))
-        .fold(0, |all, &(vk, bit)| if held(vk) { all | bit } else { all });
+        .filter(|&&(key, bit)| button_held(key, bit))
+        .fold(0, |all, &(_, bit)| all | bit);
     if handbrake_active && b.handbrake.iter().any(|&vk| held(vk)) {
         buttons |= A;
     }
@@ -2199,7 +2189,8 @@ fn fallback_with_bindings(
         let pitch = if cinematic {
             0.0
         } else {
-            f32::from(u8::from(held(0x10))) - f32::from(u8::from(held(0x11)))
+            f32::from(u8::from(held(BoundKey::plain(0x10))))
+                - f32::from(u8::from(held(BoundKey::plain(0x11))))
         };
         (lt.max(down), rt.max(up), pitch)
     } else if flying {
@@ -2267,11 +2258,11 @@ pub(super) fn merged(a: PadState, b: PadState) -> PadState {
 
 fn trigger_keys(b: &mnk::Bindings, keys: &[KeyState]) -> analog::Keys {
     let held = |i: usize| {
-        b.analog[i].iter().any(|&vk| {
-            if mnk::is_mouse_button(vk) {
-                mnk::mouse_or_wheel_held(vk, None, false, false, false)
+        b.analog[i].iter().any(|&bound| {
+            if mnk::is_mouse_button(bound.vk) {
+                mnk::mouse_or_wheel_held(bound.vk, None, false, false, false)
             } else {
-                keys.iter().any(|k| binding_held(vk, k))
+                keys.iter().any(|k| binding_held(bound, k))
             }
         })
     };
@@ -2580,7 +2571,7 @@ pub(super) fn sample_overlay(pads: &[Option<PadState>; PADS], keys: &[KeyState])
             );
             // Mouse buttons and wheel notches bound to the aircraft keys (the others are the keyboard's).
             let aircraft = if seat == VehicleSeat::AircraftPilot && !wheel_active {
-                aircraft_pad(&b, held)
+                aircraft_pad(&b, |key| held(key.vk))
             } else {
                 PadState::default()
             };
@@ -2662,11 +2653,11 @@ pub(super) fn sample_overlay(pads: &[Option<PadState>; PADS], keys: &[KeyState])
                 // The garage door's step steers the right stick with the mouse as if the modifier
                 // were held (so the camera stands down too); holding it works as well.
                 let manual_rs = crate::snapgun::garage_active()
-                    || b.right_stick_mouse.iter().copied().any(|vk| {
-                        if mnk::is_mouse_button(vk) {
-                            held(vk)
+                    || b.right_stick_mouse.iter().copied().any(|bound| {
+                        if mnk::is_mouse_button(bound.vk) {
+                            held(bound.vk)
                         } else {
-                            keys.iter().any(|k| binding_held(vk, k))
+                            keys.iter().any(|k| binding_held(bound, k))
                         }
                     });
                 RIGHT_STICK_MOUSE_HELD.store(manual_rs || script_look, Ordering::Relaxed);
@@ -3270,6 +3261,62 @@ mod tests {
     }
 
     #[test]
+    fn azerty_m_and_comma_bound_together_send_separate_pad_buttons() {
+        let Some(path) = mnk::alone(
+            concat!(
+                "modules::gameinput::native_mouse::tests::",
+                "azerty_m_and_comma_bound_together_send_separate_pad_buttons"
+            ),
+            Some(b"Y = F\nX = R\n"),
+            &[],
+        ) else {
+            return;
+        };
+        let m = super::super::message_key(b'M', 0x27 << 16);
+        let comma = super::super::message_key(0xBC, 0x32 << 16);
+        for (control, key) in [("Y", m), ("X", comma)] {
+            crate::settings::listen_for_rebind(control);
+            super::super::menu_input([None; PADS], vec![key]);
+            super::super::menu_input([None; PADS], Vec::new());
+        }
+        let file = std::fs::read_to_string(path).unwrap();
+        let b = mnk::parse(&file).unwrap();
+        let press = |keys: &[KeyState]| {
+            fallback_with_bindings(&b, keys, VehicleSeat::None, false, false, None).buttons
+        };
+        assert_eq!(press(&[m]), super::super::Y);
+        assert_eq!(press(&[comma]), X);
+        assert_eq!(press(&[m, comma]), super::super::Y | X);
+        assert!(b.conflicts("Y").is_empty());
+    }
+
+    #[test]
+    fn a_rebound_handbrake_leaves_the_other_legacy_key_for_x() {
+        let Some(path) = mnk::alone(
+            concat!(
+                "modules::gameinput::native_mouse::tests::",
+                "a_rebound_handbrake_leaves_the_other_legacy_key_for_x"
+            ),
+            Some(b"X = M\n"),
+            &[],
+        ) else {
+            return;
+        };
+        let m = super::super::message_key(b'M', 0x27 << 16);
+        let comma = super::super::message_key(0xBC, 0x32 << 16);
+        crate::settings::listen_for_rebind("Handbrake");
+        super::super::menu_input([None; PADS], vec![m]);
+        super::super::menu_input([None; PADS], Vec::new());
+        let b = mnk::parse(&std::fs::read_to_string(path).unwrap()).unwrap();
+        let press = |keys: &[KeyState]| {
+            fallback_with_bindings(&b, keys, VehicleSeat::Driver, false, false, None).buttons
+        };
+        assert_eq!(press(&[m]), A);
+        assert_eq!(press(&[comma]), X);
+        assert_eq!(press(&[m, comma]), A | X);
+    }
+
+    #[test]
     fn azerty_keys_match_bindings_by_place_only() {
         let key = |scan_code, vk: u8| KeyState {
             scan_code,
@@ -3277,11 +3324,11 @@ mod tests {
             ..Default::default()
         };
         // AZERTY: printed Q at the US A place, printed A at the US Q place.
-        assert!(binding_held(b'A', &key(0x1E, b'Q')));
-        assert!(!binding_held(b'Q', &key(0x1E, b'Q')));
-        assert!(binding_held(b'Q', &key(0x10, b'A')));
+        assert!(binding_held(BoundKey::plain(b'A'), &key(0x1E, b'Q')));
+        assert!(!binding_held(BoundKey::plain(b'Q'), &key(0x1E, b'Q')));
+        assert!(binding_held(BoundKey::plain(b'Q'), &key(0x10, b'A')));
         // Shift either side.
-        assert!(binding_held(0x10, &key(0x2A, 0xA0)));
+        assert!(binding_held(BoundKey::plain(0x10), &key(0x2A, 0xA0)));
     }
 
     #[test]
@@ -3456,7 +3503,7 @@ mod tests {
         let (buttons, lt, rt, _) = mouse_fire(VehicleSeat::AircraftPilot);
         assert_eq!((buttons & RIGHT_SHOULDER, lt, rt), (0, 0.0, 0.0));
         assert_eq!(
-            aircraft_pad(&b, |vk| vk == 1).buttons & RIGHT_SHOULDER,
+            aircraft_pad(&b, |key| key.vk == 1).buttons & RIGHT_SHOULDER,
             RIGHT_SHOULDER
         );
         // On foot Mouse1 is still the right trigger.

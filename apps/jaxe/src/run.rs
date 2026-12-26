@@ -202,7 +202,6 @@ pub fn run(
             jaxe_game::prompts::use_driving_keys(
                 jaxe_hle::modules::gameinput::prompt_keys_driving(),
             );
-            jaxe_game::prompts::use_printed_letters(jaxe_hle::modules::gameinput::printed_letters());
             jaxe_game::prompts::use_mouse_stick(
                 &jaxe_hle::modules::gameinput::mnk::right_stick_mouse_keys(),
             );
