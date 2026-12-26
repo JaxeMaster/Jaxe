@@ -6,6 +6,14 @@ use std::time::Instant;
 
 use jaxe_formats::texture::{Dimension, Swizzle, Texture, TextureDesc};
 
+// Include the tile index in the data so permuting entire 256-byte tiles
+// changes the output hash as well as permuting bytes inside a tile.
+fn tiled_data(size: usize) -> Vec<u8> {
+    (0..size)
+        .map(|i| ((i as u32).wrapping_mul(0x9e37_79b9) >> 24) as u8)
+        .collect()
+}
+
 fn main() {
     const CALLS: u64 = 50_000;
     let base = TextureDesc {
@@ -114,7 +122,7 @@ fn main() {
         let row_bytes = m.width as usize * layout.desc.element_bytes as usize;
         let pitch = row_bytes.next_multiple_of(256);
         let dst_len = pitch * m.height as usize;
-        let tiled = vec![0x5au8; layout.size as usize];
+        let tiled = tiled_data(layout.size as usize);
         let mut linear = vec![0u8; dst_len];
         let iters = 64u32;
         layout
@@ -164,9 +172,7 @@ fn main() {
         let row_bytes = m.width as usize * layout.desc.element_bytes as usize;
         let pitch = row_bytes.next_multiple_of(256);
         let dst_len = pitch * m.height as usize;
-        let tiled: Vec<u8> = (0..layout.size as usize)
-            .map(|i| (i.wrapping_mul(131) + 17) as u8)
-            .collect();
+        let tiled: Vec<u8> = tiled_data(layout.size as usize);
         let mut linear = vec![0xccu8; dst_len];
         let start = Instant::now();
         for _ in 0..calls {
