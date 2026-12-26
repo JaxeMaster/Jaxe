@@ -47,22 +47,22 @@ pub fn read(ctx: &Ctx) -> Launch {
 const PROFILE: &str = "Profile";
 
 /// The detail the game sets itself for the console it is told, as the engine reads it in a start of game version 1.0.2.1:
-/// on Series X, Series S and PS5 Pro. Empty: not read yet. No size or frame rate changed one.
+/// on Series X, Series S and PS5 Pro. Empty: not read yet. On Series X no size or frame rate changed one.
 const GAME: [(&str, [&str; 3]); 13] = [
-    ("texture_streaming_quality", ["medium", "", ""]),
-    ("lod_scale", ["1", "", ""]),
-    ("grass_lod", ["1", "", ""]),
-    ("small_cull_threshold", ["1", "", ""]),
-    ("directional_shadow_quality", ["high", "", ""]),
-    ("reflection_quality", ["low", "", ""]),
-    ("global_illumination_quality", ["medium", "", "high"]),
-    ("rt_directional_shadows", ["low", "", "high"]),
-    ("rt_dynamic_shadows", ["on", "", ""]),
+    ("texture_streaming_quality", ["medium", "low", "medium"]),
+    ("lod_scale", ["1", "1", "1"]),
+    ("grass_lod", ["1", "0.8", "1"]),
+    ("small_cull_threshold", ["1", "1", "1"]),
+    ("directional_shadow_quality", ["high", "medium", "low"]),
+    ("reflection_quality", ["low", "low", "low"]),
+    ("global_illumination_quality", ["medium", "medium", "high"]),
+    ("rt_directional_shadows", ["low", "low", "high"]),
+    ("rt_dynamic_shadows", ["on", "on", "on"]),
     // Above every choice of the row: `high` is 2.
-    ("volumetrics_quality", ["4", "", ""]),
-    ("particle_quality", ["medium", "", ""]),
-    ("hair_gpu_memory_budget", ["high", "", ""]),
-    ("motion_blur", ["on", "on", ""]),
+    ("volumetrics_quality", ["4", "4", "4"]),
+    ("particle_quality", ["medium", "medium", "medium"]),
+    ("hair_gpu_memory_budget", ["high", "low", "high"]),
+    ("motion_blur", ["on", "on", "on"]),
 ];
 
 fn own_of_the_game(name: &str, console: &str) -> &'static str {
@@ -337,8 +337,8 @@ mod tests {
         assert!(compared > 500, "{compared}");
         for own in [
             "PS5 Pro D_global_illumination_quality: ★ high",
-            "PS5 Pro D_grass_lod: game",
-            "Series S D_grass_lod: game",
+            "PS5 Pro D_grass_lod: 1",
+            "Series S D_grass_lod: 0.8",
             "Series X D_grass_lod: 1",
             "Series X UpscaleQuality: 56%",
             "Series X UpscaleQuality: 75%",
@@ -407,14 +407,31 @@ mod tests {
         for (key, series_x, pro) in [
             ("D_texture_detail", "★ full", "★ full"),
             ("D_rt_directional_shadows", "low", "high"),
-            ("D_volumetrics_quality", "4", "game"),
-            ("D_motion_blur", "off", "game"),
+            ("D_volumetrics_quality", "4", "4"),
+            ("D_motion_blur", "off", "on"),
         ] {
             assert_eq!(told("Profile", key), series_x);
             assert_eq!(told("PS5 Pro", key), pro);
         }
-        assert_eq!(told("Series S", "D_particle_quality"), "game");
+        assert_eq!(told("Series S", "D_particle_quality"), "medium");
         assert_eq!(told("Series S", "D_motion_blur"), "off");
+    }
+
+    #[test]
+    fn series_s_and_ps5_pro_show_values_of_their_own() {
+        let test = testing::ctx("launch-profile-measured");
+        test.machine.set(card(Gen::Rdna4, 16, 32));
+        for (console, key, own) in [
+            // Between two choices of the row.
+            ("Series S", "D_grass_lod", "0.8"),
+            ("Series S", "D_texture_streaming_quality", "low"),
+            ("PS5 Pro", "D_directional_shadow_quality", "low"),
+            ("PS5 Pro", "D_texture_streaming_quality", "medium"),
+        ] {
+            test.ctx.change(&[("Console", console)]).unwrap();
+            let told = read(&test).profile;
+            assert_eq!(told[key], own, "{console} {key}");
+        }
     }
 
     #[test]
