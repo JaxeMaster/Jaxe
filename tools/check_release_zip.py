@@ -40,7 +40,10 @@ def check_release(path, *, tag=None):
                 raise ValueError(f"invalid archive path {name!r}")
         if any(Path(name).name.rstrip(" .").casefold() == "jaxe launcher.exe" for name in names):
             raise ValueError("remove the retired jaxe Launcher.exe from the Windows package")
+        guides = {"readme.md", "amd-lighting.md", "memorymanagement.md", "rx6000.md"}
         for name in names:
+            if name.casefold() in guides:
+                raise ValueError(f"omit the top-level guide {name!r} from the playable package")
             leaf = Path(name).name.rstrip(" .").casefold()
             if (leaf in {"addspotify.zip", "zspotifyradiotrial.dll", "spotifyspatialaudio.exe",
                          "spotifyradiometadata.exe", "radiocontrolpanel.exe"}
