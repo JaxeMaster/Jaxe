@@ -48,7 +48,9 @@ pub use crash::{
     locate, hang_dump, log_crash, log_crashes_to, note_title_output, report_crashes,
     report_unhandled,
 };
-pub use detour::{DetourError, call_site, call_stub, detour, near_data, patch, replace};
+pub use detour::{
+    DetourError, call_site, call_stub, call_stub_with_tail, detour, near_data, patch, replace,
+};
 pub use hooks::watchdog_heartbeat;
 pub use prepare::{PrepareError, PreparedImage, prepare};
 pub use relocate::{MoveError, Moved, function_ends, move_data};

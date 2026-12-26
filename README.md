@@ -76,6 +76,9 @@ Press **F10** on the keyboard or press **View + Menu** on a controller. Use **Ta
 
 **LB + RB + View** opens **Quick** directly. Load a saved picture preset, [bookmark a scene](#benchmark-a-favorite-spot) or check your session and lifetime playtime. Quick also shows the achievement IDs the game has reported locally. These records stay on this PC.
 
+- **Label a save slot.** On the supported game build, highlight a manual save in **Load** and press **F2**. This works by default. Check the slot ID and title, then type up to 16 letters, numbers, spaces or underscores. **Enter** saves the label, **Esc** cancels, and saving an empty label clears it. Reopen Load to see the name alongside the mission title. Labels follow the slot across overwrites. Jaxe keeps them in `slot-labels.ini` beside `settings.ini`. To turn off native labels, set `JAXE_NATIVE_SAVE_LABELS=0` and restart. You can still use **F10 → Controls → Save slot labels**, press **Enter**, select a slot with the arrows and press **F2**.
+- **Adjust the field of view.** In **Picture → Camera field of view**, drag the bar or press **Enter** and use the arrows. **Enter** saves and **Esc** cancels. The range is 0.80× to 2.00× in 0.05× steps. For live preview on supported builds, start the game with an explicit scale such as 1.00×. **Delete** outside edit mode restores the ultrawide default.
+- **Quit from the pause menu.** Choose **Quit to Desktop** in place of Store. Release the selection button, then press **Enter** or **A** to quit, or **Esc** or **B** to stay. Set `JAXE_STORE_QUIT=0` to keep Store.
 - **Save a look.** Set up the **Picture** page, then open **Controls → Graphics profiles** and save to one of three slots. Highlight a saved slot, press **F2** to name it and **Enter** to confirm. Try a preset for driving and another for screenshots. Saving over a slot keeps its name.
 - **Arrange the overlay.** Under **HUD**, select a readout. Use **Ctrl+arrows** to move it in 5% steps, **Ctrl+plus/minus** to resize it from 50% to 200% and **Ctrl+Home** to dock it. The full and compact panels remember the layout in `hud.ini`. The strip and FPS-only modes have fixed layouts.
 - **Find a setting.** Press **Ctrl+F**, type a word or setting key and press **F3** for the next match. **Enter** ends the search on that row. **Ctrl+Backspace** asks to reset the current page. **Esc** cancels. Searches and preset names accept up to 16 Latin letters, digits, spaces or underscores.
@@ -94,6 +97,7 @@ In the launcher, <kbd>Ctrl</kbd> + <kbd>F</kbd> searches all settings and <kbd>F
 | <kbd>Shift</kbd> + <kbd>2</kbd> | Copy the current frame to the clipboard, including visible panels. |
 | <kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>2</kbd> | Save a full output-resolution PNG to `screenshots` in the launcher directory. Set `JAXE_SCREENSHOTS` to choose another folder. |
 | <kbd>V</kbd> | Cycle camera distances. Tap once in first person to return to third person. |
+| <kbd>F8</kbd> | With native mouse controls, cycle driving camera auto-centering through Auto (1.5 s), Off and On. The new mode appears for two seconds. |
 | <kbd>F11</kbd> | Toggle mouse capture. |
 | <kbd>Alt</kbd> + <kbd>Enter</kbd> | Switch between windowed and fullscreen. |
 | <kbd>Insert</kbd> | Open VISE in single-player. [Custom bindings](#mods-and-multiplayer) take priority. |
@@ -118,11 +122,11 @@ For Steam Link, run Steam and select **Steam Controller Support**. Look for **Ga
 
 If a mission uses driving controls when you need to shoot on foot, open **F10 → Controls** and bind **On-foot controls (hold)** to an unused key. Hold it to aim and fire with your on-foot bindings. Release it to drive again. This only changes keyboard and mouse controls in a driver seat. It starts unbound. Before switching to an older build, clear it with Delete while rebinding so the older build can read `bindings.ini`.
 
-For the mechanic's rev gauge, release **W** and hold the letter **O** for half throttle in the driver's seat. Keep holding **O** and tap **9** to lower the throttle or **0** to raise it by two percentage points. Hold either number for a gradual change. Release the number to keep the current pressure. Pressing **O** again starts at 50%. **W** alone still gives full throttle. You can rebind these keys under **F10 → Controls → Light RT**.
+For the mechanic's rev gauge, hold **W** to start the engine. Once the gauge appears, use **W** (throttle) to raise the revs and **S** (brake) to lower them. Tap for a small step or hold for a gradual change. Release both keys to keep the current level. The prompt shows your bound keys.
+
+For ordinary driving, hold the letter **O** for half throttle. While holding **O**, tap **9** to lower the throttle or **0** to raise it by two percentage points. Hold either number for a gradual change. Release the number to keep the current pressure. Pressing **O** again starts at 50%. **W** alone gives full throttle. You can rebind these keys under **F10 → Controls → Light RT**.
 
 In the door snap gun and in the garage door, safe and truck trunk break-ins, the mouse steers the puzzle's stick by itself, with no key held. The prompt shows a mouse in place of the keys. WASD still works in the snap gun, and holding the **Mouse -> Right stick** key (Alt by default) still works in the others. This follows the game's own controls and is not a setting.
-
-When a mission has you rev a car's engine, the throttle stays where you put it: **W** (or your throttle key) raises it and **S** (or your brake key) lowers it, and the prompt shows both keys. Tap for a small step or hold to move slowly. Starting the engine just before is a normal hold of **W**.
 
 Jaxe keeps up to eight short keyboard presses for 100 ms so a tap between input polls can still reach the game. A held key keeps its usual behavior. Switching focus clears the pending taps. System shortcuts, modifiers and function keys use their regular input path.
 

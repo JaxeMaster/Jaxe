@@ -358,6 +358,7 @@ g.On foot|\u00c0 pied
 g.In a vehicle|En v\u00e9hicule
 g.Everywhere|Partout
 g.Safe drilling and light revs|Per\u00e7age de coffres et acc\u00e9l\u00e9ration l\u00e9g\u00e8re
+g.Hold W to start the engine. At the rev gauge, W raises the revs and S lowers them. Release both to hold.|Maintenez W pour d\u00e9marrer. Sur le compte-tours, W augmente le r\u00e9gime et S le r\u00e9duit. Rel\u00e2chez les deux touches pour maintenir le r\u00e9gime.
 g.Hold the letter O for half throttle while driving or 50% RT on foot.|Maintenez la lettre O pour acc\u00e9l\u00e9rer \u00e0 50 % au volant ou enfoncer RT \u00e0 50 % \u00e0 pied.
 g.Keep holding O. Press 9 for less or 0 for more.|Gardez O enfonc\u00e9. Appuyez sur 9 pour r\u00e9duire la pression ou sur 0 pour l\u2019augmenter.
 g.Hold U for 50% LT. Press 7 for less or 8 for more.|Maintenez U pour enfoncer LT \u00e0 50 %. R\u00e9duisez la pression avec 7 ou augmentez-la avec 8.
@@ -456,4 +457,7 @@ log.mods|\u00c9DITION LAUNCHER PERSONNALIS\u00c9 (PAR RAPPORT \u00c0 JAXE D'ORIG
 tool.Copy Launch Info|Copier diagnostic
 tooldesc.Copy Launch Info|Copie dans le presse-papiers votre GPU/VRAM d\u00e9tect\u00e9, le profil actif, la r\u00e9solution, l'upscaler et les variables JAXE_* pour le d\u00e9pannage.
 msg.launchInfoCopied|Infos de lancement copi\u00e9es dans le presse-papiers !
+msg.image32|Jaxe n\u00e9cessite une image de jeu 64 bits compatible. V\u00e9rifiez le dossier de jeu choisi. Le fichier est en 32 bits.
+msg.cacheFull|Le disque du cache est plein (erreur Windows 112). Lib\u00e9rez de l\u2019espace sur le disque contenant le cache de Jaxe et r\u00e9essayez.
+msg.rx6000Package|Le paquet RX 6000 est incomplet. Jaxe utilisera le dernier moteur avec les shaders standard. V\u00e9rifiez la connexion et l\u2019espace libre. Le t\u00e9l\u00e9chargement sera relanc\u00e9 au prochain d\u00e9marrage du jeu.
 '@

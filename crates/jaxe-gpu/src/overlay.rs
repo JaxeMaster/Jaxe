@@ -51,6 +51,8 @@ pub enum Tone {
     Fixed,
     /// "Takes effect at once".
     Now,
+    /// A single, horizontally centered notification.
+    Notice,
     /// "Takes effect at the next start".
     Later,
     /// A colour of its own (the performance panel's memory pools).
@@ -290,6 +292,107 @@ pub(crate) fn hide_top_if(number: u64) {
     }
 }
 
+pub(crate) fn notice(text: &str) -> u64 {
+    show_at_top_numbered(notice_panel(text))
+}
+
+fn notice_panel(text: &str) -> Panel {
+    Panel {
+        columns: jaxe_core::i18n::display_width(text) as u16,
+        rows: vec![Row {
+            band: Band::Plain,
+            spans: vec![Span {
+                column: 0,
+                text: text.to_owned(),
+                tone: Tone::Notice,
+            }],
+        }],
+    }
+}
+
+/// Publish immediately, so rapid changes always leave the newest value on screen.
+pub fn flash(text: &str) {
+    let id = notice(text);
+    if std::thread::Builder::new()
+        .name("jaxe notice".into())
+        .spawn(move || {
+            std::thread::sleep(std::time::Duration::from_secs(2));
+            hide_top_if(id);
+        })
+        .is_err()
+    {
+        hide_top_if(id);
+    }
+}
+
+#[test]
+fn camera_notice_centers_proportional_text_without_moving_right_aligned_values() {
+    for label in [
+        "Driving camera auto-center - Auto (1.5 s)",
+        "Camera off",
+        "Camera on",
+    ] {
+        let mut panel = notice_panel(label);
+        for scale in [0.75, 1.0, 1.5] {
+            let mut look = Look::corner(scale);
+            look.glass = true;
+            let margins = |panel: &Panel| {
+                let pic = raster(panel, look);
+                let mut left = pic.width;
+                let mut right = 0;
+                for (i, p) in pic.pixels.iter().enumerate() {
+                    if p[1] > 110
+                        && p[1] > p[0].saturating_add(35)
+                        && p[1] > p[2].saturating_add(25)
+                    {
+                        let x = i as u32 % pic.width;
+                        left = left.min(x);
+                        right = right.max(x);
+                    }
+                }
+                assert!(left < right);
+                (left, pic.width - right - 1)
+            };
+            let (left, right) = margins(&panel);
+            assert!(
+                left.abs_diff(right) <= 5,
+                "{label} at {scale}: {left} vs {right}"
+            );
+            let saved = panel.rows[0].spans[0].tone;
+            panel.rows[0].spans[0].tone = Tone::Now;
+            let (left, right) = margins(&panel);
+            assert!(left > right + 5);
+            panel.rows[0].spans[0].tone = saved;
+        }
+    }
+}
+
+#[test]
+fn latest_flash_replaces_the_previous_notice_and_expires() {
+    let old = notice("Screenshot saved");
+    let label = jaxe_core::i18n::text("menu.camera.auto");
+    flash(label);
+    hide_top_if(old);
+    let top = &SLOTS[Place::Top as usize];
+    assert!(top.shown.load(Ordering::Acquire));
+    {
+        let held = top.panel.lock().unwrap();
+        let (_, panel) = held.as_ref().unwrap();
+        assert_eq!(panel.rows[0].spans[0].text, label);
+        assert_eq!(
+            usize::from(panel.columns),
+            jaxe_core::i18n::display_width(label)
+        );
+        let image = raster(panel, Look::corner(1.0));
+        assert!(image.pixels.windows(2).any(|p| p[0] != p[1]));
+    }
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(4);
+    while top.shown.load(Ordering::Acquire) {
+        assert!(std::time::Instant::now() < deadline);
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+}
+
 /// Whether a panel is to be drawn.
 pub(crate) fn shown() -> bool {
     SHOWN.load(Ordering::Acquire)
@@ -503,7 +606,7 @@ fn tone(tone: Tone) -> [u8; 3] {
         Tone::Dim => palette().dim,
         Tone::Value => [120, 220, 230],
         Tone::Fixed => [245, 140, 50],
-        Tone::Now => [88, 200, 124],
+        Tone::Now | Tone::Notice => [88, 200, 124],
         Tone::Later => [242, 184, 64],
         Tone::Rgb(colour) => colour,
         Tone::Tab => palette().heading,
@@ -567,6 +670,49 @@ fn menu_look(panel: &Panel, width: u32, height: u32) -> Option<Look> {
         fit.floor().min((height / 1080).max(1) as f32)
     };
     (look.scale > 0.0).then_some(look)
+}
+
+// Back buffer dimensions can differ from the title window's client area.
+static MENU_OUTPUT: AtomicU64 = AtomicU64::new(0);
+
+/// Client-pixel bounds of the requested track and its row in the centred menu.
+/// Use the same fit, row heights and column spacing as the rasterizer.
+pub fn menu_slider_rect(row: usize, column: u16, (w, h): (i32, i32)) -> Option<[i32; 4]> {
+    let slot = &SLOTS[Place::Middle as usize];
+    let held = slot.panel.lock().unwrap_or_else(|e| e.into_inner());
+    let (_, panel) = held.as_ref()?;
+    let output = MENU_OUTPUT.load(Ordering::Relaxed);
+    let (ow, oh) = if output == 0 {
+        (u32::try_from(w).ok()?, u32::try_from(h).ok()?)
+    } else {
+        ((output >> 32) as u32, output as u32)
+    };
+    let look = menu_look(panel, ow, oh)?;
+    let line = panel.rows.get(row)?;
+    let track = line
+        .spans
+        .iter()
+        .find(|s| s.column == column && matches!(s.tone, Tone::Slider(_)))?;
+    let (width, height) = size(panel, &look);
+    let client = |v: u32, extent: u32, pixels: i32, total: u32| {
+        let start = total.saturating_sub(look.px(extent)) / 2;
+        ((start + look.px(v)) as f32 * pixels as f32 / total as f32).round() as i32
+    };
+    let x = |v| client(v, width, w, ow);
+    let y = |v| client(v, height, h, oh);
+    let left = look.margin + u32::from(column) * CELL_W;
+    let right = left + jaxe_core::i18n::display_width(&track.text) as u32 * CELL_W;
+    let start = top(panel, &look)
+        + panel.rows[..row]
+            .iter()
+            .map(|r| row_height(&r.band, &look))
+            .sum::<u32>();
+    Some([
+        x(left),
+        y(start),
+        x(right),
+        y(start + row_height(&line.band, &look)),
+    ])
 }
 
 /// A panel drawn: `width` x `height` pixels, rows top to bottom, each its colour premultiplied by its cover
@@ -767,7 +913,9 @@ fn set_row(
         let in_box = boxes.iter().find(|&&(a, b)| (a..b).contains(&column));
         let mut x = column_x(column);
         let mut follows = false;
-        if at_edge {
+        if span.tone == Tone::Notice {
+            x = (c.width as f32 / look.scale - w) * 0.5;
+        } else if at_edge {
             x = edge - w;
         } else if let Some(&(a, b)) = in_box
             && !slider
@@ -1867,7 +2015,10 @@ mod copy {
             d.glass = false;
         }
         let look_of = |panel: &Panel| match place {
-            Place::Middle => menu_look(panel, width, height),
+            Place::Middle => {
+                super::MENU_OUTPUT.store((u64::from(width) << 32) | u64::from(height), std::sync::atomic::Ordering::Relaxed);
+                menu_look(panel, width, height)
+            }
             Place::Corner | Place::Top => {
                 let scale = corner_scale(height) * layout.map_or(1.0, |p| p[2] as f32 / 100.0);
                 let look = if place == Place::Corner {

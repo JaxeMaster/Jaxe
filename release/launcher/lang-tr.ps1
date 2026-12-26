@@ -385,6 +385,7 @@ g.On foot|Y\u00fcr\u00fcyerek
 g.In a vehicle|Ara\u00e7ta
 g.Everywhere|Her yerde
 g.Safe drilling and light revs|Kasa delme ve hafif gaz verme
+g.Hold W to start the engine. At the rev gauge, W raises the revs and S lowers them. Release both to hold.|Motoru \u00e7al\u0131\u015ft\u0131rmak i\u00e7in W tu\u015funu bas\u0131l\u0131 tutun. Devir g\u00f6stergesi a\u00e7\u0131ld\u0131\u011f\u0131nda W devri art\u0131r\u0131r, S d\u00fc\u015f\u00fcr\u00fcr. Devri sabit tutmak i\u00e7in ikisini de b\u0131rak\u0131n.
 g.Hold the letter O for half throttle while driving or 50% RT on foot.|S\u00fcr\u00fc\u015fte yar\u0131m gaz vermek veya yayayken RT\u2019ye %50 basmak i\u00e7in O harfini bas\u0131l\u0131 tutun.
 g.Keep holding O. Press 9 for less or 0 for more.|O tu\u015funu bas\u0131l\u0131 tutun. Bas\u0131nc\u0131 azaltmak i\u00e7in 9, art\u0131rmak i\u00e7in 0 tu\u015funa bas\u0131n.
 g.Hold U for 50% LT. Press 7 for less or 8 for more.|LT i\u00e7in U tu\u015funu bas\u0131l\u0131 tutarak %50 bas\u0131n\u00e7 uygulay\u0131n. 7 ile azalt\u0131n, 8 ile art\u0131r\u0131n.
@@ -1091,4 +1092,7 @@ release.verifyFailed|Paket do\u011frulanamad\u0131.
 release.extractFailed|Paket a\u00e7\u0131lamad\u0131.
 pkg.sdkReady|Bu Jaxe s\u00fcr\u00fcm\u00fc i\u00e7in gereken DirectX 12 Agility SDK {0} y\u00fcklendi ve do\u011fruland\u0131.
 pkg.sdkFailed|DirectX 12 Agility SDK {0} indirilemedi veya y\u00fcklenemedi. Ba\u011flant\u0131n\u0131 kontrol et, D3D12 klas\u00f6r\u00fcn\u00fc kullanan programlar\u0131 kapat ve DirectX'i G\u00fcncelle se\u00e7ene\u011fini tekrar dene.
+msg.image32|Jaxe desteklenen bir 64 bit oyun g\u00f6r\u00fcnt\u00fcs\u00fc gerektirir. Se\u00e7ilen oyun klas\u00f6r\u00fcn\u00fc kontrol edin. Dosya 32 bit.
+msg.cacheFull|\u00d6nbellek diski dolu (Windows hatas\u0131 112). Jaxe \u00f6nbelle\u011finin bulundu\u011fu diskte yer a\u00e7\u0131p tekrar deneyin.
+msg.rx6000Package|RX 6000 paketi eksik. Jaxe en yeni motoru standart g\u00f6lgelendiricilerle kullanacak. Ba\u011flant\u0131y\u0131 ve bo\u015f disk alan\u0131n\u0131 kontrol edin. Oyun tekrar ba\u015flat\u0131ld\u0131\u011f\u0131nda indirme yeniden denenecek.
 '@

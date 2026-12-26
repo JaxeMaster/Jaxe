@@ -358,6 +358,7 @@ g.On foot|A p\u00e9
 g.In a vehicle|Em ve\u00edculo
 g.Everywhere|Em qualquer lugar
 g.Safe drilling and light revs|Furar cofres e acelerar de leve
+g.Hold W to start the engine. At the rev gauge, W raises the revs and S lowers them. Release both to hold.|Segure W para ligar o motor. Quando aparecer o conta-giros, W aumenta a rota\u00e7\u00e3o e S a reduz. Solte as duas teclas para manter a rota\u00e7\u00e3o.
 g.Hold the letter O for half throttle while driving or 50% RT on foot.|Segure a letra O para acelerar a 50% ao dirigir ou usar RT a 50% a p\u00e9.
 g.Keep holding O. Press 9 for less or 0 for more.|Continue segurando O. Pressione 9 para diminuir ou 0 para aumentar a press\u00e3o.
 g.Hold U for 50% LT. Press 7 for less or 8 for more.|Segure U para usar LT a 50%. Pressione 7 para diminuir ou 8 para aumentar a press\u00e3o.
@@ -456,4 +457,7 @@ log.mods|EDI\u00c7\u00c3O DE LAUNCHER PERSONALIZADO (EM RELA\u00c7\u00c3O AO JAX
 tool.Copy Launch Info|Copiar info in\u00edcio
 tooldesc.Copy Launch Info|Copia para a \u00e1rea de transfer\u00eancia sua GPU/VRAM detectada, o perfil ativo, a resolu\u00e7\u00e3o, o upscaler e as vari\u00e1veis JAXE_* para diagn\u00f3stico de problemas.
 msg.launchInfoCopied|Informa\u00e7\u00f5es de in\u00edcio copiadas para a \u00e1rea de transfer\u00eancia!
+msg.image32|O Jaxe requer uma imagem de jogo de 64 bits compat\u00edvel. Confira a pasta do jogo selecionada. O arquivo \u00e9 de 32 bits.
+msg.cacheFull|A unidade do cache est\u00e1 cheia (erro 112 do Windows). Libere espa\u00e7o na unidade que cont\u00e9m o cache do Jaxe e tente novamente.
+msg.rx6000Package|O pacote RX 6000 est\u00e1 incompleto. O Jaxe usar\u00e1 o motor mais recente com os shaders padr\u00e3o. Confira a conex\u00e3o e o espa\u00e7o livre em disco. O download ser\u00e1 tentado novamente ao iniciar o jogo.
 '@
