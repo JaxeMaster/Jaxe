@@ -254,6 +254,7 @@ tooldesc.Cache Storage|Veja os tamanhos e envie um grupo para a lixeira.
 tool.Delete Mod|Excluir mod
 tooldesc.Delete Mod|Envie um arquivo DLL ou ASI para a Lixeira. Exclua mods da comunidade em Mods.
 btn.deleteMod|Excluir
+msg.retiredRadioBusy|N\u00e3o foi poss\u00edvel remover os arquivos anteriores do Spotify Radio. Feche os programas que usam a pasta do Jaxe e tente novamente.
 msg.addonBlocked|O Windows bloqueou {0} ({1}). Os downloads autom\u00e1ticos deste mod est\u00e3o pausados. Mantenha a prote\u00e7\u00e3o ativa e consulte o hist\u00f3rico do antiv\u00edrus.
 msg.deleteAddon|Desativar {0} e excluir os arquivos instalados?
 msg.closeModGame|Feche o jogo primeiro.

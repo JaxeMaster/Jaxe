@@ -19,7 +19,7 @@ try {
     $env:LOCALAPPDATA = $fixture
     foreach ($sub in 'logs','mods','bin\scripts','jaxe\cache') { [void][IO.Directory]::CreateDirectory("$fixture\$sub") }
     if ($Mode -eq 'upgrade') {
-        [IO.File]::WriteAllText("$fixture\jaxe.ini", "SmoothOnce=6`nUpscaler=Off`nStreamBudget=4321`nLanguage=English`nDiscordPresence=Off")
+        [IO.File]::WriteAllText("$fixture\jaxe.ini", "SmoothOnce=6`nUpscaler=Off`nStreamBudget=4321`nAddSpotify=On`nLanguage=English`nDiscordPresence=Off")
     } elseif ($Mode -eq 'restart') {
         [IO.File]::Copy($ProfilePath, "$fixture\jaxe.ini")
     }
@@ -50,6 +50,7 @@ try {
         $s.Language = $LangTr
         Apply-Language
     }
+    Assert-Ui (!$script:uiRows['AddSpotify'] -and $script:uiRows['AddProne']) 'Unexpected community mod rows'
     $dict = $script:i18n[$LangTr]
     foreach ($page in $pFx,$pNr,$pTo) {
         Select-Page $page.Index
