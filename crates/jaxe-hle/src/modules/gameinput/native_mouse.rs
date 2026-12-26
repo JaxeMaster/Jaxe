@@ -934,22 +934,25 @@ pub(crate) fn on_foot_held() -> bool {
     ON_FOOT_HELD.load(Ordering::Relaxed)
 }
 
+/// The seat whose keys act now: a driver has the on-foot ones while the on-foot key is held or a
+/// step needs both sticks (`two_sticks`, [`crate::snapgun::two_sticks_active`]).
 fn control_seat(
     seat: VehicleSeat,
     mode: InputMode,
+    two_sticks: bool,
     bindings: &mnk::Bindings,
     keys: &[KeyState],
     mouse_held: impl Fn(u8) -> bool,
 ) -> VehicleSeat {
     if seat == VehicleSeat::Driver
         && matches!(mode, InputMode::Gameplay | InputMode::RadialWheel)
-        && bindings.on_foot_hold.iter().any(|&bound| {
+        && (two_sticks || bindings.on_foot_hold.iter().any(|&bound| {
             if mnk::is_mouse_button(bound.vk) || matches!(bound.vk, mnk::WHEEL_UP | mnk::WHEEL_DOWN) {
                 mouse_held(bound.vk)
             } else {
                 keys.iter().any(|key| binding_held(bound, key))
             }
-        })
+        }))
     {
         VehicleSeat::None
     } else {
@@ -2574,7 +2577,14 @@ pub(super) fn sample_overlay(pads: &[Option<PadState>; PADS], keys: &[KeyState])
                 _ => mnk::is_mouse_button(vk) && clicks & (1 << vk) != 0,
             };
             let actual_seat = seat;
-            let seat = control_seat(actual_seat, mode, &b, keys, held);
+            let seat = control_seat(
+                actual_seat,
+                mode,
+                crate::snapgun::two_sticks_active(),
+                &b,
+                keys,
+                held,
+            );
             ON_FOOT_HELD.store(seat != actual_seat, Ordering::Relaxed);
             let drone = seat == VehicleSeat::AircraftPilot && crate::mousehook::flying_drone();
             if drone {
@@ -3048,6 +3058,40 @@ mod tests {
     }
 
     #[test]
+    fn a_two_stick_step_gives_the_driver_wasd_as_the_left_stick_until_it_ends() {
+        let b = mnk::Bindings::default();
+        let sample = |virtual_key, two_sticks| {
+            let keys = [KeyState { virtual_key, ..Default::default() }];
+            let seat = control_seat(
+                VehicleSeat::Driver,
+                InputMode::Gameplay,
+                two_sticks,
+                &b,
+                &keys,
+                |_| false,
+            );
+            let pad = fallback_with_bindings(&b, &keys, seat, false, false, None);
+            [pad.left_x, pad.left_y, pad.left_trigger, pad.right_trigger]
+        };
+        for (key, step, driving) in [
+            (b'W', [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 0.0, 1.0]),
+            (b'S', [0.0, -1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0]),
+            (b'A', [-1.0, 0.0, 0.0, 0.0], [-1.0, 0.0, 0.0, 0.0]),
+            (b'D', [1.0, 0.0, 0.0, 0.0], [1.0, 0.0, 0.0, 0.0]),
+        ] {
+            assert_eq!(sample(key, true), step);
+            assert_eq!(sample(key, false), driving);
+        }
+        // Only a driver's keys change, and only in play.
+        let seat = |seat, mode| control_seat(seat, mode, true, &b, &[], |_| false);
+        assert_eq!(
+            seat(VehicleSeat::AircraftPilot, InputMode::Gameplay),
+            VehicleSeat::AircraftPilot
+        );
+        assert_eq!(seat(VehicleSeat::Driver, InputMode::Menu), VehicleSeat::Driver);
+    }
+
+    #[test]
     fn on_foot_hold_routes_driver_aim_and_fire_to_triggers_until_release() {
         let mut b = mnk::Bindings::default();
         let w = KeyState {
@@ -3063,7 +3107,7 @@ mod tests {
         let sample = |b: &mnk::Bindings, keys: &[KeyState], wheel: bool| {
             let held = |vk| matches!(vk, 1 | 2);
             let mode = resolve_input_mode(false, false, false, wheel, true);
-            let seat = control_seat(VehicleSeat::Driver, mode, b, keys, held);
+            let seat = control_seat(VehicleSeat::Driver, mode, false, b, keys, held);
             let typed = fallback_with_bindings(b, keys, seat, false, false, None);
             let (buttons, left_trigger, right_trigger, _) =
                 overlay_mouse_mapping(b, seat, false, wheel, false, None, held);
@@ -3104,7 +3148,7 @@ mod tests {
     fn on_foot_hold_respects_capture_and_leaves_other_seats_alone() {
         let mut b = mnk::Bindings::default();
         assert!(b.set_keys_for("OnFootHold", vec![6]));
-        let seat = |seat, mode, down| control_seat(seat, mode, &b, &[], |vk| down && vk == 6);
+        let seat = |seat, mode, down| control_seat(seat, mode, false, &b, &[], |vk| down && vk == 6);
         for mode in [
             InputMode::Menu,
             InputMode::SettingsMenu,

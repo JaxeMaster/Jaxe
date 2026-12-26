@@ -126,7 +126,7 @@ For the mechanic's rev gauge, hold **W** to start the engine. Once the gauge app
 
 For ordinary driving, hold the letter **O** for half throttle. While holding **O**, tap **9** to lower the throttle or **0** to raise it by two percentage points. Hold either number for a gradual change. Release the number to keep the current pressure. Pressing **O** again starts at 50%. **W** alone gives full throttle. You can rebind these keys under **F10 → Controls → Light RT**.
 
-In the door snap gun and in the garage door, safe and truck trunk break-ins, the mouse steers the puzzle's stick by itself, with no key held. The prompt shows a mouse in place of the keys. WASD still works in the snap gun, and holding the **Mouse -> Right stick** key (Alt by default) still works in the others. This follows the game's own controls and is not a setting.
+In the door snap gun, in the garage door, safe and truck trunk break-ins and when starting a car without its key, the mouse steers the puzzle's stick by itself, with no key held. The prompt shows a mouse in place of the keys. WASD still works in the snap gun, and holding the **Mouse -> Right stick** key (Alt by default) still works in the others. When hacking a car takes both sticks, WASD moves the left one and the mouse the right one. This follows the game's own controls and is not a setting.
 
 Jaxe keeps up to eight short keyboard presses for 100 ms so a tap between input polls can still reach the game. A held key keeps its usual behavior. Switching focus clears the pending taps. System shortcuts, modifiers and function keys use their regular input path.
 

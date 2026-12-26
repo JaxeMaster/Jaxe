@@ -1,16 +1,20 @@
-//! Two break-in steps (build 1.0.2.1), found from the title's own controls, so that the
+//! Break-in steps (build 1.0.2.1), found from the title's own controls, so that the
 //! mouse steers a stick with no key held and the prompts show the mouse:
 //!
 //! - the door snap gun: the left stick ([`active`]);
-//! - the garage door, a safe or a truck trunk: the right stick, where the title's prompt
-//!   says to hold Alt ([`garage_active`]).
+//! - the garage door, a safe, a truck trunk or, from the driver's seat, starting a car: the
+//!   right stick, where the title's prompt says to hold Alt ([`garage_active`]);
+//! - hacking a car from its seat: a wheel on each stick. The mouse steers the right one as in the
+//!   garage door's step, and the driver has the on-foot keys, so that W A S D are the left one
+//!   ([`two_sticks_active`]).
 //!
 //! In a step `native_mouse` feeds the mouse to its stick (the second as if the right-stick
 //! modifier were held) and the prompts' icons for that stick show a mouse.
 //!
 //! A step is found by two controls the title adds for it, one on each axis of its stick
-//! ([`STICK_X`], [`STICK_Y`], [`GARAGE_X`], [`GARAGE_Y`]); each was logged with the same
-//! hashes in every run of its break-in, and nowhere else. The input-update hook in
+//! ([`STICK_X`], [`STICK_Y`], [`GARAGE_X`], [`GARAGE_Y`]), or by a pair for each stick
+//! ([`TWO_STICKS`]); each was logged with the same hashes in every run of its break-in, and
+//! nowhere else. The input-update hook in
 //! `drillhook` already collects both sticks. Use its snapshot after it releases the
 //! title's control lock, regardless of which trigger controls are present.
 
@@ -23,13 +27,42 @@ const STICK_X: Seen = (0x3010, 0x91b5_2a34);
 const STICK_Y: Seen = (0x3011, 0x2732_ade4);
 
 /// The controls the garage door's step adds: right stick X and Y (`3012`, `3013`), by hash.
+/// Starting a car adds the same two, in the seat.
 const GARAGE_X: Seen = (0x3012, 0x8ca2_e22a);
 const GARAGE_Y: Seen = (0x3013, 0xbba2_a415);
 
+/// The controls hacking a car adds, all four at once: left stick X and Y, right stick X and Y.
+const TWO_STICKS: [Seen; 4] = [
+    (0x3010, 0xf742_c141),
+    (0x3011, 0xd155_cccb),
+    (0x3012, 0xbd20_44f6),
+    (0x3013, 0x1aaa_e62a),
+];
+
+static TWO_STICKS_ACTIVE: AtomicBool = AtomicBool::new(false);
 static ACTIVE: AtomicBool = AtomicBool::new(false);
 static GARAGE_ACTIVE: AtomicBool = AtomicBool::new(false);
 
-/// Whether the garage door's step is running now.
+/// Whether the step with a wheel on each stick is running now. [`garage_active`] holds in it too.
+pub fn two_sticks_active() -> bool {
+    TWO_STICKS_ACTIVE.load(Ordering::Relaxed)
+}
+
+fn set_two_sticks_active(on: bool) {
+    if TWO_STICKS_ACTIVE.swap(on, Ordering::Relaxed) != on {
+        tracing::info!(
+            on,
+            "two sticks: step {}",
+            if on { "started" } else { "ended" }
+        );
+    }
+}
+
+fn is_two_sticks(controls: &[Seen]) -> bool {
+    TWO_STICKS.iter().all(|c| controls.contains(c))
+}
+
+/// Whether the mouse steers the right stick now, as in the garage door's step.
 pub fn garage_active() -> bool {
     GARAGE_ACTIVE.load(Ordering::Relaxed)
 }
@@ -84,7 +117,7 @@ impl Linger {
         }
     }
 
-    /// Paused, driving or no tables: nothing lingers.
+    /// Paused, no tables or another step: nothing lingers.
     pub(crate) fn clear(&mut self) {
         self.until = None;
     }
@@ -115,19 +148,21 @@ pub(crate) fn update(controls: &[Seen], on_foot: bool, paused: bool) {
         Mutex::new((Linger { until: None }, Linger { until: None }));
     let mut prompts = PROMPTS.lock().unwrap_or_else(|e| e.into_inner());
     let (snap_prompt, garage_prompt) = &mut *prompts;
-    if paused || !on_foot || controls.is_empty() {
+    if paused || controls.is_empty() {
         end_steps(snap_prompt, garage_prompt);
         return;
     }
     let now = Instant::now();
-    let snap = is_snap_gun(controls);
-    let garage = !snap && is_garage(controls);
+    let snap = on_foot && is_snap_gun(controls);
+    let two_sticks = !snap && is_two_sticks(controls);
+    let garage = !snap && (two_sticks || is_garage(controls));
     if snap {
         garage_prompt.clear();
-    } else if garage {
+    } else if garage || !on_foot {
         snap_prompt.clear();
     }
     set_active(snap);
+    set_two_sticks_active(two_sticks);
     set_garage_active(garage);
     jaxe_game::prompts::set_snap_gun(snap_prompt.shows(snap, now));
     jaxe_game::prompts::set_garage(garage_prompt.shows(garage, now));
@@ -138,6 +173,7 @@ fn end_steps(snap_prompt: &mut Linger, garage_prompt: &mut Linger) {
     set_active(false);
     snap_prompt.clear();
     jaxe_game::prompts::set_snap_gun(false);
+    set_two_sticks_active(false);
     set_garage_active(false);
     garage_prompt.clear();
     jaxe_game::prompts::set_garage(false);
@@ -237,6 +273,34 @@ mod tests {
         update(&[STICK_X, STICK_Y], false, false);
         assert!(!active());
         assert!(!right_stick_mouse_active());
+        assert_eq!(visible_frame(), Device::Keyboard as u32);
+        // Starting a car asks for the garage door's controls from the seat.
+        update(&[GARAGE_X, GARAGE_Y], false, false);
+        assert!(garage_active());
+        assert!(!active());
+        assert_eq!(visible_frame(), GARAGE_FRAME);
+        assert!(!two_sticks_active());
+        // Hacking a car: the mouse has the right stick and the keys the left one.
+        update(&TWO_STICKS, false, false);
+        assert!(two_sticks_active());
+        assert!(garage_active());
+        assert!(!active());
+        assert_eq!(visible_frame(), GARAGE_FRAME);
+        for missing in 0..TWO_STICKS.len() {
+            let mut three = TWO_STICKS.to_vec();
+            three.remove(missing);
+            update(&three, false, false);
+            assert!(!two_sticks_active() && !garage_active(), "without {missing}");
+        }
+        update(&TWO_STICKS, false, false);
+        update(&TWO_STICKS, false, true);
+        assert!(!two_sticks_active() && !garage_active());
+        // Other seated controls end a step, and a pause takes its prompt away.
+        update(&[GARAGE_X, GARAGE_Y], false, false);
+        update(&ON_FOOT, false, false);
+        assert!(!garage_active());
+        update(&[GARAGE_X, GARAGE_Y], false, true);
+        assert!(!garage_active());
         assert_eq!(visible_frame(), Device::Keyboard as u32);
         select_device(Device::Xbox);
     }
