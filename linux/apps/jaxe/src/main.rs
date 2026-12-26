@@ -17,6 +17,7 @@ mod light;
 mod logging;
 use jaxe_game::mips;
 #[cfg(feature = "launcher")]
+mod kerosene;
 #[cfg(feature = "launcher")]
 mod mods_folder;
 mod openxbl;

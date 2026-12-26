@@ -29,6 +29,11 @@ pub fn pick_file(title: &str) -> Option<PathBuf> {
     rfd::FileDialog::new().set_title(title).pick_file()
 }
 
+pub fn pick_zip(title: &str) -> Option<PathBuf> {
+    let _suspended = controller::NativeDialog::suspend();
+    rfd::FileDialog::new().set_title(title).add_filter("Zip", &["zip", "ZIP"]).pick_file()
+}
+
 pub fn pick_save_file(title: &str, name: &str) -> Option<PathBuf> {
     let _suspended = controller::NativeDialog::suspend();
     rfd::FileDialog::new().set_title(title).set_file_name(name).save_file()

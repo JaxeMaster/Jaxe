@@ -23,6 +23,8 @@ Mods load from `~/.local/share/Jaxe/mods`; **Mods → Mods folder → Open** in 
 
 When nothing in the folder is enabled, the mod subsystem stays inactive with zero frame overhead.
 
+**Mods → Install from zip** in the launcher puts a mod there for you, or updates it: see [Install, update, remove](#4-install-update-remove).
+
 ### 2. Folder Layout
 
 Each mod is either a package folder containing `mod.toml` + its `.so`, or a loose `.so` placed directly in `<title.mods>`:
@@ -38,6 +40,8 @@ Each mod is either a package folder containing `mod.toml` + its `.so`, or a loos
     ├── hotkeys.toml               # per-action hotkey rebinds
     ├── config/
     │   └── <mod-id>.toml          # persisted typed settings per mod
+    ├── previous/
+    │   └── <mod-id>/              # the copy Restore brings back
     ├── data/
     │   └── <mod-id>/              # persistent mod-owned data directory
     └── logs/
@@ -52,6 +56,15 @@ Dot-prefixed entries (such as `.jaxe/`) are skipped during discovery. Symlinked 
 - **Live settings and hotkeys (F10 → Mods):** While a loaded mod has settings or hotkeys, the F10 menu has a **Mods** page with each mod's typed settings (`bool`, `int`, `float`, `choice`, `button`) and hotkeys under its own name:
   - **Hotkeys:** Shows each registered action with its current keyboard and gamepad bindings. Any binding shared by two or more actions is flagged with `[Conflict]`; all conflicting actions still fire until rebound. Select a hotkey row to capture a new key combo or gamepad chord (`Esc` cancels, `Backspace` clears), persisted to `.jaxe/hotkeys.toml`.
   - **Settings:** Edit typed settings live, persisted immediately to `.jaxe/config/<mod-id>.toml`. `Y` or `Home` puts the selected setting or hotkey back to its default.
+
+### 4. Install, Update, Remove
+
+All of it is on **Jaxe Launcher → Mods** and waits while the game runs.
+
+- **Install from zip:** The zip holds one mod: its folder, or the files of that folder at the top. It is unpacked and checked before the mods folder changes, and nothing in it is run. A zip is refused if it holds no Linux mod, more than one mod (a `mod.toml` or `.so` beside the mod's own folder counts as another), links, or names that lead out of its folder. A new mod starts switched off, even if its `mod.toml` says `enabled = true`.
+- **Update:** A zip updates the mod with the same `name` and `library`, wherever its folder is, or with the same folder name and the same `name` (or `library`, if one has no `name`). A different mod whose zip uses a folder name that is taken, such as `release/`, goes to a folder named after its library, switched off, or is refused if that is taken too. The mod keeps its switch, its settings under `.jaxe/`, and every file in its folder that the zip does not have. A file that the zip does have is replaced, so keep a mod's settings in files that you do not ship.
+- **Remove and Restore:** Remove switches the mod off and moves its folder to `.jaxe/previous/<mod-id>/`. An update puts the older copy there too. Restore swaps the two copies, so using it again undoes it. A folder that held only settings is swapped the same way. If the switch can't be saved, Remove changes nothing. There is one previous copy per mod, and a newer one takes its place. Delete, on a removed mod, deletes that copy for good.
+- **Get Kerosene:** Downloads the ready-built Kerosene that this Jaxe knows, checks its SHA-256, installs it like any zip and switches it on. An older one gets an Update button instead.
 
 ---
 
