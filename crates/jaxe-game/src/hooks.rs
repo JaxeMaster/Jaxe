@@ -1205,6 +1205,14 @@ pub struct Population {
     pub vehicle_parked_density: Function,
 }
 
+pub struct LoadingStream {
+    pub wait_site: u32,
+    pub wait_code: [u8; 13],
+    pub wait: u32,
+    pub cleanup: u32,
+    pub cleanup_code: [u8; 10],
+}
+
 pub struct Hooks {
     /// BLAKE3 of the original executable, hex.
     pub blake3: &'static str,
@@ -1236,6 +1244,8 @@ pub struct Hooks {
     pub wcheap: Option<WcHeapWrites>,
     pub upscaler_mode: Option<UpscalerMode>,
     pub capacities: Option<Capacities>,
+    /// Loading producer's slot wait and cleanup on the supported build.
+    pub loading_stream: Option<LoadingStream>,
     pub range_allocator: Option<RangeAllocator>,
     /// More recording threads than the build's five (`crate::subrender`).
     pub subrender: Option<&'static crate::subrender::Subrender>,
@@ -1800,6 +1810,17 @@ const HOOKS: &[Hooks] = &[Hooks {
         perspective: 0x6D0,
     }),
     subrender: Some(&crate::subrender::SUBRENDER),
+    loading_stream: Some(LoadingStream {
+        wait_site: 0x5AB_1301,
+        wait_code: [
+            0x48, 0x83, 0xEC, 0x20, // reserve shadow space
+            0xE8, 0x56, 0x01, 0x00, 0x00, // call slot wait
+            0x48, 0x83, 0xC4, 0x20, // restore stack
+        ],
+        wait: 0x5AB_1460,
+        cleanup: 0x5AB_1426,
+        cleanup_code: [0x48, 0x89, 0xEC, 0x5B, 0x5F, 0x5E, 0x41, 0x5E, 0x5D, 0xC3],
+    }),
     capacities: Some(Capacities {
         wc_heap: [(0x618_6268, 0x4FD0_0000), (0x618_62B8, 0x8970_0000)],
         wc_heap_allocator: 0x71C_2808,

@@ -269,6 +269,9 @@ tooldesc.Cache Storage|Gr\u00f6\u00dfe je Cache ermitteln und eine Gruppe in den
 tool.Delete Mod|Mod l\u00f6schen
 tooldesc.Delete Mod|Eine DLL oder ASI in den Papierkorb verschieben. Community-Mods unter Mods l\u00f6schen.
 btn.deleteMod|L\u00f6schen
+msg.compileCanceled|Die Shader-Kompilierung wurde abgebrochen. Der Compiler wurde nicht gestartet.
+msg.retiredRadioBusy|Die bisherigen Spotify Radio-Dateien konnten nicht entfernt werden. Schlie\u00dfe Programme, die den Jaxe-Ordner verwenden, und versuche es erneut.
+msg.addonBlocked|Windows hat {0} ({1}) blockiert. Automatische Downloads f\u00fcr diese Mod sind pausiert. Lass den Schutz aktiviert und pr\u00fcfe den Verlauf deines Virenschutzes.
 msg.deleteAddon|{0} deaktivieren und installierte Dateien l\u00f6schen?
 msg.closeModGame|Zuerst das Spiel schlie\u00dfen.
 msg.noModFiles|Keine DLL- oder ASI-Mods gefunden.
@@ -290,6 +293,9 @@ msg.shaderStall|Seit 60 Sekunden kein Fortschritt. Mit \u201e{0}\u201c erneut ve
 msg.waitGpuUpdate|Warte, bis die GPU-Pr\u00fcfung abgeschlossen ist, und versuche es erneut, um die Engine zu aktualisieren.
 msg.benchSave|Benchmark abgebrochen. Spielstand SARC0015 konnte nicht vorbereitet werden. Entpacke die vollst\u00e4ndige Version mit bench/save in einen beschreibbaren Ordner und pr\u00fcfe den Spielordner.
 msg.viseMultiplayer|VISE wurde \u00fcbersprungen, weil die Datei f\u00fcr die Mehrspielerkompatibilit\u00e4t fehlt. Deaktiviere den Mehrspielermodus oder stelle das vollst\u00e4ndige Jaxe-Paket wieder her, um das Men\u00fc zu nutzen.
+msg.viseBusy|VISE konnte f\u00fcr den Mehrspielermodus nicht entfernt werden. Schlie\u00dfe Programme, die die Dateien verwenden, und versuche es erneut.
+msg.visePatchMismatch|F\u00fcr diese VISE-Version gibt es keinen passenden Mehrspieler-Patch. Deaktiviere den Mehrspielermodus, um das Men\u00fc zu nutzen.
+msg.viseMinimum|VISE {0} oder neuer erforderlich. Aktualisiere VISE unter Werkzeuge.
 msg.viseConflict|VISE wurde \u00fcbersprungen. Jaxe konnte bin\\{0} nicht \u00fcberpr\u00fcfen und hat die Datei unver\u00e4ndert gelassen. Wenn sie zu einer anderen Mod geh\u00f6rt, deaktiviere VISE oder verschiebe die Datei vor der Verwendung von VISE aus dem Ordner bin.
 msg.shaderOffer|Die Shader-Einstellungen haben sich ge\u00e4ndert. Bekannte Shader jetzt vorbereiten, um Ruckler zu verringern? Andernfalls bereitet das Spiel sie bei Bedarf vor.
 msg.shaderReset|Der gesamte Cache wurde unter {0} gesichert. Das Spiel baut ihn bei Bedarf neu auf. Der n\u00e4chste Start kann l\u00e4nger dauern.
@@ -352,6 +358,7 @@ g.On foot|Zu Fu\u00df
 g.In a vehicle|Im Fahrzeug
 g.Everywhere|\u00dcberall
 g.Safe drilling and light revs|Tresorbohren und leichtes Gasgeben
+g.Hold W to start the engine. At the rev gauge, W raises the revs and S lowers them. Release both to hold.|Zum Starten des Motors W halten. An der Drehzahlanzeige erh\u00f6ht W die Drehzahl und S senkt sie. Beide loslassen, um die Drehzahl zu halten.
 g.Hold the letter O for half throttle while driving or 50% RT on foot.|Halte den Buchstaben O f\u00fcr Halbgas am Steuer oder 50 % RT zu Fu\u00df.
 g.Keep holding O. Press 9 for less or 0 for more.|Halte O gedr\u00fcckt. Mit 9 verringerst du den Druck, mit 0 erh\u00f6hst du ihn.
 g.Hold U for 50% LT. Press 7 for less or 8 for more.|Halte U f\u00fcr 50 % LT gedr\u00fcckt. Mit 7 verringerst du den Druck, mit 8 erh\u00f6hst du ihn.
@@ -450,4 +457,7 @@ log.mods|ANGEPASSTE LAUNCHER-EDITION (GEGEN\u00dcBER DEM ORIGINAL-JAXE)\n-------
 tool.Copy Launch Info|Startinfos kopieren
 tooldesc.Copy Launch Info|Kopiert erkannte GPU/VRAM, aktives Profil, Aufl\u00f6sung, Upscaler und JAXE_*-Schalter zur Fehlersuche in die Zwischenablage.
 msg.launchInfoCopied|Startinfos in die Zwischenablage kopiert!
+msg.image32|Jaxe erfordert ein unterst\u00fctztes 64-Bit-Spielabbild. Pr\u00fcfe den gew\u00e4hlten Spielordner. Die Datei ist eine 32-Bit-Datei.
+msg.cacheFull|Das Cache-Laufwerk ist voll (Windows-Fehler 112). Schaffe auf dem Laufwerk mit dem Jaxe-Cache Platz und versuche es erneut.
+msg.rx6000Package|Das RX 6000-Paket ist unvollst\u00e4ndig. Jaxe nutzt die neueste Engine mit Standard-Shadern. Pr\u00fcfe die Verbindung und den freien Speicherplatz. Beim n\u00e4chsten Start des Spiels wird der Download erneut versucht.
 '@

@@ -281,7 +281,7 @@ impl Shader {
                     if jaxe_shader::emit::amd_lod_fix(hash) {
                         tracing::info!(
                             hash = %self.hash,
-                            "Radeon shader guard: LOD dither disabled (JAXE_AMD_LOD_FIX=1)"
+                            "Radeon shader guard: LOD dither disabled (JAXE_AMD_LOD_FIX)"
                         );
                     }
                 }

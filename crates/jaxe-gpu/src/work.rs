@@ -35,6 +35,7 @@ pub(crate) fn report() {
         return;
     }
     detail();
+    let (cube_bypassed, cube_fallback) = jaxe_shader::cube_bypass_counts();
     let r = REASONS.each_ref().map(|v| v.load(Relaxed));
     tracing::info!(
         texture_allocations = TEXTURES.load(Relaxed),
@@ -42,6 +43,8 @@ pub(crate) fn report() {
         strip_bytes = jaxe_formats::texture::strip_bytes(),
         idle_ready = IDLE.load(Relaxed),
         shader_retries = jaxe_shader::emit::reused_inputs(),
+        cube_bypassed,
+        cube_fallback,
         manifest_queued = WARM.load(Relaxed),
         classified_drops = r.iter().sum::<u64>(),
         "optimization work"

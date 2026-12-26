@@ -19136,11 +19136,18 @@ mod direct_cube_coord_tests {
     const SAMPLE_LZ_CUBE: [u32; 2] = [0xF09C_0118, 0x0082_0405];
     const SAMPLE_CUBE: [u32; 2] = [0xF080_0118, 0x0082_0405];
 
+    #[derive(Clone, Copy)]
+    enum ScX {
+        Same,
+        OtherFloat,
+        IntegerSum,
+    }
+
     fn run_cube_shader(
         sample: [u32; 2],
         mul_add_op: u16,
         addend_bits: u32,
-        mismatch_sc_x: bool,
+        source: ScX,
     ) -> Lowered {
         let root = |user_data, slot| RootParam {
             root: RootType::Table,
@@ -19160,8 +19167,15 @@ mod direct_cube_coord_tests {
             user_data,
             slot,
         };
-        let sc_x = if mismatch_sc_x { 256 + 13 } else { 256 + 1 };
-        let rcp_abs_v10 = [(0x35u32 << 26) | (0x1AAu32 << 16) | (1u32 << 8) | 11u32, 256 + 10];
+        let sc_x = if matches!(source, ScX::Same) {
+            256 + 2
+        } else {
+            256 + 13
+        };
+        let rcp_abs_v10 = [
+            (0x35u32 << 26) | (0x1AAu32 << 16) | (1u32 << 8) | 11u32,
+            256 + 10,
+        ];
         let mut words = vec![
             0xBE84_0300u32, // s_mov_b32 s4, s0
             0xBE85_0380,    // s_mov_b32 s5, 0
@@ -19174,17 +19188,22 @@ mod direct_cube_coord_tests {
             0xF408_0502,
             0xFA00_0040, // s_load_dwordx4 s[20:23], s[4:5], 64
             vop1(0x001, 12, 255),
-            addend_bits,            // v_mov_b32 v12, addend
-            vop1(0x006, 1, 256),    // v_cvt_f32_u32 v1, v0
+            addend_bits,         // v_mov_b32 v12, addend
+            vop1(0x006, 1, 256), // v_cvt_f32_u32 v1, v0
         ];
-        words.extend(vop3(0x103, 2, 256 + 1, 256 + 12, 0));  // v_add_f32 v2, v1, v12
-        words.extend(vop3(0x108, 3, 256 + 1, 256 + 12, 0));  // v_mul_f32 v3, v1, v12
-        words.extend(vop3(0x103, 13, 256 + 2, 256 + 12, 0)); // v_add_f32 v13, v2, v12
-        words.extend(vop3(0x144, 7, 256 + 1, 256 + 2, 256 + 3)); // v_cubeid_f32 v7, v1, v2, v3
-        words.extend(vop3(0x145, 8, sc_x, 256 + 2, 256 + 3));    // v_cubesc_f32 v8, sc_x, v2, v3
-        words.extend(vop3(0x146, 9, 256 + 1, 256 + 2, 256 + 3)); // v_cubetc_f32 v9, v1, v2, v3
-        words.extend(vop3(0x147, 10, 256 + 1, 256 + 2, 256 + 3)); // v_cubema_f32 v10, v1, v2, v3
-        words.extend(rcp_abs_v10);                                // v_rcp_f32_e64 v11, |v10|
+        words.extend(vop3(0x103, 2, 256 + 1, 256 + 12, 0)); // v_add_f32 v2, v1, v12
+        words.extend(vop3(0x108, 3, 256 + 1, 256 + 12, 0)); // v_mul_f32 v3, v1, v12
+        if matches!(source, ScX::IntegerSum) {
+            // Same operands as v2 but v_add_nc_u32 adds their integer bit patterns.
+            words.push(0x4A1A_1901); // v_add_nc_u32 v13, v1, v12
+        } else {
+            words.extend(vop3(0x103, 13, 256 + 2, 256 + 12, 0)); // v_add_f32 v13, v2, v12
+        }
+        words.extend(vop3(0x144, 7, 258, 257, 259)); // v_cubeid_f32 v7, v2, v1, v3
+        words.extend(vop3(0x145, 8, sc_x, 257, 259)); // v_cubesc_f32 v8, sc_x, v1, v3
+        words.extend(vop3(0x146, 9, 258, 257, 259)); // v_cubetc_f32 v9, v2, v1, v3
+        words.extend(vop3(0x147, 10, 258, 257, 259)); // v_cubema_f32 v10, v2, v1, v3
+        words.extend(rcp_abs_v10); // v_rcp_f32_e64 v11, |v10|
         words.extend(vop3(mul_add_op, 5, 256 + 8, 256 + 11, 256 + 12)); // v5 = s
         words.extend(vop3(mul_add_op, 6, 256 + 9, 256 + 11, 256 + 12)); // v6 = t
         words.extend(sample);
@@ -19205,7 +19224,7 @@ mod direct_cube_coord_tests {
             ],
             io: StageIo::Cs(ComputeIo {
                 rsrc2: 2 << 1,
-                threads: [1, 1, 1],
+                threads: [16, 1, 1],
             }),
             code: words.iter().flat_map(|w| w.to_le_bytes()).collect(),
         };
@@ -19249,35 +19268,45 @@ mod direct_cube_coord_tests {
 
     #[test]
     fn direct_v_cube_fma_bypasses_cube_direction() {
-        let l = run_cube_shader(SAMPLE_LZ_CUBE, 0x14B, 1.5f32.to_bits(), false);
+        let l = run_cube_shader(SAMPLE_LZ_CUBE, 0x14B, 1.5f32.to_bits(), ScX::Same);
         assert_eq!(l.direct_cube_coords_used, 1);
         assert_eq!(l.cube_directions_emitted, 0);
     }
 
     #[test]
     fn direct_v_cube_mad_legacy_bypasses_cube_direction() {
-        let l = run_cube_shader(SAMPLE_LZ_CUBE, 0x140, 1.5f32.to_bits(), false);
+        let l = run_cube_shader(SAMPLE_LZ_CUBE, 0x140, 1.5f32.to_bits(), ScX::Same);
         assert_eq!(l.direct_cube_coords_used, 1);
         assert_eq!(l.cube_directions_emitted, 0);
     }
 
     #[test]
     fn perturbed_addend_falls_back_to_cube_direction() {
-        let l = run_cube_shader(SAMPLE_LZ_CUBE, 0x14B, 2.0f32.to_bits(), false);
+        let l = run_cube_shader(SAMPLE_LZ_CUBE, 0x14B, 2.0f32.to_bits(), ScX::Same);
         assert_eq!(l.direct_cube_coords_used, 0);
         assert_eq!(l.cube_directions_emitted, 1);
     }
 
     #[test]
     fn mismatched_direction_operands_fall_back_to_cube_direction() {
-        let l = run_cube_shader(SAMPLE_LZ_CUBE, 0x14B, 1.5f32.to_bits(), true);
+        let l = run_cube_shader(SAMPLE_LZ_CUBE, 0x14B, 1.5f32.to_bits(), ScX::OtherFloat);
         assert_eq!(l.direct_cube_coords_used, 0);
         assert_eq!(l.cube_directions_emitted, 1);
     }
 
     #[test]
+    fn integer_sum_in_one_cube_axis_keeps_reconstruction() {
+        let control = run_cube_shader(SAMPLE_LZ_CUBE, 0x14B, 1.5f32.to_bits(), ScX::Same);
+        let mixed = run_cube_shader(SAMPLE_LZ_CUBE, 0x14B, 1.5f32.to_bits(), ScX::IntegerSum);
+        assert_eq!(control.direct_cube_coords_used, 1);
+        assert_eq!(mixed.direct_cube_coords_used, 0);
+        assert_eq!(mixed.cube_directions_emitted, 1);
+        assert!(mixed.dxil != control.dxil);
+    }
+
+    #[test]
     fn compute_quad_sample_keeps_cube_direction_scale() {
-        let l = run_cube_shader(SAMPLE_CUBE, 0x14B, 1.5f32.to_bits(), false);
+        let l = run_cube_shader(SAMPLE_CUBE, 0x14B, 1.5f32.to_bits(), ScX::Same);
         assert_eq!(l.direct_cube_coords_used, 0);
         assert_eq!(l.cube_directions_emitted, 4);
     }
