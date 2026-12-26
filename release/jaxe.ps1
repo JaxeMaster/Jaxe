@@ -7224,6 +7224,10 @@ function Get-LaunchDiagnosis([string]$tail, [string]$commitPrefix = '', [ref]$re
         $diagnosis = TL 'msg.softwareAdapter' 'Windows selected a software renderer. Check that your hardware GPU is enabled and its display driver is installed, then restart Jaxe.'
     } elseif ($tail -match '(?im)^Error: (?:no replacement shaders:|the replacement shaders'' folder [^\r\n]* cannot be read:)') {
         $diagnosis = TL 'msg.shaderFolder' 'Jaxe cannot load replacement shaders. Extract the full release ZIP with bin\shader-replace intact. If you set JAXE_SHADER_REPLACE, check that folder.'
+    } elseif ($tail -match '(?im)^Error: unsupported image: expected PE32\+, found ') {
+        $diagnosis = TL 'msg.notPe64' 'The selected game file is not a 64-bit Windows image, so Jaxe cannot run it. Select the folder with the supported 64-bit version of the game.'
+    } elseif ($tail -match '(?ims)^Error: .*\(os error 112\)') {
+        $diagnosis = TL 'msg.diskFull' 'The drive with Jaxe''s cache is full (Windows error 112). Free up space on it, then retry.'
     } elseif ($tail -match '(?im)^Error: precompile stalled during [^\r\n]* after 60s without progress\b') {
         $hint = TL 'msg.shaderStall' 'No progress for 60 seconds. Use {0} to retry. If it stalls again, use {1} to save the compiler logs.'
         $diagnosis = $hint -f (TL 'tool.Compile Shaders' 'Compile Shaders'), (TL 'tool.Save Logs' 'Save Logs')
