@@ -240,8 +240,8 @@ fn an_old_file_is_read_as_the_engine_reads_it() {
     assert_eq!(keys(old, "Camera"), ["V"]);
     assert_eq!(keys(old, "View"), ["M"]);
     assert_eq!(keys(old, "LS"), ["Shift", "H"]);
-    assert_eq!(keys(old, "B"), ["Backspace", "Ctrl"]);
-    assert_eq!(keys(old, "X"), ["X", "R"]);
+    assert_eq!(keys(old, "B"), ["Ctrl", "Backspace"]);
+    assert_eq!(keys(old, "X"), ["R", "X"]);
     assert_eq!(keys(old, "Handbrake"), ["Space"]);
     assert_eq!(keys(old, "LightLT"), [""; 0], "U is taken");
     assert_eq!(keys(old, "LightRT"), ["O"]);
@@ -250,6 +250,30 @@ fn an_old_file_is_read_as_the_engine_reads_it() {
     // A file with a Camera is not an old one.
     assert_eq!(keys("Camera = none\nView = V\nLS = Ctrl", "View"), ["V"]);
     assert_eq!(keys("Camera = none\nView = V\nLS = Ctrl", "LS"), ["Ctrl"]);
+}
+
+#[test]
+fn migrating_old_keys_keeps_the_engines_order_and_scans() {
+    // The engine changes the action in place, even when its lines are interleaved.
+    let old = "X = P\nB = Esc, R # jaxe-scan - R:13\nLS = Ctrl\nB = G\nX = U\n";
+    let (t, file) = with_file("controls-old-order", old);
+    let check = || {
+        let facts = t.facts();
+        let keys = &facts["controls"]["keys"];
+        assert_eq!(keys["B"], json!(["Esc", "Ctrl", "G"]));
+        assert_eq!(keys["X"], json!(["P", "R:13", "U"]));
+    };
+    run(&t, "look", Value::Null).unwrap();
+    check();
+    run(&t, "keys", json!({ "Y": ["F"] })).unwrap();
+    run(&t, "look", Value::Null).unwrap();
+    check();
+    assert!(text(&file).contains("X = P, R, U # jaxe-scan - R:13 -"));
+    // A Camera entry at the end disables the migration too.
+    let modern = format!("{old}Camera = none\n");
+    assert_eq!(keys(&modern, "LS"), ["Ctrl"]);
+    assert_eq!(keys(&modern, "B"), ["Esc", "R", "G"]);
+    assert_eq!(keys(&modern, "X"), ["P", "U"]);
 }
 
 #[test]

@@ -139,6 +139,7 @@ fn read_line(
     name: &str,
     value: &str,
     line: &str,
+    has_camera: bool,
     keys: &mut Keys,
     mouse: &mut Mouse,
 ) -> Option<()> {
@@ -159,15 +160,33 @@ fn read_line(
         _ => {
             let own = schema().control(name)?;
             let comment = line.split_once('#').map_or("", |(_, tail)| tail);
-            keys.entry(own)
-                .or_default()
-                .extend(keys_of(value, comment)?);
+            let own_keys = keys.entry(own).or_default();
+            let list = keys_of(value, comment)?;
+            if has_camera {
+                own_keys.extend(list);
+            } else {
+                // Older files move Ctrl to crouch and R to reload in place. Keep
+                // their order alongside the keys already on those actions.
+                for binding in list {
+                    let (action, key) = match (own, binding.vk) {
+                        ("View", b'V') => ("View", Binding::plain(b'M')),
+                        ("LS", 0x11) => ("B", binding),
+                        ("B", b'R') => ("X", binding),
+                        _ => (own, binding),
+                    };
+                    keys.entry(action).or_default().push(key);
+                }
+            }
         }
     }
     Some(())
 }
 
 pub fn read(text: &str) -> Read {
+    // Even an empty Camera line at the end means the file uses the new layout.
+    let has_camera = text.lines().any(
+        |line| matches!(entry(line), Some(Ok((name, _))) if name.eq_ignore_ascii_case("Camera")),
+    );
     let mut keys = Keys::new();
     let mut mouse = Mouse {
         enabled: true,
@@ -179,14 +198,13 @@ pub fn read(text: &str) -> Read {
     let mut problems = vec![];
     for (i, line) in text.lines().enumerate() {
         let Some(entry) = entry(line) else { continue };
-        let read = entry
-            .ok()
-            .and_then(|(name, value)| read_line(name, value, line, &mut keys, &mut mouse));
+        let read = entry.ok().and_then(|(name, value)| {
+            read_line(name, value, line, has_camera, &mut keys, &mut mouse)
+        });
         if read.is_none() {
             problems.push((i + 1, line.trim().to_owned()));
         }
     }
-    let has_camera = keys.contains_key("Camera");
     fill(&mut keys);
     Read {
         keys,
@@ -206,22 +224,8 @@ fn came_later(name: &str) -> bool {
 
 /// What the engine gives a file from before a control was there.
 fn fill(keys: &mut Keys) {
-    if !keys.contains_key("Camera") {
-        keys.insert("Camera", vec![Binding::plain(b'V')]);
-        // The camera took V from the map, and Ctrl and R moved to the buttons that crouch and reload.
-        for binding in keys.get_mut("View").into_iter().flatten() {
-            if binding.vk == b'V' {
-                *binding = Binding::plain(b'M');
-            }
-        }
-        for (from, vk, to) in [("LS", 0x11, "B"), ("B", b'R', "X")] {
-            let Some(own) = keys.get_mut(from) else {
-                continue;
-            };
-            let moved: Vec<_> = own.extract_if(.., |one| one.vk == vk).collect();
-            keys.entry(to).or_default().extend(moved);
-        }
-    }
+    keys.entry("Camera")
+        .or_insert_with(|| vec![Binding::plain(b'V')]);
     let always = |name: &str| {
         matches!(name, "Handbrake" | "Focus" | "RightStickMouse")
             || name.starts_with("Look")
