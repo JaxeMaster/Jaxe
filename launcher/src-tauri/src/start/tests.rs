@@ -56,6 +56,7 @@ pub(super) fn basis(test: &Test, settings: Settings) -> Basis {
                 kerosene: false,
             },
             vise_wanted: false,
+            deployed_mods: vec![],
         },
         engine_hash: files::sha256(&engine).unwrap(),
         engine,
@@ -668,5 +669,46 @@ fn story_quicksave_uses_the_deployed_menu_instead_of_the_requested_one() {
             launch.env.text("JAXE_QUICKSAVE"),
             if deployed { "" } else { "1" }
         );
+    }
+}
+
+#[test]
+fn settings_log_names_only_deployed_mods_with_numeric_versions() {
+    let test = place("deployed");
+    let ui = Script::default();
+    test.file("jaxe/addons/AddPandaMart/files/mods/legacy.asi", "phone");
+    test.change(&[
+        ("Mods", "On"),
+        ("AddPandaMart", "On"),
+        ("AddAutoUpdate", "Off"),
+        ("ModMenu", "Off"),
+    ])
+    .unwrap();
+    let live = test.install.root.join("mods/legacy.asi");
+    for (tag, on, log) in [
+        ("v7.1", true, true),
+        ("v7.1", false, false),
+        ("v8\r\nprivate", true, false),
+        ("1234567", true, false),
+    ] {
+        test.file("jaxe/addons/AddPandaMart/version.txt", tag);
+        let mut settings = test.settings();
+        settings.set("AddPandaMart", if on { "On" } else { "Off" });
+        let mut basis = basis(&test, settings.clone());
+        basis.addons = crate::addons::prepare_offline(&test.install.root, &ui, &settings).unwrap();
+        assert_eq!(live.exists(), on);
+        let launch = basis
+            .launch(&test.ctx, &ui, &How::new(Run::Play), plan())
+            .unwrap()
+            .unwrap();
+        let notes = fs::read_to_string(
+            test.install
+                .logs()
+                .join(format!("settings-{}.txt", launch.stamp)),
+        )
+        .unwrap();
+        assert_eq!(notes.contains("deployed mod: PandaMart v7.1"), log);
+        assert_eq!(notes.contains("deployed mod:"), log);
+        assert!(!notes.contains("private"));
     }
 }

@@ -280,6 +280,7 @@ fn the_engine_gets_the_environment_and_arguments_that_jaxe_ps1_gives_it() {
                     kerosene: false,
                 },
                 vise_wanted: false,
+                deployed_mods: vec![],
             },
             engine_hash: files::sha256(&engine).unwrap(),
             engine,

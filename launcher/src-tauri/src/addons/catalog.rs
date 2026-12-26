@@ -460,7 +460,7 @@ pub fn stays_out(base: &Base, m: &Mod, start: Start) -> Option<Out> {
 
 /// `Set-Addons`: before the game starts, every mod in or out. `Err(Stop::Cancelled)` when the player chose not to start
 /// without a mod their save needs.
-pub fn set_all(base: &Base, ui: &dyn Ui, start: Start) -> Done {
+pub fn set_all(base: &Base, ui: &dyn Ui, start: Start) -> Done<Vec<String>> {
     for m in &pins().mods {
         restore(base, ui, m)?;
         let Some(loses) = m.loses.as_ref().filter(|_| is_in(base, m)) else {
@@ -484,14 +484,16 @@ pub fn set_all(base: &Base, ui: &dyn Ui, start: Start) -> Done {
         }
     }
     let mut said = vec![];
+    let mut deployed = vec![];
     for m in &pins().mods {
-        said.extend(set_one(base, ui, m, start)?);
+        said.extend(set_one(base, ui, m, start, &mut deployed)?);
     }
     if !said.is_empty() {
         said.insert(0, text!("addons.notInStart"));
         ui.say(Kind::Warning, said);
     }
-    ui.check()
+    ui.check()?;
+    Ok(deployed)
 }
 
 /// `set` in a turn of its own, which a mod that is not installed does not need.
@@ -535,7 +537,13 @@ fn blocked_at_play(base: &Base, m: &Mod, start: Start) -> Option<Text> {
 }
 
 /// One mod in or out, and what the player should know about it.
-fn set_one(base: &Base, ui: &dyn Ui, m: &'static Mod, start: Start) -> Done<Option<Text>> {
+fn set_one(
+    base: &Base,
+    ui: &dyn Ui,
+    m: &'static Mod,
+    start: Start,
+    deployed: &mut Vec<String>,
+) -> Done<Option<Text>> {
     if let Some(out) = stays_out(base, m, start) {
         if !set_files(base, ui, m, false)? {
             let why = text!("addons.notTakenOut", &m.name);
@@ -581,7 +589,8 @@ fn set_one(base: &Base, ui: &dyn Ui, m: &'static Mod, start: Start) -> Done<Opti
     }
     if requires_complete_deployment(m) {
         let turn = Turn::wait(base, ui)?;
-        let blocked = if version(base, m).is_empty() {
+        let tag = version(base, m);
+        let blocked = if tag.is_empty() {
             Some(text!("addons.modBroken", &m.name))
         } else {
             blocked_at_play(base, m, start)
@@ -597,6 +606,14 @@ fn set_one(base: &Base, ui: &dyn Ui, m: &'static Mod, start: Start) -> Done<Opti
         }
         if !set(base, &turn, m, true) {
             return Err(text!("addons.notPutIn", &m.name).into());
+        }
+        // Save Logs must never include arbitrary text from a release tag.
+        static VERSION: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+            regex::Regex::new(r"(?i)^v?[0-9]{1,6}(\.[0-9]{1,6}){0,3}\z")
+                .expect("fixed version pattern")
+        });
+        if VERSION.is_match(&tag) {
+            deployed.push(format!("{} {tag}", m.name));
         }
         return Ok(None);
     }

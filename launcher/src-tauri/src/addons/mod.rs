@@ -50,6 +50,7 @@ pub struct Prepared {
     pub menus: Menus,
     /// The mod menu was wanted and possible, whether or not it could be set up: `$viseOn`.
     pub vise_wanted: bool,
+    pub deployed_mods: Vec<String>,
 }
 
 /// The part of `Start-Game` from `Remove-OldMods` to `Get-Agility`. Says itself what could not be set up.
@@ -85,7 +86,7 @@ fn set_up(base: &Base, ui: &dyn Ui, s: &Settings, bench: bool) -> Done<Prepared>
         bench,
         vise_in: vise,
     };
-    catalog::set_all(base, ui, start)?;
+    let deployed_mods = catalog::set_all(base, ui, start)?;
     if !agility::get(base, ui, false)? {
         let version = &pins().agility.version;
         ui.say(Kind::Warning, vec![text!("addons.sdkWrong", version)]);
@@ -94,6 +95,7 @@ fn set_up(base: &Base, ui: &dyn Ui, s: &Settings, bench: bool) -> Done<Prepared>
     Ok(Prepared {
         menus: Menus { vise, kerosene },
         vise_wanted,
+        deployed_mods,
     })
 }
 
@@ -491,3 +493,9 @@ fn open_amd_software() -> Result<bool, Refusal> {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+pub(crate) fn prepare_offline(root: &Path, ui: &dyn Ui, s: &Settings) -> Done<Prepared> {
+    let base = Base::testing(root, Arc::new(tests::Pages::default()));
+    set_up(&base, ui, s, false)
+}

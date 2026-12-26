@@ -111,6 +111,12 @@ fn lines(ctx: &Ctx, run: &Run) -> Vec<String> {
     lines.extend(sorted(&plan.game).map(|(k, v)| format!("game: {k} = {v}")));
     let switches = sorted(run.env).filter(|(name, _)| *name != "JAXE_SAVE_IDENTITIES");
     lines.extend(switches.map(|(name, value)| switch(run, name, value)));
+    lines.extend(
+        run.vise
+            .deployed_mods
+            .iter()
+            .map(|name| format!("deployed mod: {name}")),
+    );
     if run.vise.vise_wanted {
         lines.extend(addons::vise_info(ctx, run.vise.menus.vise));
     } else {
