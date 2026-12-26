@@ -323,12 +323,12 @@ fn push_items<T: Copy>(w: &mut Vec<u64>, items: *const T, count: usize) {
     unsafe { std::ptr::copy_nonoverlapping(items.cast::<u8>(), w[at..].as_mut_ptr().cast::<u8>(), bytes) };
 }
 
-/// With recorded lists, JAXE_COMPACT_INDEXED=1 packs five 32-bit arguments
-/// into three words. The two header words and the replay order stay the same.
-/// Unset it and restart to restore the usual seven-word records.
+/// Recorded lists pack five 32-bit arguments into three words by default.
+/// The two header words and the replay order stay the same. Set
+/// JAXE_COMPACT_INDEXED=0 or off and restart to use seven-word records.
 fn compact_indexed() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    crate::perf_flags::trial(&ON, "JAXE_COMPACT_INDEXED")
+    crate::perf_flags::env_bool(&ON, "JAXE_COMPACT_INDEXED", "compact indexed draws")
 }
 
 fn pack_indexed(indices: u32, instances: u32, first: u32, base: i32, instance: u32) -> [u64; 3] {
@@ -939,8 +939,9 @@ mod tests {
         let s = stream(list);
         // SAFETY: this test is the sole recording thread.
         let len = || unsafe { (*s.open.get()).len() };
-        let packed = std::env::var("JAXE_COMPACT_INDEXED").is_ok_and(|v| v.trim() == "1");
-        assert_eq!(len(), if packed { 5 } else { 7 });
+        let disabled = std::env::var("JAXE_COMPACT_INDEXED")
+            .is_ok_and(|v| v.trim() == "0" || v.trim().eq_ignore_ascii_case("off"));
+        assert_eq!(len(), if disabled { 7 } else { 5 });
         assert_eq!(with_recording(list, |_, _| true), Some(true));
         assert_eq!(len(), 0);
         draw(list, 0, 1, 0, -8, 0);
