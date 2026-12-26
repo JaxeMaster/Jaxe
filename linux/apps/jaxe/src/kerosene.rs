@@ -13,8 +13,8 @@ use crate::settings::Settings;
 pub const NAME: &str = "Kerosene";
 const ID: &str = "kerosene";
 pub const VERSION: &str = "0.15.0-alpha";
-const URL: &str = "https://github.com/Nahkaisukki/Jaxe/releases/download/kerosene-linux-0.15.0-alpha/Kerosene-0.15.0-alpha-jaxe-linux-9.zip";
-const SHA256: &str = "4522866920d12f2f314922fd74f4bacec9e541f7f88a132a46f271c79b687983";
+const URL: &str = "https://github.com/Nahkaisukki/Jaxe/releases/download/kerosene-linux-0.15.0-alpha/Kerosene-0.15.0-alpha-jaxe-linux-10.zip";
+const SHA256: &str = "9b4067dd135b2eec589d931eca56f4d2b8ff268b1d48b357f1cb9c732589af63";
 
 /// What the Mods page offers beside the mods folder.
 #[derive(Debug, Clone, PartialEq, Eq)]
