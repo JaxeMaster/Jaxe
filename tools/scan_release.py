@@ -55,18 +55,38 @@ def github(tag):
          "tagName,body,isDraft,assets"], timeout=45))
 
 
+def local_key():
+    # Keep secrets out of the checkout and child process environments. Never source a shell file.
+    path = Path.home() / ".config" / "jaxe" / "virustotal.env"
+    try:
+        lines = path.read_text(encoding="utf-8-sig").splitlines()
+    except FileNotFoundError:
+        return None
+    except (OSError, UnicodeError):
+        raise ValueError("Cannot read the local VirusTotal key file") from None
+    entries = [line.strip() for line in lines if line.strip() and not line.lstrip().startswith("#")]
+    if not entries:
+        return None
+    if len(entries) != 1 or not entries[0].startswith("VT_API_KEY="):
+        raise ValueError("Invalid VirusTotal key file. Use one VT_API_KEY= entry")
+    return entries[0].partition("=")[2].strip()
+
+
 class VirusTotal:
     def __init__(self):
-        self.key = os.environ.get("VT_API_KEY") or os.environ.get("VIRUSTOTAL_API_KEY")
+        self.key = os.environ.get("VT_API_KEY") or os.environ.get("VIRUSTOTAL_API_KEY") or local_key()
         if not self.key:
-            raise ValueError("No VT_API_KEY. Use the reviewed website procedure.")
+            raise ValueError("No VT_API_KEY. Set it in ~/.config/jaxe/virustotal.env or use the reviewed website procedure.")
         if not re.fullmatch(r"[!-~]+", self.key):
             raise ValueError("Invalid VirusTotal key format")
         self.next_request = 0
 
     def request(self, url, *, upload=None, allow_missing=False):
         target = urlsplit(url)
-        if target.scheme != "https" or target.netloc != "www.virustotal.com" or target.fragment:
+        # The large-file service is only for the one-time upload returned by the API.
+        large_upload = (upload is not None and target.netloc == "bigfiles.virustotal.com"
+                        and target.path.startswith("/_ah/upload/"))
+        if target.scheme != "https" or target.fragment or not (target.netloc == "www.virustotal.com" or large_upload):
             raise ValueError("Unexpected VirusTotal endpoint. Use the website.")
         # No redirects or retries of a POST. Keep the key and one-use URL out of errors.
         headers = {"x-apikey": self.key, "Accept": "application/json"}
@@ -140,26 +160,85 @@ class VirusTotal:
         if (any(type(stats.get(k)) is not int or stats[k] < 0 for k in categories)
                 or not sum(stats[k] for k in categories)):
             raise ValueError("Missing engine results")
+        # Do not let a zero headline hide a vendor flag.
+        flagged = {vendor: [verdict["category"], verdict.get("result")]
+                   for vendor, verdict in info.get("last_analysis_results", {}).items()
+                   if verdict["category"] in {"malicious", "suspicious"}}
+        if flagged:
+            print(f"{SITE}/gui/file/{digest}/detection")
+            print("Flagged by " + ", ".join(sorted(flagged)))
         stamp = info["last_analysis_date"]
         if type(stamp) is not int or not 0 < stamp <= time.time() + 300:
             raise ValueError("Invalid analysis date")
         counts = "   |   ".join(f"{stats[k]} {k}" for k in categories)
-        return counts, "Analysed", stamp, stats["malicious"] + stats["suspicious"]
+        return counts, "Analysed", stamp, stats["malicious"], stats["suspicious"], flagged
 
 
 def observed(values, link):
-    url, flagged, total = values
-    if (url != link or not flagged.isdecimal() or not total.isdecimal()
-            or not 0 <= int(flagged) <= int(total) <= 9999 or int(total) == 0):
+    url, flagged, total, suspicious = values
+    if (url != link or not all(re.fullmatch(r"[0-9]{1,4}", n) for n in values[1:])
+            or not 0 < int(total) or max(int(flagged), int(suspicious)) > int(total)):
         raise ValueError("Check the completed public report URL and displayed vendor counts")
-    return f"{int(flagged)} of {int(total)} vendors flagged this file", "Checked", time.time(), int(flagged)
+    counts = f"{int(flagged)} of {int(total)} vendors flagged this file · {int(suspicious)} suspicious"
+    return counts, "Checked", time.time(), int(flagged), int(suspicious), None
 
 
-def format_notes(body, name, digest, link, counts, date, snapshot):
+def review_note(review, digest, malicious, suspicious, vendors=None):
+    """Retain the public assessment alongside the original verdicts."""
+    if not review:
+        if malicious or suspicious:
+            raise ValueError("Do not publish without a review of this file report")
+        return ""
+    findings = review.get("findings")
+    text = review.get("assessment")
+    if (review.get("sha256") != digest or not isinstance(findings, dict) or not findings
+            or not isinstance(text, str) or not text.strip() or not text.isprintable()
+            or any(c in text for c in "<>@") or len(text) > 500):
+        raise ValueError("Check review hash, vendor findings and public assessment")
+    totals = {"malicious": 0, "suspicious": 0}
+    labels = []
+    for vendor, pair in sorted(findings.items()):
+        if (not vendor or not isinstance(pair, list) or len(pair) != 2 or pair[0] not in totals
+                or (pair[1] is not None and not isinstance(pair[1], str))):
+            raise ValueError("Check review vendor and verdict format")
+        label = f"{vendor} ({pair[0]}) {pair[1] or 'no label'}"
+        if not label.isprintable() or any(c in label for c in "`<>@"):
+            raise ValueError("Invalid vendor label in review")
+        labels.append(f"`{label}`")
+        totals[pair[0]] += 1
+    if (totals["malicious"] != malicious or totals["suspicious"] != suspicious
+            or (vendors is not None and findings != vendors)):
+        raise ValueError("The review does not match the current report")
+    return "**Detection review** " + ", ".join(labels) + ". " + text.strip()
+
+
+def verify_results(block, output, digest):
+    if len(block) not in (4, 5):
+        raise ValueError("Invalid report section")
+    api = re.fullmatch(r"Analysed [0-9-]+ [0-9:]+ UTC · (\d+) malicious · (\d+) suspicious · "
+                       r"(\d+) undetected · (\d+) harmless\.", block[1])
+    web = re.fullmatch(r"Checked [0-9-]+ [0-9:]+ UTC · (\d+) of ([1-9]\d*) vendors flagged this file · "
+                       r"(\d+) suspicious\.", block[1])
+    if api and sum(map(int, api.groups())):
+        malicious, suspicious = int(api[1]), int(api[2])
+    elif web and max(int(web[1]), int(web[3])) <= int(web[2]):
+        malicious, suspicious = int(web[1]), int(web[3])
+    else:
+        raise ValueError("Require a completed report with explicit counts")
+    file = output / "review.json"
+    review = json.loads(file.read_text(encoding="utf-8")) if file.exists() else None
+    note = review_note(review, digest, malicious, suspicious)
+    if block[4:] != ([note] if note else []):
+        raise ValueError("The report does not match the recorded review")
+
+
+def format_notes(body, name, digest, link, counts, date, snapshot, note):
     block = (f"{HEADING}\n\n[Open the VirusTotal report](<{link}>) for `{name}`.{snapshot}\n\n"
              f"{date} · {counts.replace('   |   ', ' · ')}.\n\n"
              f"SHA-256 `{digest}`\n\n"
              "Results can change. A scan cannot guarantee safety or cover every file inside the archive.")
+    if note:
+        block += "\n\n" + note
     match = re.search(r"^## Update[ \t]*\r?$", body, re.M)
     offset = match.start() if match else len(body)
     return "\n\n".join(s.strip() for s in (body[:offset], block, body[offset:]) if s.strip()) + "\n"
@@ -182,6 +261,8 @@ def verify(release, output, name, digest, link, png, original):
             or f"[Open the VirusTotal report](<{link}>) for `{name}`." not in notes
             or f"SHA-256 `{digest}`" not in notes):
         raise ValueError("Check published notes, scan link and hash against the selected package")
+    block = notes.split(HEADING, 1)[1].split("\n## ", 1)[0].strip().split("\n\n")
+    verify_results(block, output, digest)
     manifest = (output / SUMS).read_bytes()
     check_asset(release, SUMS, manifest)
     check_sum(manifest, name, digest)
@@ -231,10 +312,16 @@ def run(args):
         result = observed(args.web, link)
     else:
         result = VirusTotal().report(name, data, digest, args.scan)
-    counts, label, stamp, flags = result
+    counts, label, stamp, malicious, suspicious, vendors = result
     date = label + datetime.fromtimestamp(stamp, timezone.utc).strftime(" %Y-%m-%d %H:%M UTC")
     print(f"{link}\n{date}  {counts}", flush=True)
+    if vendors and not (malicious or suspicious):
+        raise ValueError("Do not publish. Vendor findings disagree with report totals")
+    review = json.loads(args.review.read_text(encoding="utf-8-sig")) if args.review else None
+    note = review_note(review, digest, malicious, suspicious, vendors)
     output.mkdir(parents=True)
+    if note:
+        (output / "review.json").write_text(json.dumps(review, indent=2), encoding="utf-8")
     snapshot = ""
     if not args.text_only:
         subprocess.run(["pwsh.exe", "-NoProfile", "-NonInteractive", "-File",
@@ -243,11 +330,9 @@ def run(args):
         image = (output / png).read_bytes()
         manifest = add_image_checksum(manifest, png, image)
         snapshot = snapshot_link(tag, png)
-    notes = format_notes(release["body"], name, digest, link, counts, date, snapshot)
+    notes = format_notes(release["body"], name, digest, link, counts, date, snapshot, note)
     (output / SUMS).write_bytes(manifest)
     (output / "notes.md").write_text(notes, encoding="utf-8", newline="\n")
-    if flags:
-        print("REVIEW detections with the maintainer before publishing. See the report.")
     print(f"Prepared {output}. No GitHub changes made.")
 
 
@@ -258,12 +343,15 @@ def main(argv=None):
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--scan", action="store_true", help="Submit the approved draft package if absent")
     mode.add_argument("--lookup", action="store_true", help="Retrieve by hash only, never upload")
-    mode.add_argument("--web", nargs=3, metavar=("REPORT_URL", "FLAGGED", "TOTAL"),
+    mode.add_argument("--web", nargs=4, metavar=("REPORT_URL", "FLAGGED", "TOTAL", "SUSPICIOUS"),
                       help="Record a manually checked, completed public report")
     mode.add_argument("--verify", type=Path, metavar="DIR", help="Compare prepared files with GitHub")
+    parser.add_argument("--review", type=Path, help="Record an assessed false positive for these bytes and verdicts")
     parser.add_argument("--out", type=Path, help="New directory for notes, final checksums and PNG")
     parser.add_argument("--text-only", action="store_true", help="Use only when PNG creation is unavailable")
     args = parser.parse_args(argv)
+    if args.review and not (args.web or args.lookup):
+        parser.error("Use --review with --lookup or --web after checking the completed report")
     if bool(args.scan or args.lookup or args.web) != bool(args.out) or (args.text_only and not args.out):
         parser.error("Provide --out only and always with --scan, --lookup or --web")
     try:

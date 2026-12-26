@@ -1,4 +1,4 @@
-# Community mods with a toggle each on the Mods page. All are off by default but the two with a Pin. Nothing of them is shipped: a mod is fetched
+# Community mods are off by default except the pinned Prone Firing package. Other mods are fetched
 # from its author's own GitHub release, checked against the SHA-256 GitHub lists for the file, and kept in
 # addons\<key>\files. Its files are in mods\ or bin\ only while its toggle is on. Multiplayer takes them all out.
 #   Vise: 'Needed' (Mod menu must be on), 'Optional', or '' (loads by itself from the mods folder).
@@ -12,10 +12,6 @@ $ModCatalog = [ordered]@{
         ,@('^(prone-firing\.asi)$', 'mods/$1'))
         Pin = @{ Tag = 'v1.0.1'; Packed = 'b56308fc8ab9300ffd8663325ff6b0b0f85e2dcfbc77b383ddfccf621586662c'; Name = 'prone-firing.zip'; Url = 'https://github.com/StuartVoid/prone-firing/releases/download/v1.0.1/prone-firing.zip'
             Sha = '77c0982ba3b8e202f4d345526f700cfc05ed74514e419c8d2c4aa8045f0384c4' } }
-    AddSpotify     = @{ Name = 'Spotify Radio'; Repo = 'Geovannisz/Spotify-Radio-Bridge'; Asset = '^SpotifyRadioBridgeCLI-v[\d.]+\.zip$'; Vise = ''; App = 'spotify'; Map = @(
-        ,@('^engine/mods/([^/]+)$', 'bin/mods/$1'))
-        Pin = @{ Tag = 'v1.9.4'; Packed = 'c1bb868001b6f37e34a4404b17dcac1c1e5426a1b2f82470fc62f1d5b05936c5'; Name = 'SpotifyRadioBridgeCLI-v1.9.4.zip'; Url = 'https://github.com/Geovannisz/Spotify-Radio-Bridge/releases/download/v1.9.4/SpotifyRadioBridgeCLI-v1.9.4.zip'
-            Sha = 'b7b9fab07f6ccae0c2996b34df407c5367b7fd9d2a1ebbaab0da0ece8d249f03' } }
     AddEmotes      = @{ Name = 'VI Emotes'; Repo = 'skicarver522/VI-Emotes'; Asset = '^VI-Emotes-v[\d.]+\.zip$'; Vise = 'Needed'; Map = @(
         ,@('^(plugins|scripts)/(.+)$', 'bin/$1/$2')) }
     AddContractor  = @{ Name = 'The Contractor'; Repo = 'ZazaTsar/the-contractor'; Asset = '^The-Contractor-by-ZazaTsar-.+\.zip$'; Pre = $true; Vise = 'Needed'; Map = @(
@@ -125,6 +121,7 @@ function Test-SameAddonFile($a, $b) {
 # Puts one mod's files in place, or takes out those that are still as installed. Settings the player changed stay. A
 # different copy of a program file that was there already (installed by hand) is moved to addons\<key>\yours.
 function Set-Addon($key, $on) {
+    if (!$ModCatalog.Contains($key)) { return $false }
     $from = "$AddonDir\$key\files"
     if (![IO.Directory]::Exists($from)) { return !$on }
     $ok = $true
@@ -159,6 +156,7 @@ function Set-Addon($key, $on) {
 # Returns '' on success, a security warning object on a block, or the ordinary failure text.
 function Install-Addon($key, [switch]$Pinned) {
     $m = $ModCatalog[$key]
+    if (!$m) { return 'Unknown community mod' }
     $r = if ($Pinned -and $m.Pin) { [pscustomobject]$m.Pin } else { Invoke-Background $AddonCheck @($m.Repo, $m.Asset, [bool]$m.Pre) 25 }
     if (!$r) { return 'GitHub did not answer in time' }
     $packed = "$Root\preinstalled\$key.zip"
@@ -209,8 +207,6 @@ function Install-Addon($key, [switch]$Pinned) {
     try { [IO.File]::WriteAllText("$dir\checked.txt", [DateTime]::UtcNow.ToString('o')) } catch { }
     ''
 }
-# The app registers its own link type (spotify:), from the Microsoft Store too.
-function Test-AddonApp($name) { Test-Path "Registry::HKEY_CLASSES_ROOT\$name" }
 function Test-AddonIn($key) {
     $from = "$AddonDir\$key\files"
     if (![IO.Directory]::Exists($from)) { return $false }
@@ -221,7 +217,6 @@ function Test-AddonIn($key) {
 function Get-AddonBlock($key, $s, $viseIn, [switch]$Deploy) {
     if ($s.Multiplayer -eq 'On') { return 'multiplayer is on' }
     if ($s.Contains('_Bench')) { return 'benchmark' }
-    if ($ModCatalog[$key].App -and !(Test-AddonApp $ModCatalog[$key].App)) { return 'Spotify is not installed' }
     # Pre-v8 PandaMart loads from mods. Recheck the layout after automatic updates.
     $phone = $key -eq 'AddPandaMart' -and [IO.File]::Exists("$AddonDir\$key\files\bin\plugins\phonemod.asi")
     if ($phone -or $key -eq 'AddHustling') {
@@ -247,10 +242,34 @@ function Get-AddonBlock($key, $s, $viseIn, [switch]$Deploy) {
     if ($ModCatalog[$key].Vise -ne 'Needed' -and $s.Mods -eq 'Off') { return 'it needs Mods (mods folder) on' }
     ''
 }
+# Upgrades keep the old cache. Deactivate only programs that still match Jaxe's copies.
+# Keep the user's INI, backups and manually replaced files, including a different ViceHook.
+function Remove-RetiredRadio {
+    $from = "$AddonDir\AddSpotify\files\bin\mods"
+    if (![IO.Directory]::Exists($from)) { return $true }
+    try {
+        foreach ($name in 'zSpotifyRadioTrial.dll','SpotifySpatialAudio.exe','SpotifyRadioMetadata.exe','RadioControlPanel.exe','ViceHook.dll') {
+            $saved = "$from\$name"
+            $live = "$Bin\mods\$name"
+            if (![IO.File]::Exists($live) -or ![IO.File]::Exists($saved)) { continue }
+            $hash = (Get-FileHash -LiteralPath $saved -Algorithm SHA256 -ErrorAction Stop).Hash
+            if ($hash -and $hash -eq (Get-FileHash -LiteralPath $live -Algorithm SHA256 -ErrorAction Stop).Hash) {
+                [IO.File]::Delete($live)
+            }
+        }
+        return $true
+    } catch { return $false }
+}
 # Before the game starts: every mod in or out. $viseIn: VISE's files are in place for this start.
 # $false: the player chose not to start without a mod their save needs.
 function Set-Addons($s, $viseIn) {
     $script:deployedModVersions = @()
+    if (!(Remove-RetiredRadio)) {
+        $text = 'Could not remove the previous Spotify Radio files. Close programs using the Jaxe folder and try again.'
+        if ($script:i18n) { $text = TL 'msg.retiredRadioBusy' $text }
+        Show-Msg $text 'OK' 'Warning' | Out-Null
+        return $false
+    }
     $said = @()
     foreach ($key in $ModCatalog.Keys) {
         $m = $ModCatalog[$key]
@@ -331,6 +350,7 @@ function Set-Addons($s, $viseIn) {
 }
 # The row's button, and turning a mod on for the first time.
 function Update-Addon($key) {
+    if (!$ModCatalog.Contains($key)) { return }
     $name = $ModCatalog[$key].Name
     if (Test-AddonGameOpen) { Show-Msg "Close the game first, then update $name." 'OK' 'Warning' | Out-Null; return }
     $had = Get-AddonVersion $key

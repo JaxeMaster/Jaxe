@@ -40,6 +40,15 @@ def check_release(path, *, tag=None):
                 raise ValueError(f"invalid archive path {name!r}")
         if any(Path(name).name.rstrip(" .").casefold() == "jaxe launcher.exe" for name in names):
             raise ValueError("remove the retired jaxe Launcher.exe from the Windows package")
+        guides = {"readme.md", "amd-lighting.md", "memorymanagement.md", "rx6000.md"}
+        for name in names:
+            if name.casefold() in guides:
+                raise ValueError(f"omit the top-level guide {name!r} from the playable package")
+            leaf = Path(name).name.rstrip(" .").casefold()
+            if (leaf in {"addspotify.zip", "zspotifyradiotrial.dll", "spotifyspatialaudio.exe",
+                         "spotifyradiometadata.exe", "radiocontrolpanel.exe"}
+                    or (leaf.startswith("spotifyradiobridgecli-") and leaf.endswith(".zip"))):
+                raise ValueError(f"remove Spotify Radio from the Windows package: {name!r}")
         if len(set(names)) != len(names):
             raise ValueError("duplicate archive paths")
         # Use the platform extractor on a disposable directory. This also
@@ -50,7 +59,10 @@ def check_release(path, *, tag=None):
                          "bin/D3D12/D3D12Core.dll"):
             if required not in names or not (root / required).is_file():
                 raise ValueError(f"missing extracted file {required}")
-        if b"$PSScriptRoot\\launcher\\" in (root / "jaxe.ps1").read_bytes():
+        launcher = (root / "jaxe.ps1").read_bytes()
+        if b"spotify-radio-bridge" in launcher.lower():
+            raise ValueError("remove the Spotify Radio download from the packaged launcher")
+        if b"$PSScriptRoot\\launcher\\" in launcher:
             raise ValueError("package the standalone jaxe.ps1 from tools/Export-Launcher.ps1")
         if not any((root / "bin/shader-replace").glob("*.dxil")):
             raise ValueError("missing extracted bin/shader-replace shaders")

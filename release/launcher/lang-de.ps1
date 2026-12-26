@@ -269,6 +269,8 @@ tooldesc.Cache Storage|Gr\u00f6\u00dfe je Cache ermitteln und eine Gruppe in den
 tool.Delete Mod|Mod l\u00f6schen
 tooldesc.Delete Mod|Eine DLL oder ASI in den Papierkorb verschieben. Community-Mods unter Mods l\u00f6schen.
 btn.deleteMod|L\u00f6schen
+msg.compileCanceled|Die Shader-Kompilierung wurde abgebrochen. Der Compiler wurde nicht gestartet.
+msg.retiredRadioBusy|Die bisherigen Spotify Radio-Dateien konnten nicht entfernt werden. Schlie\u00dfe Programme, die den Jaxe-Ordner verwenden, und versuche es erneut.
 msg.addonBlocked|Windows hat {0} ({1}) blockiert. Automatische Downloads f\u00fcr diese Mod sind pausiert. Lass den Schutz aktiviert und pr\u00fcfe den Verlauf deines Virenschutzes.
 msg.deleteAddon|{0} deaktivieren und installierte Dateien l\u00f6schen?
 msg.closeModGame|Zuerst das Spiel schlie\u00dfen.

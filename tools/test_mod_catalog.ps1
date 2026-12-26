@@ -6,12 +6,11 @@ $Root = if ($RealRoot) { $RealRoot } else { Join-Path $env:TEMP ('jaxe-catalog-'
 $Bin = "$Root\bin"
 $script:notice = ''; $script:gameOpen = $false; $script:release = $null; $script:checks = 0
 function Get-Process { if ($script:gameOpen) { 'jaxe' } }
-$script:answer = 'Yes'; $script:app = $true
+$script:answer = 'Yes'
 function Show-Msg($text) { $script:notice = $text; $script:answer }
 function Show-Toast($text) { $script:notice = $text }
 function TL($key, $en) { $en }
 . "$PSScriptRoot\..\release\launcher\mod-catalog.ps1"
-function Test-AddonApp { $script:app }
 function Invoke-Background([scriptblock]$work, [object[]]$workArgs, [int]$limitS) {
     if ($work -eq $AddonCheck -and !$Real) { $script:checks++; return $script:release }
     & $work @workArgs
@@ -135,8 +134,35 @@ try {
     $ModCatalog.AddProne.Pin.Url = 'http://127.0.0.1:9/none'; $ModCatalog.AddProne.Pin.Packed = $good.Sha; [IO.File]::Copy("$Root\p1.zip", "$Root\preinstalled\AddProne.zip")
     [void](Set-Addons $s $false)
     Assert (Test-Path "$Root\mods\prone-firing.asi") 'preinstalled: no download needed'
-    $s.AddSpotify = 'On'; $script:app = $false; $script:notice = ''; [void](Set-Addons $s $false)
-    Assert (!(Get-AddonVersion 'AddSpotify') -and !$script:notice) 'Spotify Radio stays out quietly without Spotify'
+    # Upgrades may keep both the previous setting and installed files. Never contact an author in this test.
+    $s.AddSpotify = 'On'; $s.AddAutoUpdate = 'On'; $script:notice = ''; $before = $script:checks
+    Assert (!$ModCatalog.Contains('AddSpotify')) 'the retired radio has no install or update entry'
+    $old = "$AddonDir\AddSpotify"
+    $live = "$Bin\mods"
+    Write-Fixture "$old\version.txt" 'v1.9.3'
+    $programs = 'zSpotifyRadioTrial.dll','SpotifySpatialAudio.exe','SpotifyRadioMetadata.exe','RadioControlPanel.exe','ViceHook.dll'
+    foreach ($program in $programs) {
+        Write-Fixture "$old\files\bin\mods\$program" 'managed'
+        [IO.Directory]::CreateDirectory($live) | Out-Null
+        [IO.File]::Copy("$old\files\bin\mods\$program", "$live\$program")
+    }
+    Write-Fixture "$old\files\bin\mods\SpotifyRadio.ini" 'my settings'
+    Write-Fixture "$live\SpotifyRadio.ini" 'my settings'
+    Write-Fixture "$old\files\bin\mods\unrelated.dll" 'other'
+    Write-Fixture "$live\unrelated.dll" 'other'
+    $lock = [IO.File]::Open("$live\zSpotifyRadioTrial.dll", 'Open', 'Read', 'None')
+    try {
+        Assert ((Set-Addons $s $false) -eq $false -and $script:notice -match 'Spotify') 'a locked managed radio stops Play with a warning'
+    } finally { $lock.Dispose() }
+    Assert ((Set-Addons $s $false) -and !@($programs | Where-Object { Test-Path -LiteralPath "$live\$_" })) 'Play removes only matching managed radio programs'
+    Assert ((Test-Path "$live\SpotifyRadio.ini") -and (Test-Path "$live\unrelated.dll")) 'keep settings and unrelated files'
+    Write-Fixture "$live\ViceHook.dll" 'my copy'
+    [IO.File]::SetLastWriteTimeUtc("$live\ViceHook.dll", [IO.File]::GetLastWriteTimeUtc("$old\files\bin\mods\ViceHook.dll"))
+    Assert ((Set-Addons $s $false) -and [IO.File]::ReadAllText("$live\ViceHook.dll") -eq 'my copy') 'preserve a replacement even with identical size and timestamp'
+    Update-Addon 'AddSpotify'
+    Assert ((Install-Addon 'AddSpotify' -Pinned) -and !(Set-Addon 'AddSpotify' $true)) 'stale install and deployment requests are rejected'
+    Assert (!(Test-Path "$live\zSpotifyRadioTrial.dll") -and $script:checks -eq $before) 'saved On and automatic updates cannot restore the retired radio'
+    $s.AddAutoUpdate = 'Off'
     $s._Bench = '1'; [void](Set-Addons $s $false)
     Assert (!(Test-Path "$Root\mods\phonemod-v2.dll") -and (Test-Path "$Root\mods\other.dll")) 'benchmark runs without them, own mods stay'
     $s.Remove('_Bench')
