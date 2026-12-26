@@ -63,6 +63,8 @@ pub fn unpack(ui: &dyn Ui, map: &[(String, String)], zip: &Path, to: &Path) -> D
     if has_name_twice(zip, &archive)? {
         return Err(io::Error::from(io::ErrorKind::InvalidData).into());
     }
+    #[cfg(windows)]
+    let marker = crate::files::DownloadMarker::read(zip)?;
     let (mut count, mut left) = (0, LARGEST);
     for i in 0..archive.len() {
         ui.check()?;
@@ -83,6 +85,8 @@ pub fn unpack(ui: &dyn Ui, map: &[(String, String)], zip: &Path, to: &Path) -> D
         left = left
             .checked_sub(written)
             .ok_or_else(|| text!("addons.why.tooLarge"))?;
+        #[cfg(windows)]
+        marker.apply(&path)?;
         count += 1;
     }
     Ok(count)

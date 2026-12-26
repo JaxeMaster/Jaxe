@@ -238,7 +238,6 @@ fn unpack(package: &Package, archive: &Path, stage: &Path) -> Result<PathBuf, St
         Id::Launcher => {
             fs::create_dir(&new)?;
             fs::copy(archive, new.join("AMDNR-Launcher.exe"))?;
-            files::unblock(&new);
             Ok(new)
         }
         Id::Suite | Id::Mochi => {

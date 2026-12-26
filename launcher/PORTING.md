@@ -180,6 +180,7 @@ From `484367d` through `45f88df` on main, checked on Windows 11 with temporary i
 |---|---|---|
 | #632 (`50438cb`) | Spotify Radio v1.9.4 for WKTT with VISE | `tools/addons.ps1` reads both SHA-256 pins from the PowerShell catalogue offline. `addons/catalog.rs` checks the bundled zip against its own pin |
 | `e1d7705` | PandaMart v8 and Vice Hustling | `addons/catalog.rs` checks the package before replacement and the layout again after an update. The phone plugin, ini and catalogue go in `bin/plugins` with Mod menu and VISE 0.9.8 or newer. Older packages use `mods`. Vice Hustling needs 0.5.0 and Luau. `addons/vise_files.rs` reads the bundle deployed this start. Quicksave follows the actual menu |
+| #712 | Keep Windows download markers | Both startup paths leave existing streams alone. Add-on and AMD-NR installs keep them. Update rollback and local mod imports preserve them even on byte copies. Marked archives pass their marker to extracted files. Staging stops if the marker exceeds 64 KiB. |
 | #695 (`20d2019`) | Windows blocked a download | `addons/catalog.rs` pauses automatic downloads for that mod across starts. A successful manual replacement clears the mark |
 | `1b004e5` | Multiplayer and logs | `addons` checks the patch against the bundle and stops multiplayer on a locked loader. `start/notes.rs` logs numeric versions of PandaMart and Vice Hustling only after deployment |
 | `325e8ba` | Manual upscaler, TAA and F10 | `src/state/values.ts`, `start/sync.rs` and `start/game_settings.rs` keep the latest choice. The AMD-NR help follows the script |

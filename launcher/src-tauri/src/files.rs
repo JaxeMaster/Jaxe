@@ -174,24 +174,42 @@ pub fn copy_tree(from: &Path, to: &Path) -> io::Result<()> {
     Ok(())
 }
 
-/// Takes Windows' "from the internet" mark off every file under `dir` (`Unblock-File`): a marked program asks before it
-/// starts.
-pub fn unblock(dir: &Path) {
-    let Ok(entries) = fs::read_dir(dir) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if is_link(&path) {
-            continue;
+/// Native copies and renames keep NTFS streams. Carry the download marker explicitly
+/// when staging a byte copy or extracting an archive into new files.
+#[cfg(windows)]
+pub struct DownloadMarker(Option<Vec<u8>>);
+
+#[cfg(windows)]
+impl DownloadMarker {
+    fn stream(path: &Path) -> PathBuf {
+        let mut name = path.as_os_str().to_owned();
+        name.push(":Zone.Identifier");
+        name.into()
+    }
+
+    pub fn read(path: &Path) -> io::Result<Self> {
+        let file = match File::open(Self::stream(path)) {
+            Ok(file) => file,
+            // A missing stream or a filesystem without stream names.
+            Err(e) if e.kind() == io::ErrorKind::NotFound || e.raw_os_error() == Some(123) => {
+                return Ok(Self(None));
+            }
+            Err(e) => return Err(e),
+        };
+        // Do not multiply an unbounded stream across every file of a zip.
+        const LIMIT: u64 = 64 * 1024;
+        let mut bytes = Vec::new();
+        if file.take(LIMIT + 1).read_to_end(&mut bytes)? as u64 > LIMIT {
+            return Err(io::Error::from(io::ErrorKind::InvalidData));
         }
-        if path.is_dir() {
-            unblock(&path);
-        } else if cfg!(windows) {
-            let mut mark = path.into_os_string();
-            mark.push(":Zone.Identifier");
-            let _ = fs::remove_file(PathBuf::from(mark));
+        Ok(Self(Some(bytes)))
+    }
+
+    pub fn apply(&self, path: &Path) -> io::Result<()> {
+        if let Some(bytes) = &self.0 {
+            File::create_new(Self::stream(path))?.write_all(bytes)?;
         }
+        Ok(())
     }
 }
 
@@ -297,6 +315,8 @@ pub fn unzip_while(zip: &Path, to: &Path, limit: u64, go_on: &dyn Fn() -> bool) 
         let path = entry_path(entry.name()).filter(|_| !entry.is_symlink());
         paths.push(path.ok_or_else(|| bad("the zip has a name that is not allowed"))?);
     }
+    #[cfg(windows)]
+    let marker = DownloadMarker::read(zip)?;
     let mut left = limit;
     for (i, path) in paths.iter().enumerate() {
         let mut entry = archive.by_index(i).map_err(io::Error::other)?;
@@ -311,6 +331,8 @@ pub fn unzip_while(zip: &Path, to: &Path, limit: u64, go_on: &dyn Fn() -> bool) 
         fs::create_dir_all(path.parent().unwrap_or(to))?;
         // Counted while writing: a zip may hold more than it says.
         let written = copy_while(&mut entry, &mut File::create(&path)?, left, go_on)?;
+        #[cfg(windows)]
+        marker.apply(&path)?;
         left = left
             .checked_sub(written)
             .ok_or_else(|| bad("the zip is too large"))?;
@@ -388,6 +410,20 @@ mod tests {
         }
         zip.finish().unwrap();
         path
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn download_marker_too_large_stops_extraction_before_writing_files() {
+        let dir = TempDir::new("marked-archive").unwrap();
+        let to = dir.path().join("out");
+        let archive = zip_with(dir.path(), &["example.dll"]);
+        fs::write(DownloadMarker::stream(&archive), vec![0; 65537]).unwrap();
+        assert_eq!(
+            unzip(&archive, &to, 100).unwrap_err().kind(),
+            io::ErrorKind::InvalidData
+        );
+        assert!(!to.exists());
     }
 
     #[test]

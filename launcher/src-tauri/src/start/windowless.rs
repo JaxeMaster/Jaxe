@@ -12,7 +12,7 @@ use crate::schema::schema;
 use crate::text;
 use crate::text::Text;
 use crate::ui::{Done, Kind, Pick, Question, Stop, Ui};
-use crate::{addons, files, saves, tune, updates};
+use crate::{addons, saves, tune, updates};
 
 use super::{How, start};
 
@@ -73,10 +73,6 @@ fn work(ui: &dyn Ui, line: &Line) -> Done {
 }
 
 pub(super) fn act(ctx: &Arc<Ctx>, ui: &dyn Ui, line: &Line) -> Done {
-    // `Initialize-LauncherFiles`: a program with Windows' "from the internet" mark asks before it starts.
-    for folder in ["bin", "optiscaler", "amdnr"] {
-        files::unblock(&ctx.install.root.join(folder));
-    }
     if let Some(problem) = ctx.machine.test_problem() {
         return Err(problem.into());
     }
@@ -339,6 +335,38 @@ mod tests {
         assert_eq!(ui.told(), [""; 0]);
         assert_eq!(end(&ui, Err(text!("start.playFirst").into())), 1);
         assert!(ui.told()[0].contains(&text!("start.playFirst").english()));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn download_markers_survive_windowless_startup() {
+        use testing::marker;
+        let test = testing::ctx("marked-cli");
+        let files = [
+            "bin/jaxe.exe",
+            "bin/mods/user.txt",
+            "optiscaler/local.ini",
+            "amdnr/user.txt",
+            "mods/outside.txt",
+        ]
+        .map(|name| test.file(&format!("jaxe/{name}"), "inert"));
+        for path in &files {
+            marker::mark(path);
+        }
+        let line = line("-NoGui -Rx6700Test");
+        let ctx = Ctx::new(
+            Install::new(test.install.root.clone(), test.dir().join("local")),
+            line.options.clone(),
+            Box::new(NoWindow),
+        );
+        ctx.machine.set(crate::hardware::Hardware::default());
+        assert_eq!(
+            act(&ctx, &Script::default(), &line),
+            Err(text!("hardware.rx6700").into())
+        );
+        for path in files {
+            marker::check(&path);
+        }
     }
 
     #[test]

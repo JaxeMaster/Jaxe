@@ -138,7 +138,11 @@ fn version_in(dir: &Path) -> io::Result<Option<String>> {
 
 /// Copies a file with its age. The copy is whole and on the drive before it has its name.
 fn copy(from: &Path, to: &Path) -> io::Result<()> {
-    files::write_whole(to, &patiently(|| fs::read(from))?)?;
+    files::write_then(to, &patiently(|| fs::read(from))?, |temp| {
+        #[cfg(windows)]
+        files::DownloadMarker::read(from)?.apply(temp)?;
+        patiently(|| fs::rename(temp, to))
+    })?;
     let age = fs::metadata(from)?.modified()?;
     patiently(|| File::options().write(true).open(to))?.set_modified(age)
 }

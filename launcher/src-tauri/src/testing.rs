@@ -271,3 +271,25 @@ pub fn compiled(source: &str) -> Vec<u8> {
     made.push((source.to_owned(), program.clone()));
     program
 }
+
+/// Inert NTFS fixtures only. Compare the entire stream, including its line endings.
+#[cfg(all(test, windows))]
+pub mod marker {
+    use super::*;
+    const MARK: &[u8] = b"[ZoneTransfer]\r\nZoneId=3\r\n";
+
+    fn stream(path: &Path) -> PathBuf {
+        let mut name = path.as_os_str().to_owned();
+        name.push(":Zone.Identifier");
+        name.into()
+    }
+
+    pub fn mark(path: &Path) {
+        fs::write(stream(path), MARK).unwrap();
+        check(path);
+    }
+
+    pub fn check(path: &Path) {
+        assert_eq!(fs::read(stream(path)).unwrap(), MARK, "{}", path.display());
+    }
+}

@@ -21,7 +21,6 @@ use serde_json::Value;
 
 use crate::actions::{Refusal, Reply, input, reply};
 use crate::ctx::Ctx;
-use crate::files;
 use crate::job;
 use crate::open::browse;
 use crate::text;
@@ -99,7 +98,6 @@ fn start(ctx: &Arc<Ctx>, asked: Option<String>, pause: Duration) {
             thread::sleep(pause);
             result = recover(root);
         }
-        unblock(root);
     });
 }
 
@@ -135,14 +133,6 @@ fn tell(ctx: &Arc<Ctx>, lines: Vec<Text>) {
             return;
         }
         thread::sleep(Duration::from_secs(1));
-    }
-}
-
-/// `Initialize-LauncherFiles`: files from a downloaded zip have Windows' "from the internet" mark. Starting `jaxe.exe`
-/// then asks first. Only the install's own folders.
-fn unblock(root: &Path) {
-    for folder in ["bin", "optiscaler", "amdnr"] {
-        files::unblock(&root.join(folder));
     }
 }
 
@@ -518,6 +508,60 @@ mod tests {
             thread::sleep(Duration::from_millis(5));
         }
         lines
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn download_markers_survive_startup_after_update() {
+        marked_update(false);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn download_markers_survive_update_rollback() {
+        marked_update(true);
+    }
+
+    #[cfg(windows)]
+    fn marked_update(rollback: bool) {
+        use testing::marker;
+        let test = testing::ctx(if rollback {
+            "marked-rollback"
+        } else {
+            "marked-update"
+        });
+        let root = &test.install.root;
+        let source = swap::prepare(root).unwrap();
+        std::fs::create_dir_all(source.join("bin")).unwrap();
+        for name in ["jaxe.ps1", "bin/jaxe.exe", "jaxe Launcher.cmd"] {
+            let file = source.join(name);
+            std::fs::write(&file, "new").unwrap();
+            marker::mark(&file);
+        }
+        let old = test.file("jaxe/bin/jaxe.exe", "old");
+        marker::mark(&old);
+        let other = test.file("jaxe/optiscaler/user.ini", "mine");
+        marker::mark(&other);
+        let restart = || {
+            if rollback {
+                Err(Stop::Cancelled)
+            } else {
+                Ok(())
+            }
+        };
+        let result = swap::replace(root, &source, "2.0", &|| Ok(()), &restart);
+        assert_eq!(result, restart());
+        assert_eq!(engine(&test), if rollback { "old" } else { "new" });
+        marker::check(&old);
+        begin(&test.ctx);
+        // Wait for the background startup worker to release its context.
+        let start = std::time::Instant::now();
+        while Arc::strong_count(&test.ctx) > 1 {
+            assert!(start.elapsed() < Duration::from_secs(10));
+            thread::sleep(Duration::from_millis(5));
+        }
+        marker::check(&old);
+        marker::check(&other);
     }
 
     #[test]

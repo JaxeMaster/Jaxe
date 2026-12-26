@@ -74,7 +74,6 @@ foreach ($name in @($pinNames.Values | ForEach-Object { "${_}Ver", "${_}Url", "$
 }
 
 # What the functions reach outside themselves. The answers and the network come from the steps.
-function Unblock-File { }
 function Start-Sleep { }
 # On macOS the real ones look up the owner of each file, which takes a tenth of a second.
 if (!$isWindowsPc) {

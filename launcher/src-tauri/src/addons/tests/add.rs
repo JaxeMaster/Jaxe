@@ -1117,3 +1117,27 @@ fn a_file_over_the_window_is_told_apart_before_and_after_the_drop() {
     assert!(told.contains("addons.pickMod"));
     assert!(!told.contains("notes.txt") && !told.contains("Foo.ZIP"));
 }
+
+#[cfg(windows)]
+#[test]
+fn download_marker_survives_local_mod_install() {
+    let place = Place::new("marked-mod");
+    check_marked_mod(&place, &picked(&place, "one.asi", "inert"));
+}
+
+#[cfg(windows)]
+#[test]
+fn download_marker_survives_zipped_mod_install() {
+    let place = Place::new("marked-mod-zip");
+    check_marked_mod(&place, &zipped(&place, "mods.zip", &[("two.dll", "inert")]));
+}
+
+#[cfg(windows)]
+fn check_marked_mod(place: &Place, path: &Path) {
+    use testing::marker;
+    marker::mark(path);
+    let staged = look(place, path).unwrap();
+    add::add(&place.base(), &Script::default(), &staged).unwrap();
+    marker::check(path);
+    marker::check(&place.base().mods().join(&staged.plan.mods[0].name));
+}

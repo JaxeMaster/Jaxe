@@ -45,7 +45,6 @@ pub fn copy_file(from: &Path, to: &Path, over: bool) -> io::Result<()> {
     let stage = TempDir::inside(folder, "copy")?;
     let new = stage.path().join("new");
     copy(from, &new)?;
-    files::unblock(stage.path());
     match over {
         true => rename_over(&new, to),
         false => patiently(|| files::move_new(&new, to)),
@@ -213,7 +212,6 @@ impl Slot {
         let new = stage.path().join("new");
         fs::create_dir(&new)?;
         fill(&new)?;
-        files::unblock(&new);
         if had {
             patiently(|| fs::rename(&self.live, &self.old))?;
         }
@@ -272,7 +270,6 @@ pub fn place_all(near: &Path, files: &[(PathBuf, PathBuf)]) -> io::Result<()> {
     for (i, (from, _)) in files.iter().enumerate() {
         copy(from, &at("new", i))?;
     }
-    files::unblock(stage.path());
     let (mut saved, mut written) = (vec![], vec![]);
     let result = files.iter().enumerate().try_for_each(|(i, (_, to))| {
         if let Some(folder) = to.parent() {
@@ -315,6 +312,28 @@ mod tests {
 
     fn read(path: PathBuf) -> String {
         fs::read_to_string(path).unwrap()
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn download_marker_survives_file_folder_and_package_installs() {
+        use crate::testing::marker;
+        let dir = TempDir::new("marked-addons").unwrap();
+        let base = Base::testing(dir.path(), Arc::new(Pages::default()));
+        let turn = Turn::take(&base).unwrap();
+        let source = base.root.join("source");
+        fs::write(&source, "inert").unwrap();
+        marker::mark(&source);
+        let single = base.bin().join("plugin.asi");
+        copy_file(&source, &single, false).unwrap();
+        let slot = Slot::new(base.root.join("vise"));
+        slot.install(&turn, |to| fs::copy(&source, to.join("mod.dll")).map(drop))
+            .unwrap();
+        let package = base.bin().join("package.dll");
+        place_all(&base.bin(), &[(source.clone(), package.clone())]).unwrap();
+        for path in [source, single, slot.live.join("mod.dll"), package] {
+            marker::check(&path);
+        }
     }
 
     #[test]

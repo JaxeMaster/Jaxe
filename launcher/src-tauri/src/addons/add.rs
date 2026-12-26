@@ -216,13 +216,17 @@ fn zip_names(archive: &zip::ZipArchive<File>) -> Done {
 
 /// A copy of at most `most` bytes, and how many it has.
 fn copy_limited(ui: &dyn Ui, from: &Path, to: &Path, most: u64) -> Done<u64> {
-    let (from, mut to) = (File::open(from)?, File::create_new(to)?);
-    let size = copy_while(from, &mut to, most, &|| !ui.cancelled());
+    #[cfg(windows)]
+    let marker = crate::files::DownloadMarker::read(from)?;
+    let mut copy = File::create_new(to)?;
+    let size = copy_while(File::open(from)?, &mut copy, most, &|| !ui.cancelled());
     ui.check()?;
     let size = size?;
     if size > most {
         return Err(too_large());
     }
+    #[cfg(windows)]
+    marker.apply(to)?;
     Ok(size)
 }
 

@@ -117,7 +117,6 @@ function robocopy($from, $to) {
 }
 # What only Windows, the window or the network has.
 function Get-Process { }
-function Unblock-File { }
 function Show-Toast([string]$text) { if ($text -notlike '*: looking for the newest release.*') { [void]$script:said.Add($text) } }
 function Show-Msg($text, $buttons = 'OK') {
     [void]$script:said.Add([string]$text)

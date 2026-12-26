@@ -370,3 +370,21 @@ fn the_window_hears_what_is_installed_and_can_only_name_known_packages() {
     }
     assert!(action(&test.ctx, "nothing", json!(null)).is_err());
 }
+
+#[cfg(windows)]
+#[test]
+fn download_marker_survives_neural_launcher_install() {
+    use crate::testing::marker;
+    let Install { dir, kit } = install_with_suite();
+    let archive = dir.path().join("launcher.exe");
+    marker::mark(&archive);
+    install::install(
+        &kit,
+        &Script::default(),
+        &kit.package(Id::Launcher),
+        &archive,
+    )
+    .unwrap();
+    marker::check(&archive);
+    marker::check(&kit.amdnr.join("AMDNR-Launcher.exe"));
+}
