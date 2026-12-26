@@ -385,6 +385,7 @@ g.On foot|Y\u00fcr\u00fcyerek
 g.In a vehicle|Ara\u00e7ta
 g.Everywhere|Her yerde
 g.Safe drilling and light revs|Kasa delme ve hafif gaz verme
+g.Hold W to start the engine. At the rev gauge, W raises the revs and S lowers them. Release both to hold.|Motoru \u00e7al\u0131\u015ft\u0131rmak i\u00e7in W tu\u015funu bas\u0131l\u0131 tutun. Devir g\u00f6stergesi a\u00e7\u0131ld\u0131\u011f\u0131nda W devri art\u0131r\u0131r, S d\u00fc\u015f\u00fcr\u00fcr. Devri sabit tutmak i\u00e7in ikisini de b\u0131rak\u0131n.
 g.Hold the letter O for half throttle while driving or 50% RT on foot.|S\u00fcr\u00fc\u015fte yar\u0131m gaz vermek veya yayayken RT\u2019ye %50 basmak i\u00e7in O harfini bas\u0131l\u0131 tutun.
 g.Keep holding O. Press 9 for less or 0 for more.|O tu\u015funu bas\u0131l\u0131 tutun. Bas\u0131nc\u0131 azaltmak i\u00e7in 9, art\u0131rmak i\u00e7in 0 tu\u015funa bas\u0131n.
 g.Hold U for 50% LT. Press 7 for less or 8 for more.|LT i\u00e7in U tu\u015funu bas\u0131l\u0131 tutarak %50 bas\u0131n\u00e7 uygulay\u0131n. 7 ile azalt\u0131n, 8 ile art\u0131r\u0131n.
