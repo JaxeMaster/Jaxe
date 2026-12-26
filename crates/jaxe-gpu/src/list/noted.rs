@@ -74,11 +74,14 @@ pub(super) struct Stream {
     open: UnsafeCell<Vec<u64>>,
     // Recording thread only, just like open. Zero after a chunk boundary.
     candidate_end: std::cell::Cell<usize>,
+    // Recording thread only. Keep the 512-word handoff at the original call,
+    // even when indexed calls occupy fewer words in the physical stream.
+    saved_words: std::cell::Cell<usize>,
     line: Mutex<Line>,
     ended: Condvar,
 }
-// SAFETY: `open` belongs to the thread the title records the list on, as a
-// D3D12 list does; the rest is under its lock.
+// SAFETY: only the recording thread touches the open words, the mesh
+// candidate and the saved word count. Workers use the locked line.
 unsafe impl Send for Stream {}
 // SAFETY: as above.
 unsafe impl Sync for Stream {}
@@ -125,21 +128,34 @@ fn note(this: This, run: Run, fill: impl FnOnce(&mut Vec<u64>)) {
     if open.capacity() == 0 {
         *open = lock(&SPARE).pop().unwrap_or_else(|| Vec::with_capacity(CHUNK + 256));
     }
+    append(open, run, fill);
+    if full(s, open.len()) {
+        hand_over(this, s);
+    }
+}
+
+fn append(open: &mut Vec<u64>, run: Run, fill: impl FnOnce(&mut Vec<u64>)) {
     let at = open.len();
     open.push(run as usize as u64);
     open.push(0);
     fill(open);
     open[at + 1] = open.len() as u64;
-    if open.len() >= CHUNK {
-        hand_over(this, s);
-    }
+}
+
+fn full(s: &Stream, words: usize) -> bool {
+    words + s.saved_words.get() >= CHUNK
+}
+
+fn take_open(s: &Stream) -> Vec<u64> {
+    s.candidate_end.set(0);
+    s.saved_words.set(0);
+    // SAFETY: the recording thread's own.
+    std::mem::take(unsafe { &mut *s.open.get() })
 }
 
 /// Gives the open words to the threads.
 fn hand_over(this: This, s: &Arc<Stream>) {
-    s.candidate_end.set(0);
-    // SAFETY: the recording thread's own.
-    let words = std::mem::take(unsafe { &mut *s.open.get() });
+    let words = take_open(s);
     if words.is_empty() {
         return;
     }
@@ -202,9 +218,7 @@ pub(crate) fn drain(this: This) {
         return;
     }
     let s = stream(this);
-    s.candidate_end.set(0);
-    // SAFETY: the recording thread's own.
-    let words = std::mem::take(unsafe { &mut *s.open.get() });
+    let words = take_open(s);
     if !words.is_empty() {
         lock(&s.line).chunks.push_back(words);
     }
@@ -307,6 +321,47 @@ fn push_items<T: Copy>(w: &mut Vec<u64>, items: *const T, count: usize) {
     w.resize(at + bytes.div_ceil(8), 0);
     // SAFETY: the title passes `count` items; the words hold them.
     unsafe { std::ptr::copy_nonoverlapping(items.cast::<u8>(), w[at..].as_mut_ptr().cast::<u8>(), bytes) };
+}
+
+/// With recorded lists, JAXE_COMPACT_INDEXED=1 packs five 32-bit arguments
+/// into three words. The two header words and the replay order stay the same.
+/// Unset it and restart to restore the usual seven-word records.
+fn compact_indexed() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    crate::perf_flags::trial(&ON, "JAXE_COMPACT_INDEXED")
+}
+
+fn pack_indexed(indices: u32, instances: u32, first: u32, base: i32, instance: u32) -> [u64; 3] {
+    [
+        u64::from(indices) | (u64::from(instances) << 32),
+        u64::from(first) | (u64::from(base as u32) << 32),
+        u64::from(instance),
+    ]
+}
+
+fn unpack_indexed([counts, offsets, instance]: [u64; 3]) -> (u32, u32, u32, i32, u32) {
+    (
+        counts as u32,
+        (counts >> 32) as u32,
+        offsets as u32,
+        (offsets >> 32) as i32,
+        instance as u32,
+    )
+}
+
+extern "system" fn packed_draw(
+    this: This, indices: u32, instances: u32, first: u32, base: i32, instance: u32,
+) {
+    unsafe fn run(this: This, w: *mut u64) {
+        // SAFETY: the recorder below always appends three complete words.
+        let (n, count, first, base, instance) = unpack_indexed(unsafe { w.cast::<[u64; 3]>().read() });
+        state::draw_indexed(this, n, count, first, base, instance);
+    }
+    if !this.is_null() {
+        let s = stream(this);
+        s.saved_words.set(s.saved_words.get() + 2);
+        note(this, run, |w| w.extend(pack_indexed(indices, instances, first, base, instance)));
+    }
 }
 
 /// A call with plain arguments, made later as it came.
@@ -823,7 +878,21 @@ const fn pair_table(newer: bool) -> Table<160> {
 pub(super) static PAIR_FUNCTIONS: Table<160> = pair_table(false);
 pub(super) static NEWER_PAIR_FUNCTIONS: Table<160> = pair_table(true);
 
+const fn compact_table(newer: bool, paired: bool) -> Table<160> {
+    let mut f = if paired { pair_table(newer) } else { Table(table(newer)) };
+    f.0[if newer { newer_slot(13) } else { 13 }] = packed_draw as *const ();
+    f
+}
+
+pub(super) static COMPACT: [[Table<160>; 2]; 2] = [
+    [compact_table(false, false), compact_table(false, true)],
+    [compact_table(true, false), compact_table(true, true)],
+];
+
 pub(super) fn functions(newer: bool) -> &'static Table<160> {
+    if compact_indexed() {
+        return &COMPACT[newer as usize][(pairs::mode() != pairs::Mode::Off) as usize];
+    }
     match (newer, pairs::mode()) {
         (false, pairs::Mode::Off) => &FUNCTIONS,
         (true, pairs::Mode::Off) => &NEWER_FUNCTIONS,
@@ -851,6 +920,87 @@ mod tests {
         for (slot, method) in NEWER_METHODS {
             assert_ne!(table(true)[slot], method, "slot {slot}");
         }
+    }
+
+    #[test]
+    #[ignore = "isolated D3D12 host with JAXE_NOTED_LISTS=1"]
+    fn indexed_method_reaches_recording_hook_and_drains_real_list() {
+        use std::ptr::null;
+        assert!(on());
+        let mut allocator = null();
+        let mut list = null();
+        assert_eq!(create_allocator(null(), 0, &ALLOCATOR_IIDS[0], &mut allocator), S_OK);
+        assert_eq!(create_list(null(), 0, 0, allocator, null(), &LIST_IIDS[0], &mut list), S_OK);
+        type Draw = extern "system" fn(This, u32, u32, u32, i32, u32);
+        let slot = if crate::device::newer() { newer_slot(13) } else { 13 };
+        // SAFETY: indexed draw slot of our live list, with its ABI.
+        let draw = unsafe { std::mem::transmute::<*const (), Draw>(*(*list).table().add(slot)) };
+        draw(list, 0, 1, 0, -7, 0);
+        let s = stream(list);
+        // SAFETY: this test is the sole recording thread.
+        let len = || unsafe { (*s.open.get()).len() };
+        let packed = std::env::var("JAXE_COMPACT_INDEXED").is_ok_and(|v| v.trim() == "1");
+        assert_eq!(len(), if packed { 5 } else { 7 });
+        assert_eq!(with_recording(list, |_, _| true), Some(true));
+        assert_eq!(len(), 0);
+        draw(list, 0, 1, 0, -8, 0);
+        submitted(&[list]);
+        assert_eq!(len(), 0);
+        assert_eq!(released(list), 0);
+        assert_eq!(allocator_release(allocator), 0);
+    }
+
+    #[test]
+    fn compact_indexed_preserves_signed_offsets_and_neighbor_methods() {
+        for newer in [false, true] {
+            for paired in [false, true] {
+                let compact = compact_table(newer, paired);
+                let plain = if paired { pair_table(newer) } else { Table(table(newer)) };
+                let index = if newer { newer_slot(13) } else { 13 };
+                for i in 0..160 {
+                    if i == index {
+                        assert_eq!(compact.0[i], packed_draw as *const ());
+                    } else {
+                        assert_eq!(compact.0[i], plain.0[i]);
+                    }
+                }
+            }
+        }
+        for base in [i32::MIN, -9, 0, i32::MAX] {
+            let args = pack_indexed(u32::MAX, 23, 0x80000007, base, u32::MAX);
+            assert_eq!(unpack_indexed(args), (u32::MAX, 23, 0x80000007, base, u32::MAX));
+        }
+    }
+
+    #[test]
+    fn mixed_stream_replays_in_order_and_keeps_original_chunk_boundary() {
+        unsafe fn read(this: This, w: *mut u64) {
+            // SAFETY: this test supplies a private vector and a packed draw.
+            unsafe {
+                let out = &mut *this.cast_mut().cast::<Vec<i32>>();
+                out.push(unpack_indexed(w.cast::<[u64; 3]>().read()).3);
+            }
+        }
+        unsafe fn marker(this: This, _: *mut u64) {
+            // SAFETY: as for read.
+            unsafe { (*this.cast_mut().cast::<Vec<i32>>()).push(0) };
+        }
+        let s = Stream::default();
+        let mut w = Vec::new();
+        append(&mut w, read, |v| v.extend(pack_indexed(1, 2, 3, -7, 4)));
+        assert_eq!(w.len() * 8, 40);
+        append(&mut w, marker, |_| ());
+        append(&mut w, read, |v| v.extend(pack_indexed(5, 6, 7, 9, 8)));
+        s.saved_words.set(4);
+        assert!(!full(&s, CHUNK - 5));
+        assert!(full(&s, CHUNK - 4));
+        let mut out: Vec<i32> = Vec::new();
+        make(std::ptr::from_mut(&mut out).cast(), &mut w);
+        assert_eq!(out, [-7, 0, 9]);
+        s.candidate_end.set(9);
+        drop(take_open(&s));
+        assert_eq!(s.candidate_end.get(), 0);
+        assert!(!full(&s, CHUNK - 1));
     }
 
     #[test]

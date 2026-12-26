@@ -278,7 +278,10 @@ pub(crate) fn with_recording<R>(
         &LIST_FUNCTIONS, &NEWER_LIST_FUNCTIONS, &noted::FUNCTIONS, &noted::NEWER_FUNCTIONS,
         &noted::PAIR_FUNCTIONS, &noted::NEWER_PAIR_FUNCTIONS,
     ];
-    if !ours.iter().any(|f| table == f.0.as_ptr().cast()) {
+    if !ours.into_iter()
+        .chain(noted::COMPACT.iter().flatten())
+        .any(|f| table == f.0.as_ptr().cast())
+    {
         return None;
     }
     noted::drain(this);

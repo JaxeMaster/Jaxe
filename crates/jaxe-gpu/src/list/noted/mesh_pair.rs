@@ -39,7 +39,7 @@ pub(super) extern "system" fn indirect(
         // The extra call is not a separate stream entry.
         COUNTS[0].fetch_add(1, Relaxed);
         // SAFETY: still on the recording thread.
-        if unsafe { (*s.open.get()).len() } >= CHUNK {
+        if full(s, unsafe { (*s.open.get()).len() }) {
             hand_over(this, s);
         }
     } else {
