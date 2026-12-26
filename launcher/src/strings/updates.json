@@ -1,7 +1,6 @@
 {
   "updates.badVersion": "Invalid release version.",
   "updates.packageLacks": "The package is missing {0}.",
-  "updates.packageNoShortcut": "The package has no launcher shortcut.",
   "updates.folderInWay": "A directory is in the way of {0}.",
   "updates.restored": "The previous version was restored. {0} {1}",
   "updates.restoreIncomplete": "Restore incomplete. Previous files are in {0}. {1} {2}",

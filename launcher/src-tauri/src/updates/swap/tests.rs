@@ -9,7 +9,7 @@ type Tree = BTreeMap<String, String>;
 
 const INSTALL: &[(&str, &str)] = &[
     ("jaxe.ps1", "old launcher"),
-    ("jaxe Launcher.exe", "old shortcut"),
+    ("jaxe Launcher.cmd", "old shortcut"),
     ("version.txt", "1.0.0"),
     ("only-in-old.md", "stays"),
     ("bin/jaxe.exe", "old engine"),
@@ -24,7 +24,7 @@ const INSTALL: &[(&str, &str)] = &[
 ];
 const RELEASE: &[(&str, &str)] = &[
     ("jaxe.ps1", "new launcher"),
-    ("jaxe Launcher.exe", "new shortcut"),
+    ("jaxe Launcher.cmd", "new shortcut"),
     ("version.txt", "0.9 of the build before"),
     ("bin/jaxe.exe", "new engine"),
     ("bin/bindings.ini", "default keys"),
@@ -41,7 +41,7 @@ const STEPS: usize = 11;
 /// Something must be left to start at any time, and this launcher can have any name.
 const NEVER_MISSING: [&str; 4] = [
     "jaxe.ps1",
-    "jaxe Launcher.exe",
+    "jaxe Launcher.cmd",
     "bin/jaxe.exe",
     "version.txt",
 ];
@@ -441,18 +441,22 @@ fn a_file_stays_when_the_other_cannot_take_its_place() {
 fn a_program_that_runs_is_replaced_and_taken_back() {
     use std::process::{Command, Stdio};
     let case = Case::new("swap-running");
-    let program = case.root.join("jaxe Launcher.exe");
+    let program = case.root.join("running.exe");
+    let source = case.unpacked();
+    fs::write(source.join("running.exe"), "new program").unwrap();
     let shell = Path::new(&std::env::var("SystemRoot").unwrap()).join(r"System32\cmd.exe");
     let shell = fs::read(shell).unwrap();
     fs::write(&program, &shell).unwrap();
     // Waits for its input.
+    use std::os::windows::process::CommandExt;
     let mut child = Command::new(&program)
+        .creation_flags(windows_sys::Win32::System::Threading::CREATE_NO_WINDOW)
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
         .spawn()
         .unwrap();
-    let result = case.update(&|| Ok(()), &|| {
-        assert_eq!(fs::read(&program).unwrap(), b"new shortcut");
+    let result = replace(&case.root, &source, "2.0.0", &|| Ok(()), &|| {
+        assert_eq!(fs::read(&program).unwrap(), b"new program");
         Err(text!("updates.exited").into())
     });
     assert!(case.lines(result).starts_with("The previous version was"));
@@ -514,8 +518,8 @@ fn a_package_that_is_not_a_launcher_changes_nothing() {
         r"The package is missing bin\jaxe.exe."
     );
     assert_eq!(
-        without("jaxe Launcher.exe"),
-        "The package has no launcher shortcut."
+        without("jaxe Launcher.cmd"),
+        "The package is missing jaxe Launcher.cmd."
     );
     let source = case.unpacked();
     let result = replace(&case.root, &source, "2.0.0; rm", &|| Ok(()), &|| Ok(()));

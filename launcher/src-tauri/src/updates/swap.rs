@@ -194,16 +194,10 @@ impl<'a> Work<'a> {
             return Err(text!("updates.badVersion").into());
         }
         let new = self.new_files();
-        for required in ["jaxe.ps1", "bin/jaxe.exe"] {
+        for required in ["jaxe.ps1", "bin/jaxe.exe", "jaxe Launcher.cmd"] {
             if !new.join(required).is_file() {
                 return Err(text!("updates.packageLacks", &shown(required)).into());
             }
-        }
-        if !["jaxe Launcher.cmd", "jaxe Launcher.exe"]
-            .iter()
-            .any(|name| new.join(name).is_file())
-        {
-            return Err(text!("updates.packageNoShortcut").into());
         }
         // Some older archives have the version.txt of the build before.
         files::write_whole(&new.join(VERSION), build.as_bytes())?;
@@ -214,7 +208,10 @@ impl<'a> Work<'a> {
         paths.retain(|path| {
             let own = path.to_ascii_lowercase();
             let ours = !is_kept(path) || own == BINDINGS && !own_bindings;
-            ours && own != VERSION && !(as_one && own.starts_with("bin/shader-replace/"))
+            // Older releases may contain the retired starter. Never put it back.
+            ours && own != VERSION
+                && own != "jaxe launcher.exe"
+                && !(as_one && own.starts_with("bin/shader-replace/"))
         });
         if as_one {
             paths.insert(0, PACK.to_owned());

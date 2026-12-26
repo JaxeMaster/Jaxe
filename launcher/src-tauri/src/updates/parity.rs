@@ -197,6 +197,7 @@ const BARE: Files = &[("jaxe.ps1", "old"), ("bin/jaxe.exe", "old")];
 const PACKAGE: Files = &[
     ("jaxe.ps1", "new"),
     ("jaxe Launcher.exe", "new"),
+    ("jaxe Launcher.cmd", "new"),
     ("version.txt", "0.9"),
     ("jaxe.ini", "Theme=Gold"),
     ("profiles.json", "{}"),
@@ -220,7 +221,7 @@ const NO_SHORTCUT: Files = &[("jaxe.ps1", "new"), ("bin/jaxe.exe", "new")];
 const IN_THE_WAY: Files = &[
     ("jaxe.ps1", "old"),
     ("version.txt", "1.0"),
-    ("jaxe Launcher.exe/x", "mine"),
+    ("jaxe Launcher.cmd/x", "mine"),
 ];
 
 fn installs() -> Vec<InstallCase> {

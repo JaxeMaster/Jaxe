@@ -220,7 +220,21 @@ mod tests {
     use std::net::TcpListener;
     use std::sync::atomic::Ordering;
 
-    const LAUNCHER: [&str; 3] = ["jaxe.ps1", "jaxe Launcher.exe", "bin/jaxe.exe"];
+    const LAUNCHER: [&str; 3] = ["jaxe.ps1", "jaxe Launcher.cmd", "bin/jaxe.exe"];
+
+    #[test]
+    fn old_releases_need_the_cmd_and_never_reinstall_the_starter_exe() {
+        let test = testing::ctx("starter");
+        let ui = Script::default();
+        let names = ["jaxe.ps1", "bin/jaxe.exe", "jaxe Launcher.exe"];
+        let zip = zip_of(&test, "", &names);
+        let err = put_it(&test, &zip, &ui, &|| Ok(())).unwrap_err();
+        assert_eq!(err, "The package is missing jaxe Launcher.cmd.");
+        let zip = zip_of(&test, "", &[&names[..], &["jaxe Launcher.cmd"]].concat());
+        put_it(&test, &zip, &ui, &|| Ok(())).unwrap();
+        assert!(!test.install.root.join("jaxe Launcher.exe").exists());
+        assert!(test.install.root.join("jaxe Launcher.cmd").is_file());
+    }
 
     /// Each file has its own name as its content.
     fn zip_of(test: &Test, folder: &str, names: &[&str]) -> PathBuf {

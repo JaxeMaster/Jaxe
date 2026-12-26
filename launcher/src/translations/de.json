@@ -1728,7 +1728,6 @@
   "updates.oneLauncher": "Erwartet wurde genau ein Launcher im Release-ZIP.",
   "updates.onlyBackup": "Nach Updates konnte nicht gesucht werden: GitHub hat nicht geantwortet, und der Backup-Server hat nur {0} (du hast {1}). Versuche es später erneut.",
   "updates.packageLacks": "Dem Paket fehlt {0}.",
-  "updates.packageNoShortcut": "Das Paket hat keine Launcher-Verknüpfung.",
   "updates.page": "Auf GitHub öffnen",
   "updates.playAnyway": "Trotzdem die installierte Version spielen?",
   "updates.playChoice": "Wähle Nein, um die installierte Version zu spielen, oder Abbrechen, um im Launcher zu bleiben.",
