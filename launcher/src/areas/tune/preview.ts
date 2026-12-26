@@ -58,6 +58,7 @@ export const preview: PreviewArea = {
         // One that changed nothing leaves the Undo of the one before.
         last = { head, results, changes: changes.length > 0 ? changes : (last?.changes ?? []) };
         world.fact("tune", last);
+        stage.step(head, 1);
         await stage.ask({ kind: "info", lines: [head, ...results, text("tune.line", "logs\\tune-20261224-120400.txt")], buttons: ok });
       }),
     undo: (_: null, world) => {

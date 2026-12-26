@@ -76,9 +76,17 @@ pub fn tune(ctx: &Arc<Ctx>, ui: &dyn Ui, target: u32, asked: bool) -> Done<Strin
     };
     let report = auto::finish(ctx, runs, target);
     if !asked {
-        ui.say(Kind::Info, report.lines);
+        show_result(ui, report.lines);
     }
     Ok(report.english)
+}
+
+fn show_result(ui: &dyn Ui, lines: Vec<Text>) {
+    // The dialog waits for a click. The game has already closed by then.
+    if let Some(outcome) = lines.first() {
+        ui.step(outcome.clone(), Some(1.0));
+    }
+    ui.say(Kind::Info, lines);
 }
 
 /// A frame rate with a cap of its own.

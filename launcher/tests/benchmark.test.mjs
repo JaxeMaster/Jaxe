@@ -10,6 +10,22 @@ const { preview } = await import("../src/areas/tune/preview.ts");
 
 afterEach(() => setLanguage("English"));
 
+test("the Tune preview has finished measuring when it shows the result", async () => {
+  for (const target of [60, 120]) {
+    let dock;
+    const stage = {
+      step: (text, part) => (dock = { text, part }),
+      pause: async () => {},
+      ask: async ({ kind, lines }) => {
+        if (kind === "info") assert.deepEqual(dock, { text: lines[0], part: 1 });
+        return 0;
+      },
+    };
+    await preview.actions.tune({ target }, { values: {}, job: (_, run) => run(stage), fact() {}, change() {} });
+    assert.equal(dock.text.key, target === 60 ? "tune.kept" : "tune.closest");
+  }
+});
+
 const [good, compiled, crashed] = samples;
 const texts = (view, tag) => view.all((element) => element.tag === tag).map((element) => element.text);
 

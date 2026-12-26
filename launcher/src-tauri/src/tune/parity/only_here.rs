@@ -259,6 +259,7 @@ fn a_step_whose_game_ended_or_never_arrived_cannot_win_and_the_report_says_why()
 struct Dock {
     script: Script,
     steps: std::sync::Mutex<Vec<(String, Option<f64>)>>,
+    at_question: std::sync::Mutex<Option<(String, Option<f64>)>>,
 }
 
 impl Ui for Dock {
@@ -267,6 +268,7 @@ impl Ui for Dock {
     }
 
     fn ask(&self, question: crate::ui::Question) -> Option<usize> {
+        *self.at_question.lock().unwrap() = self.steps.lock().unwrap().last().cloned();
         self.script.ask(question)
     }
 
@@ -280,6 +282,26 @@ impl Ui for Dock {
 
     fn cancelled(&self) -> bool {
         self.script.cancelled()
+    }
+}
+
+#[test]
+fn the_dock_shows_the_outcome_while_the_tune_report_is_open() {
+    for name in ["FSR 3.1 is faster", "no log"] {
+        let (case, expected) = case(name);
+        let test = install("tune-result", &case.settings);
+        let (stand, display) = stand(case, expected, Box::new(|| {}));
+        let steps = Steps::new(&test.settings(), case.generation, &display);
+        let dock = Dock::default();
+        let runs = auto::run(&dock, &stand, steps, case.target).unwrap();
+        let report = auto::finish(&test.ctx, runs, case.target);
+        let outcome = report.lines[0].english();
+        crate::tune::show_result(&dock, report.lines);
+        assert_eq!(
+            *dock.at_question.lock().unwrap(),
+            Some((outcome, Some(1.0))),
+            "{name}"
+        );
     }
 }
 
