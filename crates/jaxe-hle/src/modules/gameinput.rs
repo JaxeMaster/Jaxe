@@ -488,6 +488,7 @@ mod joined_tests {
         }
         let devices = std::array::from_fn(Device::new);
         let mut state = State {
+            confirm_down: false,
             slots: Default::default(),
             callbacks: vec![Registration {
                 token: 1,
@@ -917,6 +918,119 @@ static HELD_AT_CLOSE: std::sync::Mutex<([u32; PADS], Vec<u8>)> =
     std::sync::Mutex::new(([0; PADS], Vec::new()));
 
 #[cfg(test)]
+pub(crate) fn check_pause_press(mnk: bool, enabled: bool) {
+    let devices = std::array::from_fn(Device::new);
+    let mut state = State {
+        confirm_down: false,
+        slots: Default::default(),
+        callbacks: Vec::new(),
+        pending: Vec::new(),
+        running: Vec::new(),
+    };
+    for source in 0..if mnk { 3 } else { 1 } {
+        let mut pads = [None; PADS];
+        let mut keys = Vec::new();
+        let mut overlay = native_mouse::PadOverlay::default();
+        match source {
+            0 => {
+                pads[0] = Some(PadState {
+                    buttons: A,
+                    ..Default::default()
+                })
+            }
+            1 => keys.push(KeyState {
+                virtual_key: 0x0d,
+                ..Default::default()
+            }),
+            _ => overlay.pad.buttons = A,
+        }
+        let (pads, keys) = menu_input(pads, keys);
+        state.poll(&devices, pads, keys, overlay);
+        let slot = if source == 0 { 0 } else { FALLBACK };
+        let reading = state.slots[slot].history.back().unwrap();
+        let Value::Pad(pad) = &reading.value else {
+            panic!("expected pad")
+        };
+        assert_eq!(pad.buttons & A, if enabled { 0 } else { A });
+        if enabled && let Some(r) = state.slots[KEYBOARD].history.back() {
+            assert!(matches!(&r.value, Value::Keys(keys) if keys.is_empty()));
+        }
+        let (pads, keys) = menu_input([None; PADS], Vec::new());
+        assert_eq!(crate::settings::menu_open(), enabled);
+        state.poll(&devices, pads, keys, Default::default());
+        if enabled {
+            menu_input([None; PADS], Vec::new());
+            menu_input(
+                [None; PADS],
+                vec![KeyState {
+                    virtual_key: 0x1b,
+                    ..Default::default()
+                }],
+            );
+            menu_input([None; PADS], Vec::new());
+            assert!(!crate::settings::menu_open());
+            assert!(!crate::mousehook::confirm_wanted());
+        }
+        let mut moving = [None; PADS];
+        moving[0] = Some(PadState {
+            left_y: 1.0,
+            ..Default::default()
+        });
+        let (pads, keys) = menu_input(moving, Vec::new());
+        state.poll(&devices, pads, keys, Default::default());
+        let latest = state.slots[0].history.back().unwrap();
+        let mut out = PadState::default();
+        assert!(gamepad_state(&**latest, &mut out));
+        assert_eq!(out.left_y, 1.0);
+        assert_eq!(out.buttons, 0);
+    }
+}
+
+/// Exercise the keyboard-to-pad path after both modal flows in the isolated
+/// native slot test. Only the title itself can decide whether to move a player.
+#[cfg(test)]
+pub(crate) fn check_movement_after_prompts() {
+    fn sample(vks: &[u8]) -> PadState {
+        let keys = vks
+            .iter()
+            .map(|&virtual_key| KeyState {
+                virtual_key,
+                ..KeyState::default()
+            })
+            .collect();
+        let (_, keys) = held_at_menu(menu_input([None; PADS], keys));
+        native_mouse::fallback_for_seat(&keys, crate::mousehook::VehicleSeat::None, false)
+    }
+    crate::settings::ask_quit();
+    assert_eq!(sample(&[0x0d]), PadState::default());
+    sample(&[]);
+    assert_eq!(sample(&[0x1b]), PadState::default());
+    sample(&[]);
+    assert!(!crate::settings::menu_open());
+    for end in [0x1b, 0x0d] {
+        sample(&[0x71]);
+        sample(&[]);
+        assert!(crate::settings::menu_open());
+        assert_eq!(sample(b"W"), PadState::default());
+        sample(&[]);
+        assert_eq!(sample(&[end]), PadState::default());
+        assert_eq!(sample(&[end]), PadState::default());
+        sample(&[]);
+        assert!(!crate::settings::menu_open());
+        for (vk, x, y) in [
+            (b'W', 0., 1.),
+            (b'A', -1., 0.),
+            (b'S', 0., -1.),
+            (b'D', 1., 0.),
+        ] {
+            let pad = sample(&[vk]);
+            assert_eq!((pad.left_x, pad.left_y), (x, y));
+            assert_eq!(sample(&[]), PadState::default());
+        }
+    }
+}
+
+#[cfg(test)]
 mod held_at_close_tests {
     use super::*;
 
@@ -1170,6 +1284,7 @@ struct Slot {
 }
 
 struct State {
+    confirm_down: bool,
     slots: [Slot; DEVICES],
     callbacks: Vec<Registration>,
     /// Asynchronous enumerations, delivered by the next poll.
@@ -1226,6 +1341,7 @@ impl Hub {
             rumble: [const { AtomicU64::new(0) }; PADS],
             source: Mutex::new((source, prompts::Activity::default())),
             state: Mutex::new(State {
+                confirm_down: false,
                 slots: Default::default(),
                 callbacks: Vec::new(),
                 pending: Vec::new(),
@@ -1460,6 +1576,16 @@ impl State {
                 overlay.rt_override,
             );
         }
+        // This is the first point where the mouse click, typed bindings and
+        // physical controller share a single A button. Keep the matching key
+        // out of the separate keyboard reading too.
+        let mut keys = keys;
+        let down = pad.buttons & A != 0;
+        if down && !self.confirm_down && !confirm && crate::mousehook::take_pause_quit() {
+            pad = PadState::default();
+            keys.clear();
+        }
+        self.confirm_down = down;
         if confirm {
             pad.buttons |= A;
         }

@@ -76,6 +76,9 @@ Press **F10** on the keyboard or press **View + Menu** on a controller. Use **Ta
 
 **LB + RB + View** opens **Quick** directly. Load a saved picture preset, [bookmark a scene](#benchmark-a-favorite-spot) or check your session and lifetime playtime. Quick also shows the achievement IDs the game has reported locally. These records stay on this PC.
 
+- **Label a save slot.** In **Controls → Save slot labels**, press **Enter**, browse with the arrows and press **F2**. Type up to 16 letters, numbers, spaces or underscores. **Enter** saves the label, **Esc** cancels, and saving an empty label clears it. Labels follow the slot across overwrites. Jaxe keeps them in `slot-labels.ini` beside `settings.ini`. With experimental `JAXE_NATIVE_SAVE_LABELS=1`, the native list can show manual slot names alongside mission titles. Move the highlight to a manual save, press **F2** and check the slot ID and title before confirming. Reopen the list to refresh it. The F10 editor also works when the native Load screen cannot identify a manual slot.
+- **Adjust the field of view.** In **Picture → Camera field of view**, drag the bar or press **Enter** and use the arrows. **Enter** saves and **Esc** cancels. The range is 0.80× to 2.00× in 0.05× steps. For live preview on supported builds, start the game with an explicit scale such as 1.00×. **Delete** outside edit mode restores the ultrawide default.
+- **Quit from the pause menu.** Choose **Quit to Desktop** in place of Store. Release the selection button, then press **Enter** or **A** to quit, or **Esc** or **B** to stay. Set `JAXE_STORE_QUIT=0` to keep Store.
 - **Save a look.** Set up the **Picture** page, then open **Controls → Graphics profiles** and save to one of three slots. Highlight a saved slot, press **F2** to name it and **Enter** to confirm. Try a preset for driving and another for screenshots. Saving over a slot keeps its name.
 - **Arrange the overlay.** Under **HUD**, select a readout. Use **Ctrl+arrows** to move it in 5% steps, **Ctrl+plus/minus** to resize it from 50% to 200% and **Ctrl+Home** to dock it. The full and compact panels remember the layout in `hud.ini`. The strip and FPS-only modes have fixed layouts.
 - **Find a setting.** Press **Ctrl+F**, type a word or setting key and press **F3** for the next match. **Enter** ends the search on that row. **Ctrl+Backspace** asks to reset the current page. **Esc** cancels. Searches and preset names accept up to 16 Latin letters, digits, spaces or underscores.
@@ -94,6 +97,7 @@ In the launcher, <kbd>Ctrl</kbd> + <kbd>F</kbd> searches all settings and <kbd>F
 | <kbd>Shift</kbd> + <kbd>2</kbd> | Copy the current frame to the clipboard, including visible panels. |
 | <kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>2</kbd> | Save a full output-resolution PNG to `screenshots` in the launcher directory. Set `JAXE_SCREENSHOTS` to choose another folder. |
 | <kbd>V</kbd> | Cycle camera distances. Tap once in first person to return to third person. |
+| <kbd>F8</kbd> | With native mouse controls, cycle driving camera auto-centering through Auto (1.5 s), Off and On. The new mode appears for two seconds. |
 | <kbd>F11</kbd> | Toggle mouse capture. |
 | <kbd>Alt</kbd> + <kbd>Enter</kbd> | Switch between windowed and fullscreen. |
 | <kbd>Insert</kbd> | Open VISE in single-player. [Custom bindings](#mods-and-multiplayer) take priority. |

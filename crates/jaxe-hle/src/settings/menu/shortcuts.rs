@@ -5,6 +5,7 @@ use jaxe_core::i18n::text;
 enum Prompt {
     Search,
     Rename(usize),
+    Slot(usize),
     Reset,
 }
 
@@ -13,6 +14,12 @@ pub(super) struct Input {
     previous: Vec<u8>,
     prompt: Option<Prompt>,
     query: String,
+}
+
+impl Input {
+    pub(super) fn prompt_active(&self) -> bool {
+        self.prompt.is_some()
+    }
 }
 
 pub(super) fn layout(value: &str) -> Option<[u32; 3]> {
@@ -165,6 +172,14 @@ fn adjust(s: &mut State, key: u8) -> bool {
     true
 }
 
+pub(super) fn slot_prompt(s: &mut State, i: usize, keys: &[u8]) {
+    let input = &mut s.menu.shortcuts;
+    input.previous = keys.to_vec();
+    input.prompt = Some(Prompt::Slot(i));
+    input.query = s.menu.labels.label(i).to_owned();
+    s.menu.note = Some(format!("F2  {}  Enter / Esc", input.query));
+}
+
 /// Consume keyboard edges only. Holding Enter after a prompt must not activate a row.
 pub(super) fn handle(s: &mut State, keys: &[u8]) -> bool {
     let input = &mut s.menu.shortcuts;
@@ -188,6 +203,12 @@ pub(super) fn handle(s: &mut State, keys: &[u8]) -> bool {
             s.menu.note = match prompt {
                 Prompt::Reset => Some(reset(s)),
                 Prompt::Rename(slot) => Some(rename(s, slot, &s.menu.shortcuts.query)),
+                Prompt::Slot(i) => s
+                    .menu
+                    .labels
+                    .rename(i, &input.query)
+                    .err()
+                    .map(|e| e.to_string()),
                 Prompt::Search => None,
             };
         } else if !matches!(prompt, Prompt::Reset) {
@@ -211,6 +232,12 @@ pub(super) fn handle(s: &mut State, keys: &[u8]) -> bool {
                 _ => format!("F2  {}  Enter / Esc", s.menu.shortcuts.query),
             });
         }
+    } else if key == 0x71
+        && page == TAB_CONTROLS
+        && control_rows().get(s.menu.cursor[page]) == Some(&ControlRow::SaveSlots)
+        && let Some(i) = s.menu.edit
+    {
+        slot_prompt(s, i, keys);
     } else if key == 0x71
         && page == TAB_CONTROLS
         && control_rows().get(s.menu.cursor[page]) == Some(&ControlRow::Profiles)
@@ -245,7 +272,17 @@ pub(super) fn handle(s: &mut State, keys: &[u8]) -> bool {
     } else if page != TAB_HUD || !adjust(s, key) {
         return false;
     }
-    show(s);
+    if s.menu.native_prompt && !s.menu.shortcuts.prompt_active() {
+        let error = s.menu.note.take();
+        close(s);
+        if let Some(message) = error {
+            overlay::flash(&message);
+        } else if key == 0x0d {
+            overlay::flash(text("menu.slots.refresh"));
+        }
+    } else {
+        show(s);
+    }
     true
 }
 
