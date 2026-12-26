@@ -118,7 +118,7 @@ fn legacy_road_identity_rejects_live_lane_translations() {
 
 // Run in a fresh process for each mode, sharing only a disposable cache.
 #[test]
-#[ignore = "requires D3D12 and a private RX 6000 cache fixture, see release/RX6000.md"]
+#[ignore = "requires D3D12 and a private RX 6000 cache fixture"]
 fn live_lane_cache_hit_matches_fresh_translation() {
     use jaxe_shader::emit;
     let input = std::fs::read(std::env::var_os("JAXE_TEST_RX6000_PIXEL").unwrap()).unwrap();

@@ -65,6 +65,8 @@ For a request for changes or a hold for verification, check the user's authoriza
 - Skip duplicate feedback. When material new evidence changes an existing review, add a short follow-up explaining what changed, what still blocks the PR and how to verify it. Verify and link the new or existing feedback.
 - If authorized to convert, move a held, ready PR to draft even when its feedback already exists. Skip the conversion if already a draft. Verify the open state, draft flag and reviewed head with `gh pr view $number -R JaxeMaster/Jaxe --json url,state,isDraft,headRefOid`. Report failed or unverified actions. Leave PRs with only nonblocking suggestions alone.
 
+After a merge, recheck related open PRs for conflicts and changed dependencies. Verify a direct feedback link for every hold and new blocker. Where authorized, send a short follow-up if earlier feedback no longer covers the problem. Include the affected files, what changed and the smallest retest. Check GitHub before retrying an uncertain post.
+
 ## Name new work
 
 - Choose `fix/`, `perf/`, `feat/`, `test/`, `docs/`, `refactor/`, `build/` or `chore/` and a short lowercase hyphenated description such as `fix/restore-saved-frame-cap`. Reserve `perf/` for an optimization hypothesis with a measurement plan. Preserve existing published branch names.
@@ -118,6 +120,8 @@ if ($LASTEXITCODE) { throw 'Correct the PR evidence and rerun the check' }
 Omit `--head` only for a local draft. The checker validates structure, common Jaxe closing references and the recorded revision. It cannot verify results or review code. Read the actual evidence and attachments. If the head changes, recheck the change before updating the recorded SHA.
 
 ## Updates and publication
+
+For a release or packaging PR, follow [the release scan procedure](../../../docs/release-scans.md). Preserve scan evidence. A reviewed false positive does not block a release. Hold for credible threats or incomplete checks, even after a merge.
 
 - For authorized updates, verify each finding against the current code. Fix the cause, rerun affected checks and answer with evidence. Re-read the head and CI after a push. Never approve, resolve others' threads, force-push or merge merely to clear the queue.
 - Before a requested publication, check identity, head owner, base, SHA, staged diff and existing PRs again. Prefer an explicit target, base, fork head and `--body-file`. A local draft differs from an externally visible GitHub draft. Reconcile ambiguous writes by querying the branch before retrying.

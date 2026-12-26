@@ -37,6 +37,6 @@ Explain each score briefly. Distinguish the reviewer's hardware from the intende
 
 Lead with the strongest opportunity. Return a table sorted by potential with rank, linked PR, potential out of 10, reported FPS delta or other relevant metric, and verdict. State the reason and smallest next check for each hold. Give the top candidate's before and after figures, practical impact and worst tradeoff. Mark unsupported results unverified.
 
-Follow the [held PR procedure](../jaxe-pr/SKILL.md#held-pr-feedback) only within the user's authorization. Include verified feedback links, draft changes and any failed actions. Keep ratings and private evidence out of contributor feedback.
+Follow the [held PR procedure](../jaxe-pr/SKILL.md#held-pr-feedback) only within the user's authorization. When standing instructions authorize feedback, post it by default on each hold, including existing drafts. Verify that every hold has a direct feedback link on the current findings. Recheck related PRs after a merge. Include draft changes and any failed actions. Keep ratings and private evidence out of contributor feedback.
 
 Report what actually ran and what remains untested. If the user keeps a private review log, update it with the ranking, revision pairs, results, uncertainties, rollback and retest steps. Preserve prior decisions and link the report. For read-only requests, return the findings in chat.

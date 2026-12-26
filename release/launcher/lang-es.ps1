@@ -254,6 +254,9 @@ tooldesc.Cache Storage|Mide cada cach\u00e9 y env\u00eda un grupo a la papelera.
 tool.Delete Mod|Eliminar mod
 tooldesc.Delete Mod|Env\u00eda un DLL o ASI a la Papelera. Elimina los mods de la comunidad desde Mods.
 btn.deleteMod|Eliminar
+msg.compileCanceled|Se cancel\u00f3 la compilaci\u00f3n de sombreadores. El compilador no se inici\u00f3.
+msg.retiredRadioBusy|No se pudieron eliminar los archivos anteriores de Spotify Radio. Cierra los programas que usan la carpeta de Jaxe y vuelve a intentarlo.
+msg.addonBlocked|Windows bloque\u00f3 {0} ({1}). Las descargas autom\u00e1ticas de este mod est\u00e1n en pausa. Mant\u00e9n activa la protecci\u00f3n y consulta el historial del antivirus.
 msg.deleteAddon|\u00bfDesactivar {0} y eliminar sus archivos instalados?
 msg.closeModGame|Cierra el juego primero.
 msg.noModFiles|No hay mods DLL ni ASI.
@@ -275,6 +278,9 @@ msg.shaderStall|Sin progreso durante 60 segundos. Usa {0} para reintentar. Si vu
 msg.waitGpuUpdate|Espera a que termine la comprobaci\u00f3n de la GPU y vuelve a intentarlo para actualizar el motor.
 msg.benchSave|Prueba detenida. No se pudo preparar la partida SARC0015. Extrae el paquete completo con bench/save en una carpeta con permisos de escritura y comprueba la carpeta del juego.
 msg.viseMultiplayer|Se omiti\u00f3 VISE porque falta el archivo de compatibilidad multijugador. Desactiva el multijugador o restaura la versi\u00f3n completa de Jaxe para usar el men\u00fa.
+msg.viseBusy|No se pudo quitar VISE para el multijugador. Cierra los programas que usan sus archivos y vuelve a intentarlo.
+msg.visePatchMismatch|Esta versi\u00f3n de VISE no tiene un parche multijugador compatible. Desactiva el multijugador para usar el men\u00fa.
+msg.viseMinimum|Se requiere VISE {0} o posterior. Actualiza VISE en Herramientas.
 msg.viseConflict|Se omiti\u00f3 VISE. Jaxe no pudo verificar bin\\{0} y lo dej\u00f3 intacto. Si pertenece a otro mod, desactiva VISE o mueve el archivo fuera de bin antes de usar VISE.
 msg.shaderOffer|Han cambiado los ajustes de shaders. \u00bfQuieres preparar ahora los shaders conocidos para reducir los tirones? Si lo omites, el juego los preparar\u00e1 cuando los necesite.
 msg.shaderReset|Se ha guardado toda la cach\u00e9 en {0}. El juego la reconstruir\u00e1 seg\u00fan sea necesario. El pr\u00f3ximo inicio puede tardar m\u00e1s.

@@ -254,6 +254,9 @@ tooldesc.Cache Storage|Veja os tamanhos e envie um grupo para a lixeira.
 tool.Delete Mod|Excluir mod
 tooldesc.Delete Mod|Envie um arquivo DLL ou ASI para a Lixeira. Exclua mods da comunidade em Mods.
 btn.deleteMod|Excluir
+msg.compileCanceled|A compila\u00e7\u00e3o de shaders foi cancelada. O compilador n\u00e3o foi iniciado.
+msg.retiredRadioBusy|N\u00e3o foi poss\u00edvel remover os arquivos anteriores do Spotify Radio. Feche os programas que usam a pasta do Jaxe e tente novamente.
+msg.addonBlocked|O Windows bloqueou {0} ({1}). Os downloads autom\u00e1ticos deste mod est\u00e3o pausados. Mantenha a prote\u00e7\u00e3o ativa e consulte o hist\u00f3rico do antiv\u00edrus.
 msg.deleteAddon|Desativar {0} e excluir os arquivos instalados?
 msg.closeModGame|Feche o jogo primeiro.
 msg.noModFiles|Nenhum mod DLL ou ASI encontrado.
@@ -275,6 +278,9 @@ msg.shaderStall|Nenhum progresso por 60 segundos. Use {0} para tentar de novo. S
 msg.waitGpuUpdate|Aguarde a conclus\u00e3o da verifica\u00e7\u00e3o da GPU e tente novamente para atualizar o motor.
 msg.benchSave|Teste interrompido. N\u00e3o foi poss\u00edvel preparar o save SARC0015. Extraia o pacote completo com bench/save para uma pasta com permiss\u00e3o de grava\u00e7\u00e3o e confira a pasta do jogo.
 msg.viseMultiplayer|O VISE foi ignorado porque falta o arquivo de compatibilidade multijogador. Desative o multijogador ou restaure a vers\u00e3o completa do Jaxe para usar o menu.
+msg.viseBusy|N\u00e3o foi poss\u00edvel remover o VISE para o multijogador. Feche os programas que usam esses arquivos e tente novamente.
+msg.visePatchMismatch|Esta vers\u00e3o do VISE n\u00e3o tem um patch multijogador compat\u00edvel. Desative o multijogador para usar o menu.
+msg.viseMinimum|Requer VISE {0} ou posterior. Atualize o VISE em Ferramentas.
 msg.viseConflict|O VISE foi ignorado. O Jaxe n\u00e3o conseguiu verificar bin\\{0} e manteve o arquivo intacto. Se ele pertence a outro mod, desative o VISE ou mova o arquivo para fora de bin antes de usar o VISE.
 msg.shaderOffer|As configura\u00e7\u00f5es de shaders mudaram. Preparar os shaders conhecidos agora para reduzir engasgos? Se voc\u00ea pular esta etapa, o jogo vai prepar\u00e1-los conforme necess\u00e1rio.
 msg.shaderReset|Todo o cache foi movido para {0}. O jogo vai recri\u00e1-lo conforme necess\u00e1rio. A pr\u00f3xima inicializa\u00e7\u00e3o pode demorar mais.

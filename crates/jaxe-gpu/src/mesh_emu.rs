@@ -14,7 +14,10 @@ pub(crate) mod pairs;
 
 pub(crate) struct Scratch {
     pub time_passes: bool,
-    pub paired: bool,
+    second: OnceLock<Option<ID3D12Resource>>,
+    output_bytes: u32,
+    max_groups: u32,
+    pub chunks: u32,
     pub output: ID3D12Resource,
     pub indirect: ID3D12Resource,
     pub prep: (ID3D12RootSignature, ID3D12PipelineState),
@@ -22,20 +25,77 @@ pub(crate) struct Scratch {
     pub draw: ID3D12CommandSignature,
 }
 const BYTES: u32 = 32 << 20;
-// Dispatch at 0, draw at 16, followed by one u32 local group ID per
-// emitted group. Both consumers only read this buffer after preparation.
-pub(crate) const MAP_OFFSET: u64 = 32;
+// Each chunk has a dispatch at 0 and a draw at 16. The optional
+// per-group ID map follows all command records.
+pub(crate) const ARG_BYTES: u64 = 32;
 const MAX_GROUPS: u32 = 4096;
+const MAX_CHUNKS: u32 = 64;
+
+fn parse_chunks(value: Option<&str>) -> u32 {
+    value
+        .and_then(|v| v.trim().parse::<u32>().ok())
+        .filter(|n| (1..=MAX_CHUNKS).contains(n))
+        .unwrap_or(2)
+}
+
+pub(crate) fn chunks() -> u32 {
+    static COUNT: OnceLock<u32> = OnceLock::new();
+    *COUNT.get_or_init(|| {
+        let n = parse_chunks(std::env::var("JAXE_POLARIS_MESH_CHUNKS").ok().as_deref());
+        tracing::info!(chunks = n, "Polaris indirect mesh scratch");
+        n
+    })
+}
+
+#[test]
+fn indirect_continuation_defaults_to_two_and_is_bounded() {
+    for v in [None, Some("0"), Some("65"), Some("auto"), Some("-1")] {
+        assert_eq!(parse_chunks(v), 2);
+    }
+    assert_eq!(parse_chunks(Some("1")), 1);
+    assert_eq!(parse_chunks(Some("2")), 2);
+    assert_eq!(parse_chunks(Some("64")), 64);
+}
+
 impl Scratch {
     fn new(h: &Host) -> Option<Self> {
-        // Keep the full serial capacity in each half. Allocation failure
-        // leaves both direct and indirect work on the original path.
-        let pair = (pairs::mode() == pairs::Mode::Execute)
-            .then(|| h.uav_buffer(Pool::Bind, u64::from(BYTES) * 2))
-            .flatten();
-        let output = pair.or_else(|| h.uav_buffer(Pool::Bind, u64::from(BYTES)))?;
-        let indirect = h.uav_buffer(Pool::Bind, MAP_OFFSET + u64::from(MAX_GROUPS) * 4)?;
-        Self::with_buffers(&h.device, output, indirect)
+        let requested = chunks();
+        // Pack two chunks into one dispatch when possible. Keep the
+        // narrow path on allocation failure, reusing it for continuation.
+        let wide = requested == 2;
+        let output = wide.then(|| h.uav_buffer(Pool::Bind, u64::from(BYTES) * 2))
+            .flatten().or_else(|| h.uav_buffer(Pool::Bind, u64::from(BYTES)))?;
+        let size = (ARG_BYTES + u64::from(MAX_GROUPS) * 4) * u64::from(requested);
+        let indirect = h.uav_buffer(Pool::Bind, size)?;
+        let mut scratch = Self::with_buffers(&h.device, output, indirect)?;
+        scratch.chunks = requested;
+        if wide && scratch.output_bytes >= BYTES * 2 {
+            scratch.max_groups = MAX_GROUPS * 2;
+            scratch.chunks = 1;
+        }
+        tracing::info!(
+            bytes = scratch.output_bytes,
+            groups = scratch.max_groups,
+            passes = scratch.chunks,
+            "Polaris mesh scratch ready"
+        );
+        Some(scratch)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_test_pair_output(&self, second: ID3D12Resource) {
+        assert!(self.second.set(Some(second)).is_ok());
+    }
+
+    /// Keep a second output only when an eligible pair actually arrives.
+    /// If either draw needs multiple passes, replay both serially in order.
+    pub(crate) fn pair_output(&self) -> Option<&ID3D12Resource> {
+        if self.chunks != 1 {
+            return None;
+        }
+        self.second.get_or_init(|| {
+            host()?.uav_buffer(Pool::Bind, u64::from(self.output_bytes))
+        }).as_ref()
     }
 
     pub(crate) fn with_buffers(
@@ -43,14 +103,18 @@ impl Scratch {
         output: ID3D12Resource,
         indirect: ID3D12Resource,
     ) -> Option<Self> {
-        // SAFETY: the two live buffers are owned by the scratch object.
-        let paired = unsafe {
-            output.GetDesc().Width >= u64::from(BYTES) * 2 && indirect.GetDesc().Width >= 64
-        };
+        // SAFETY: scratch owns both buffers for its lifetime.
+        let output_bytes = u32::try_from(unsafe { output.GetDesc() }.Width).ok()?;
+        if unsafe { indirect.GetDesc() }.Width < 2 * ARG_BYTES {
+            return None;
+        }
         Some(Self {
             time_passes: std::env::var("JAXE_POLARIS_TIMES").as_deref() == Ok("1")
                 && crate::cardzones::draws_by_pipeline(),
-            paired,
+            second: OnceLock::new(),
+            output_bytes,
+            max_groups: MAX_GROUPS,
+            chunks: 1,
             output,
             indirect,
             prep: create_prep_pipeline(device)?,
@@ -68,7 +132,7 @@ impl Scratch {
         SCRATCH.get_or_init(|| Self::new(host()?)).as_ref()
     }
     pub fn capacity(&self, bytes: u32) -> u32 {
-        BYTES.checked_div(bytes).unwrap_or(0).min(MAX_GROUPS)
+        self.output_bytes.checked_div(bytes).unwrap_or(0).min(self.max_groups)
     }
 }
 pub(crate) fn safe_indirect_count(available: u64, stride: u32, max: u32, offset: u32) -> u32 {
@@ -94,44 +158,50 @@ cbuffer PrepArgs : register(b0) {
     uint args_offset;
     uint count_offset;
     uint has_count_buf;
-    uint dispatch_arg_offset;
+    uint extra_chunks;
 };
 
 ByteAddressBuffer args_buf  : register(t0);
 ByteAddressBuffer count_buf : register(t1);
 RWByteAddressBuffer out_ind : register(u0);
 
+// A single dispatch prepares every chunk. Completely overwrite even
+// unused commands, since the scratch is reused across calls.
+void commands(uint total) {
+    for (uint i = 0; i <= extra_chunks; ++i) {
+        uint n = min(total, group_cap);
+        out_ind.Store3(i * 32, uint3(n, 1, 1));
+        out_ind.Store4(i * 32 + 16, uint4(n * max_primitives * 3, 1, 0, 0));
+        total -= n;
+    }
+}
+
 [numthreads(1, 1, 1)]
 void main() {
-    // Fast path for single-record indirect mesh dispatches without a count
-    // buffer (nearly 100% of GTA VI's indirect mesh draws): no loop and no
-    // slot map writes. The mesh CS uses local_group directly (base_group = 0).
+    // The single-record path adds the chunk base in the mesh CS.
     if (max_cmds == 1u && has_count_buf == 0u) {
-        uint gx = args_buf.Load(args_offset + dispatch_arg_offset);
-        uint emitted = (gx > 0u && gx <= 65535u) ? min(gx, group_cap) : 0u;
-        out_ind.Store3(0, uint3(emitted, 1, 1));
-        out_ind.Store4(16, uint4(emitted * max_primitives * 3, 1, 0, 0));
+        uint gx = args_buf.Load(args_offset);
+        commands(gx <= 65535u ? gx : 0u);
         return;
     }
     uint num_cmds = min(max_cmds, 4096u);
     if (has_count_buf != 0) {
-        uint c = count_buf.Load(count_offset);
-        if (c < num_cmds) num_cmds = c;
+        num_cmds = min(num_cmds, count_buf.Load(count_offset));
     }
+    uint limit = group_cap * (extra_chunks + 1);
+    uint map_offset = 32 * (extra_chunks + 1);
     uint emitted = 0;
-    for (uint i = 0; i < num_cmds && emitted < group_cap; ++i) {
-        uint base = args_offset + i * stride_bytes + dispatch_arg_offset;
-        // The console supplies only X for indirect mesh dispatches; unfilled
-        // slots can hold X > 65535 (see indirect.rs).
-        uint gx = args_buf.Load(base);
+    for (uint i = 0; i < num_cmds && emitted < limit; ++i) {
+        // Only X is supplied. Unfilled records can contain garbage.
+        uint gx = args_buf.Load(args_offset + i * stride_bytes);
         if (gx == 0 || gx > 65535u) continue;
-        for (uint g = 0; g < gx && emitted < group_cap; ++g) {
-            out_ind.Store(32 + emitted * 4, g);
+        // A record can straddle chunks. Only a new record resets g.
+        for (uint g = 0; g < gx && emitted < limit; ++g) {
+            out_ind.Store(map_offset + emitted * 4, g);
             emitted++;
         }
     }
-    out_ind.Store3(0, uint3(emitted, 1, 1));
-    out_ind.Store4(16, uint4(emitted * max_primitives * 3, 1, 0, 0));
+    commands(emitted);
 }
 "#;
 pub(crate) fn create_prep_pipeline(
@@ -274,4 +344,23 @@ fn create_command_signature(
     // SAFETY: `desc` has 1 non-root-constant indirect argument, so root signature is null.
     unsafe { device.CreateCommandSignature(&desc, None::<&ID3D12RootSignature>, &mut sig) }.ok()?;
     sig
+}
+
+#[test]
+#[ignore = "isolated forced legacy D3D12 device with the default Polaris settings"]
+fn polaris_defaults_enable_full_dispatch_and_lazy_pairing() {
+    let h = host().unwrap();
+    assert!(crate::barriers::legacy::enabled());
+    assert_eq!(pairs::mode(), pairs::Mode::Execute);
+    let s = Scratch::get().unwrap();
+    assert_eq!(s.capacity(8192), 8192);
+    assert_eq!(s.chunks, 1);
+    assert!(s.second.get().is_none());
+    let second = s.pair_output().expect("second output on demand");
+    // SAFETY: both resources belong to process-lifetime scratch.
+    unsafe {
+        assert_ne!(second.GetGPUVirtualAddress(), s.output.GetGPUVirtualAddress());
+        assert_eq!(second.GetDesc().Width, s.output.GetDesc().Width);
+    }
+    assert_eq!(h.log_messages(), None);
 }
