@@ -182,7 +182,12 @@ fn newest(web: &dyn Web, m: &Mod) -> Result<Offer, Text> {
 
 /// `Install-Addon`: installs a mod, or its newer release. The inner error is why not. An installed copy stays when
 /// anything fails. `pinned` takes the release Jaxe was tested with, where there is one.
-fn install(base: &Base, ui: &dyn Ui, m: &'static Mod, pinned: bool) -> Done<Result<(), Text>> {
+pub(super) fn install(
+    base: &Base,
+    ui: &dyn Ui,
+    m: &'static Mod,
+    pinned: bool,
+) -> Done<Result<(), Text>> {
     let mut packed = None;
     let offer = if let Some(pin) = m.pin.as_ref().filter(|_| pinned) {
         let zip = base

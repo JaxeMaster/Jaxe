@@ -584,3 +584,46 @@ fn opening_the_launcher_takes_away_what_only_older_versions_used() {
     ];
     assert_eq!(left, mine);
 }
+
+#[test]
+fn the_bundled_spotify_zip_needs_its_own_checksum() {
+    // The installer keeps a static catalogue entry while its download worker runs.
+    static SPOTIFY: std::sync::OnceLock<super::super::pins::Mod> = std::sync::OnceLock::new();
+    let place = Place::new("spotify");
+    let base = place.base();
+    let pages = Pages {
+        dir: base.root.join("preinstalled"),
+        ..Pages::default()
+    };
+    let zip = "AddSpotify.zip";
+    let good = &[
+        ("engine/mods/ViceHook.dll", "hook"),
+        ("engine/mods/SpotifyRadio.ini", "settings"),
+    ];
+    let packed = pages.zip(zip, good);
+    let original = fs::read(pages.dir.join(zip)).unwrap();
+    let m = SPOTIFY.get_or_init(|| {
+        let all: super::super::pins::Pins =
+            serde_json::from_str(include_str!("../../../../schema/addons.json")).unwrap();
+        let mut m = all
+            .mods
+            .into_iter()
+            .find(|m| m.key == "AddSpotify")
+            .unwrap();
+        let pin = m.pin.as_mut().unwrap();
+        pin.packed = packed;
+        m
+    });
+    let ui = Script::default();
+    pages.zip(zip, &[("engine/mods/ViceHook.dll", "other")]);
+    let failure = catalog::install(&base, &ui, m, true).unwrap().unwrap_err();
+    assert_eq!(failure.key, "addons.why.checksum");
+    assert!(!catalog::is_there(&base, m));
+
+    fs::write(pages.dir.join(zip), original).unwrap();
+    catalog::install(&base, &ui, m, true).unwrap().unwrap();
+    assert_eq!(catalog::version(&base, m), m.pin.as_ref().unwrap().tag);
+    let files = content(&catalog::dir(&base, m).join("files/bin/mods"));
+    assert_eq!(files["ViceHook.dll"], "hook");
+    assert_eq!(files["SpotifyRadio.ini"], "settings");
+}
