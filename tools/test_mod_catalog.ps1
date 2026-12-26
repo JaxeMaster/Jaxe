@@ -48,9 +48,56 @@ try {
     }
     $dll = "$Root\mods\phonemod-v1.dll"; $ini = "$Root\mods\pandamart.ini"
     Write-Fixture $dll 'by hand'; Write-Fixture "$Root\mods\other.dll" 'player'
-    $script:release = New-Release 'v1' @{ 'mods\phonemod-v1.dll' = 'one'; 'mods\pandamart.ini' = 'defaults'; 'README.txt' = 'no' }
+    $script:release = New-Release 'contract1' @{ 'pack\2 - The Contractor\scripts\fixture.luau' = 'original' }
     [void](Set-Addons $s $true)
     Assert ($script:checks -eq 0 -and [IO.File]::ReadAllText($dll) -eq 'by hand') 'off: nothing fetched or touched'
+    # Fail the verification read after a harmless local ZIP has reached staging.
+    $s.AddContractor = 'On'
+    $script:denials = 0
+    & {
+        function Get-FileHash {
+            $script:denials++
+            throw [IO.IOException]::new('Synthetic security block', 0x800700E1)
+        }
+        Update-Addon 'AddContractor'
+        $script:firstNotice = $script:notice
+        [void](Set-Addons $s $true)
+        $script:pausedAddonDownloads = @{} # fresh launcher, same folder
+        [void](Set-Addons $s $true)
+    }
+    Assert (!(Get-AddonVersion 'AddContractor') -and !(Get-ChildItem $AddonDir -Filter 'AddContractor.new-*')) 'blocked first install leaves no staged content'
+    Assert ($script:denials -eq 1) "no automatic retries after a security block (attempts = $script:denials)"
+    Assert ($script:firstNotice -match 'The Contractor' -and $script:firstNotice -match 'contract1.zip' -and $script:firstNotice -notmatch '\.new-') 'block identifies the mod and upstream asset'
+    Update-Addon 'AddContractor'
+    [void](Set-Addons $s $true)
+    Assert ([IO.File]::ReadAllText("$Bin\scripts\fixture.luau") -eq 'original') 'working manual install deploys on Play'
+    $script:release = New-Release 'contract2' @{ 'pack\2 - The Contractor\scripts\fixture.luau' = 'new' }
+    $s.AddAutoUpdate = 'On'
+    [IO.File]::SetLastWriteTimeUtc("$AddonDir\AddContractor\checked.txt", [DateTime]::UtcNow.AddHours(-7))
+    & {
+        function Get-FileHash {
+            $script:denials++
+            throw [IO.IOException]::new('Synthetic security removal', 0x800700E2)
+        }
+        [void](Set-Addons $s $true)
+        $script:updateNotice = $script:notice
+        [void](Set-Addons $s $true)
+    }
+    Assert ($script:denials -eq 2 -and $script:updateNotice -match 'contract2.zip') 'blocked automatic update warns once and pauses retries'
+    Assert ((Get-AddonVersion 'AddContractor') -eq 'contract1' -and [IO.File]::ReadAllText("$Bin\scripts\fixture.luau") -eq 'original') 'block leaves the installed version intact'
+    Update-Addon 'AddContractor'
+    Assert ((Get-AddonVersion 'AddContractor') -eq 'contract2' -and !(Test-Path "$AddonDir\AddContractor\jaxe-blocked-download.txt")) 'successful manual update clears the pause'
+    $script:release = New-Release 'contract3' @{ 'pack\2 - The Contractor\scripts\fixture.luau' = 'third' }
+    [IO.File]::SetLastWriteTimeUtc("$AddonDir\AddContractor\checked.txt", [DateTime]::UtcNow.AddHours(-7))
+    $url = $script:release.Url
+    $script:release.Url = ([uri]"$Root\missing.zip").AbsoluteUri
+    [void](Set-Addons $s $true)
+    Assert ((Get-AddonVersion 'AddContractor') -eq 'contract2') 'missing download keeps current mod'
+    $script:release.Url = $url
+    [void](Set-Addons $s $true)
+    Assert ((Get-AddonVersion 'AddContractor') -eq 'contract3') 'ordinary download failure still retries'
+    $s.AddAutoUpdate = 'Off'; $s.AddContractor = 'Off'
+    $script:release = New-Release 'v1' @{ 'mods\phonemod-v1.dll' = 'one'; 'mods\pandamart.ini' = 'defaults'; 'README.txt' = 'no' }
     $s.AddPandaMart = 'On'; [void](Set-Addons $s $false)
     Assert ([IO.File]::ReadAllText($dll) -eq 'one' -and !(Test-Path "$Root\mods\README.txt")) 'on: installed without VISE'
     Assert ([IO.File]::ReadAllText("$AddonDir\AddPandaMart\yours\mods\phonemod-v1.dll") -eq 'by hand') 'a copy installed by hand is kept aside'
@@ -61,6 +108,7 @@ try {
     $script:release = New-Release 'v2' @{ 'mods\phonemod-v2.dll' = 'two'; 'mods\pandamart.ini' = 'new defaults' }
     [void](Set-Addons $s $true)
     Assert ((Test-Path $dll) -and $script:checks -eq $before) 'no automatic update while its toggle is off'
+    $script:activeViseVersion = [version]'0.9.8'
     $s.AddAutoUpdate = 'On'; [IO.File]::SetLastWriteTimeUtc("$AddonDir\AddPandaMart\checked.txt", [DateTime]::UtcNow.AddHours(-7))
     [void](Set-Addons $s $true)
     Assert ((Test-Path "$Root\mods\phonemod-v2.dll") -and !(Test-Path $dll) -and [IO.File]::ReadAllText($ini) -eq 'player settings') 'automatic update replaces the old version'
@@ -91,6 +139,66 @@ try {
     Assert (!(Get-AddonVersion 'AddSpotify') -and !$script:notice) 'Spotify Radio stays out quietly without Spotify'
     $s._Bench = '1'; [void](Set-Addons $s $false)
     Assert (!(Test-Path "$Root\mods\phonemod-v2.dll") -and (Test-Path "$Root\mods\other.dll")) 'benchmark runs without them, own mods stay'
+    $s.Remove('_Bench')
+    $s.AddAutoUpdate = 'Off'
+    $s.AddPandaMart = 'On'
+    $script:release = New-Release 'v8' @{
+        'plugins\phonemod.asi' = 'plugin'
+        'plugins\pandamart.ini' = 'defaults'
+        'plugins\catalog\buildings\1.png' = 'picture'
+        'README.txt' = 'skip'
+    }
+    $s.AddAutoUpdate = 'On'
+    [IO.File]::SetLastWriteTimeUtc("$AddonDir\AddPandaMart\checked.txt", [DateTime]::UtcNow.AddHours(-7))
+    [void](Set-Addons $s $false)
+    Assert ((Get-AddonVersion 'AddPandaMart') -eq 'v2') 'no automatic switch away from a working legacy mod without VISE'
+    $s.AddAutoUpdate = 'Off'
+    Update-Addon 'AddPandaMart'
+    Assert ((Get-AddonVersion 'AddPandaMart') -eq 'v8') 'PandaMart v8 installs from plugins'
+    $plugin = "$Bin\plugins\phonemod.asi"
+    $script:activeViseVersion = [version]'0.9.7'
+    [void](Set-Addons $s $true)
+    Assert (!(Test-Path $plugin) -and $script:notice -match '0.9.8') 'old VISE leaves PandaMart out'
+    $script:activeViseVersion = [version]'0.9.10'
+    [void](Set-Addons $s $false)
+    Assert (!(Test-Path $plugin)) 'cached manifest cannot enable a disabled loader'
+    $s.Mods = 'Off'
+    [void](Set-Addons $s $true)
+    Assert ((Test-Path $plugin) -and (Test-Path "$Bin\plugins\catalog\buildings\1.png") -and
+        [IO.File]::ReadAllText("$Bin\plugins\pandamart.ini") -eq 'player settings') 'plugin layout uses VISE and keeps settings'
+    $s.Multiplayer = 'On'
+    [void](Set-Addons $s $true)
+    Assert (!(Test-Path $plugin) -and !(Test-Path "$Bin\plugins\catalog\buildings\1.png")) 'multiplayer removes the plugin and catalog'
+    $s.Multiplayer = 'Off'
+    Write-Fixture "$Root\mods\phonemod-v7.dll" 'manual'
+    [void](Set-Addons $s $true)
+    Assert (!(Test-Path $plugin) -and (Test-Path "$Root\mods\phonemod-v7.dll")) 'never load both versions or erase a manual copy'
+    $script:release = New-Release 'v9' @{ 'plugins\phonemod.asi' = 'incomplete' }
+    Update-Addon 'AddPandaMart'
+    Assert ((Get-AddonVersion 'AddPandaMart') -eq 'v8' -and $script:notice -match 'complete') 'incomplete plugin leaves the good package intact'
+    $s.AddPandaMart = 'Off'
+    $s.AddHustling = 'On'
+    $script:release = New-Release '1.7.1' @{
+        'VICEHUSTLING-1.7.1\bin\plugins\drug-inv.asi' = 'asi'
+        'VICEHUSTLING-1.7.1\bin\scripts\drug_dealer.luau' = 'script'
+    }
+    [void](Set-Addons $s $true)
+    Assert (!(Test-Path "$Bin\plugins\drug-inv.asi") -and $script:notice -match 'vise-luau') 'Vice Hustling requires the Luau bridge'
+    $script:activeViseLuau = $true
+    $script:activeViseVersion = [version]'0.4.0'
+    [void](Set-Addons $s $true)
+    Assert (!(Test-Path "$Bin\plugins\drug-inv.asi") -and $script:notice -match '0.5.0') 'old VISE cannot load the current scripts'
+    $script:activeViseVersion = [version]'0.9.10'
+    [void](Set-Addons $s $true)
+    Assert ((Test-Path "$Bin\plugins\drug-inv.asi") -and (Test-Path "$Bin\scripts\drug_dealer.luau")) 'Vice Hustling deploys both parts'
+    Assert ($script:deployedModVersions -contains 'Vice Hustling 1.7.1') 'record only successfully deployed mod versions'
+    $s.Multiplayer = 'On'
+    [void](Set-Addons $s $true)
+    Assert (!$script:deployedModVersions -and !(Test-Path "$Bin\plugins\drug-inv.asi")) 'clear deployed versions for multiplayer'
+    $s.Multiplayer = 'Off'
+    $script:release = New-Release 'h2' @{ 'VICEHUSTLING-2\bin\plugins\drug-inv.asi' = 'alone' }
+    Update-Addon 'AddHustling'
+    Assert ((Get-AddonVersion 'AddHustling') -eq '1.7.1' -and $script:notice -match 'both') 'refuse a plugin without scripts'
 } finally {
     if (!$RealRoot -and [IO.Path]::GetFileName($Root) -match '^jaxe-catalog-[a-f0-9]{32}$') { Remove-Item -LiteralPath $Root -Recurse -Force -ErrorAction SilentlyContinue }
 }

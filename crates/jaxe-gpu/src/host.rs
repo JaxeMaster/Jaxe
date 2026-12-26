@@ -240,6 +240,7 @@ thread_local! {
 
 pub(crate) struct Host {
     pub(crate) dynamic_depth_bias: bool,
+    immediate_writes: D3D12_COMMAND_LIST_SUPPORT_FLAGS,
     pub(crate) device: ID3D12Device,
     /// The host queues, by `crate::queues::GRAPHICS` and `COMPUTE`.
     queues: [ID3D12CommandQueue; 2],
@@ -289,6 +290,7 @@ pub(crate) struct Host {
     rtv_size: u32,
     /// With `JAXE_D3D12_DEBUG` set: the debug layer's messages.
     messages: Option<ID3D12InfoQueue>,
+    first_validation_error: Mutex<Option<String>>,
     presenter: Mutex<Option<Presenter>>,
     /// The adapter the device is on, for its memory budget
     /// ([`Host::video_memory`]); `None` if the system does not name it.
@@ -2850,8 +2852,15 @@ fn fail_with_reason(what: std::fmt::Arguments, reason: Option<windows::core::Err
         if let Some(note) = crate::minmax_watch::note(&format!("{text} {}", removal_context())) {
             text.push_str(&format!("; {note}"));
         }
-        match host.log_messages() {
-            Some(first) => text.push_str(&format!("; debug layer: {first}")),
+        let current = host.log_messages();
+        let first = host.first_validation_error.lock().unwrap_or_else(|e| e.into_inner());
+        match first.as_ref() {
+            Some(error) => {
+                text.push_str(&format!("; first debug layer error this session: {error}"));
+                if let Some(current) = current && !error.ends_with(&current) {
+                    text.push_str(&format!("; debug layer at failure: {current}"));
+                }
+            }
             None if host.messages.is_none() => text.push_str(
                 "; no debug layer messages (JAXE_D3D12_DEBUG=1, where the D3D12 has the layer; \
                  vkd3d-proton has none, and reports a fault in its own log with VKD3D_CONFIG=fault and \
@@ -3273,7 +3282,24 @@ fn create() -> windows::core::Result<Host> {
                 "host device: AMD GPU detected (AMD workarounds active; NVIDIA unaffected); RDNA 2 (no byte offset views): heap indices read as one value for the wave (JAXE_HEAP_FIRST_LANE)"
             );
         }
-        tracing::info!(dynamic_depth_bias, "host device: D3D12 device made");
+        let mut options = D3D12_FEATURE_DATA_D3D12_OPTIONS3::default();
+        let immediate_writes = if device
+            .CheckFeatureSupport(
+                D3D12_FEATURE_D3D12_OPTIONS3,
+                (&raw mut options).cast(),
+                size_of_val(&options) as u32,
+            )
+            .is_ok()
+        {
+            options.WriteBufferImmediateSupportFlags
+        } else {
+            D3D12_COMMAND_LIST_SUPPORT_FLAGS(0)
+        };
+        tracing::info!(
+            dynamic_depth_bias,
+            write_buffer_immediate = immediate_writes.0,
+            "host device: D3D12 device made"
+        );
         let direct_uploads = is_amd && std::env::var("JAXE_DIRECT_UPLOADS").as_deref() == Ok("1");
         let copy_queue = if direct_uploads {
             tracing::info!(
@@ -3288,6 +3314,7 @@ fn create() -> windows::core::Result<Host> {
         };
         Ok(Host {
             dynamic_depth_bias,
+            immediate_writes,
             device,
             queues: [queue, compute],
             fences: [fence, compute_fence],
@@ -3308,6 +3335,7 @@ fn create() -> windows::core::Result<Host> {
             event,
             rtv_size,
             messages,
+            first_validation_error: Mutex::default(),
             presenter: Mutex::new(None),
             adapter,
         })
@@ -14732,6 +14760,9 @@ impl Host {
         let Some(queue) = &self.messages else {
             return None;
         };
+        // The frame and submission paths also drain this queue. Preserve
+        // the first validation error even when Close fails later.
+        let mut first = self.first_validation_error.lock().unwrap_or_else(|e| e.into_inner());
         let mut first_error = None;
         // SAFETY: each message is read into a buffer of the size the queue
         // reports, then the queue is emptied.
@@ -14754,6 +14785,7 @@ impl Host {
                         "D3D12 debug layer: {text}"
                     );
                     if m.Severity.0 <= D3D12_MESSAGE_SEVERITY_ERROR.0 && first_error.is_none() {
+                        first.get_or_insert_with(|| format!("#{} {text}", m.ID.0));
                         first_error = Some(text.to_owned());
                     }
                 }
@@ -15039,6 +15071,25 @@ impl HostList {
         }
     }
 
+    fn close_context(&self) -> String {
+        let notes = self.notes.lock().unwrap_or_else(|e| e.into_inner());
+        let recent = notes[notes.len().saturating_sub(4)..]
+            .iter()
+            .map(|(what, _)| what.chars().take(160).collect::<String>())
+            .collect::<Vec<_>>()
+            .join(" -> ");
+        let kind = match self.kind {
+            crate::allocators::DIRECT => "direct",
+            crate::allocators::COMPUTE => "compute",
+            _ => "other",
+        };
+        format!(
+            "list={kind} legacy={} markers={} recent=[{recent}]",
+            crate::barriers::legacy::enabled(),
+            notes.len()
+        )
+    }
+
     fn close_native(&self) {
         crate::cardzones::close(self);
         #[cfg(feature = "diagnostics")]
@@ -15055,7 +15106,8 @@ impl HostList {
         // SAFETY: our list.
         if let Err(e) = unsafe { self.list.Close() } {
             fail(format_args!(
-                "a host command list did not close ({e}): a command recorded into it was invalid"
+                "a host command list did not close ({e}): a command recorded into it was invalid. {}",
+                self.close_context()
             ));
         }
         self.closed_side(LEASE_LIST);
@@ -16487,7 +16539,7 @@ impl HostList {
             .as_ref()?;
         let card = self
             .card_budget
-            .get_or_init(|| self.make_card_budget())
+            .get_or_init(|| self.make_card_budget(host()?.immediate_writes))
             .as_ref();
         let mut deferred = self.deferred();
         if !deferred.budget_zeroed {
@@ -16552,7 +16604,12 @@ impl HostList {
     /// them itself (`WriteBufferImmediate`). The clamp charges them with
     /// atomics, at least two in a row for every clamp; in mapped memory on
     /// a card of its own each of them crosses the bus.
-    fn make_card_budget(&self) -> Option<ID3D12Resource> {
+    fn make_card_budget(&self, flags: D3D12_COMMAND_LIST_SUPPORT_FLAGS) -> Option<ID3D12Resource> {
+        // The interface alone does not guarantee support on this list.
+        // None keeps the CPU-zeroed shared budget, including its clamps.
+        if !supports_immediate(flags, self.kind) {
+            return None;
+        }
         if !draw_fast() {
             self.list.cast::<ID3D12GraphicsCommandList2>().ok()?;
         }
@@ -22506,4 +22563,60 @@ mod fold_barrier_tests {
         assert!(matches!(work[2], PreludeWork::Fills(ref v) if v == &[10, 20]));
         assert!(!ends_in_full_wait(&work));
     }
+}
+
+fn supports_immediate(flags: D3D12_COMMAND_LIST_SUPPORT_FLAGS, kind: usize) -> bool {
+    let required = match kind {
+        crate::allocators::DIRECT => D3D12_COMMAND_LIST_SUPPORT_FLAG_DIRECT,
+        crate::allocators::COMPUTE => D3D12_COMMAND_LIST_SUPPORT_FLAG_COMPUTE,
+        _ => return false,
+    };
+    flags.0 & required.0 != 0
+}
+
+#[test]
+fn indirect_budget_requires_immediate_support_on_actual_list_type() {
+    use crate::allocators::{COMPUTE, DIRECT};
+    let direct = D3D12_COMMAND_LIST_SUPPORT_FLAG_DIRECT;
+    let compute = D3D12_COMMAND_LIST_SUPPORT_FLAG_COMPUTE;
+    assert!(!supports_immediate(D3D12_COMMAND_LIST_SUPPORT_FLAGS(0), DIRECT));
+    assert!(!supports_immediate(compute, DIRECT));
+    assert!(!supports_immediate(direct, COMPUTE));
+    assert!(supports_immediate(direct, DIRECT));
+    assert!(supports_immediate(direct | compute, COMPUTE));
+}
+
+#[test]
+#[ignore = "isolated debug device with JAXE_D3D12_DEBUG=1"]
+fn unsupported_immediate_writes_use_the_mapped_budget() {
+    let h = host().unwrap();
+    let queue = h.messages.as_ref().expect("debug layer");
+    for flags in [D3D12_COMMAND_LIST_SUPPORT_FLAGS(0), h.immediate_writes] {
+        let list = h.new_list_for(crate::allocators::DIRECT).unwrap();
+        let card = list.make_card_budget(flags);
+        assert_eq!(card.is_some(), supports_immediate(flags, list.kind));
+        assert!(list.card_budget.set(card).is_ok());
+        let gpu = list.budget().unwrap();
+        let (shared, _) = list.budget.get().unwrap().as_ref().unwrap();
+        let selected = list.card_budget.get().unwrap().as_ref().unwrap_or(shared);
+        // SAFETY: the list owns both live buffers.
+        assert_eq!(gpu, unsafe { selected.GetGPUVirtualAddress() });
+        assert_eq!(list.budget(), Some(gpu));
+        for n in 0..5 {
+            list.marker(format!("operation {n}"), None);
+        }
+        let context = list.close_context();
+        assert!(context.contains("list=direct"));
+        assert!(!context.contains("operation 0"));
+        assert!(context.ends_with("operation 4]"));
+        list.close();
+        assert_eq!(h.log_messages(), None);
+    }
+    // SAFETY: static, null-terminated test message consumed by the live queue.
+    unsafe {
+        queue.AddApplicationMessage(D3D12_MESSAGE_SEVERITY_ERROR, windows::core::s!("validation test")).unwrap();
+    }
+    assert!(h.log_messages().unwrap().contains("validation test"));
+    assert_eq!(h.log_messages(), None);
+    assert!(h.first_validation_error.lock().unwrap().as_ref().unwrap().contains("validation test"));
 }
