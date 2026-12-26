@@ -282,6 +282,7 @@ tooldesc.Cache Storage|Her \u00f6nbelle\u011fi \u00f6l\u00e7\u00fcn ve bir grubu
 tool.Delete Mod|Modu sil
 tooldesc.Delete Mod|Bir DLL veya ASI dosyas\u0131n\u0131 Geri D\u00f6n\u00fc\u015f\u00fcm Kutusu\u2019na ta\u015f\u0131. Topluluk modlar\u0131n\u0131 Modlar sayfas\u0131ndan sil.
 btn.deleteMod|Sil
+msg.compileCanceled|G\u00f6lgelendirici derlemesi iptal edildi. Derleyici ba\u015flat\u0131lmad\u0131.
 msg.retiredRadioBusy|Eski Spotify Radio dosyalar\u0131 kald\u0131r\u0131lamad\u0131. Jaxe klas\u00f6r\u00fcn\u00fc kullanan programlar\u0131 kapat\u0131p tekrar deneyin.
 msg.addonBlocked|Windows, {0} ({1}) indirmesini engelledi. Bu mod i\u00e7in otomatik indirmeler duraklat\u0131ld\u0131. Korumay\u0131 a\u00e7\u0131k tutun ve antivir\u00fcs ge\u00e7mi\u015fini kontrol edin.
 msg.deleteAddon|{0} kapat\u0131ls\u0131n ve kurulu dosyalar\u0131 silinsin mi?

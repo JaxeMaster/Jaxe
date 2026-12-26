@@ -254,6 +254,7 @@ tooldesc.Cache Storage|Mesurer les caches et mettre un groupe \u00e0 la corbeill
 tool.Delete Mod|Supprimer un mod
 tooldesc.Delete Mod|Mettre un fichier DLL ou ASI \u00e0 la corbeille. Pour les mods communautaires, utiliser la page Mods.
 btn.deleteMod|Supprimer
+msg.compileCanceled|La compilation des shaders a \u00e9t\u00e9 annul\u00e9e. Le compilateur n\u2019a pas d\u00e9marr\u00e9.
 msg.retiredRadioBusy|Impossible de retirer les anciens fichiers de Spotify Radio. Fermez les programmes qui utilisent le dossier Jaxe et r\u00e9essayez.
 msg.addonBlocked|Windows a bloqu\u00e9 {0} ({1}). Les t\u00e9l\u00e9chargements automatiques de ce mod sont suspendus. Gardez la protection activ\u00e9e et consultez l\u2019historique de votre antivirus.
 msg.deleteAddon|D\u00e9sactiver {0} et supprimer ses fichiers install\u00e9s ?
