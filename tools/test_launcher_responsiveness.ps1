@@ -57,6 +57,12 @@ try {
     $script:gameTimer.Stop()
     $script:padTimer.Stop()
     $script:nrAutoPrompted = $true
+    # A WPF callback queued behind a Tune wait must run before the timeout.
+    $script:tuneChild = [pscustomobject]@{ HasExited = $false }
+    $script:tuneChild | Add-Member ScriptMethod WaitForExit { param($ms) [Threading.Thread]::Sleep($ms); $false }
+    [void]$script:uiWin.Dispatcher.BeginInvoke([Action]{ $script:tuneChild.HasExited = $true })
+    Wait-TuneStep $script:tuneChild 1000
+    Assert-Ui $script:tuneChild.HasExited 'Tune must continue dispatching WPF events'
     function Show-Msg { throw "Unexpected message $args" }
     function Show-AmdNrDownloadDialog { throw 'Unexpected download dialog' }
 
@@ -200,8 +206,26 @@ try {
     Set-RowHover $border 0
     Assert-Ui ($border.Background.Opacity -eq 0) 'Reduced motion hover exit'
     $script:uiNoAnim = $motion
+    $boxes.Taa.SelectedIndex = 1
     $boxes.Upscaler.SelectedIndex = 2
+    Read-Form
+    Save-Settings $s
+    $reloaded = Load-Settings
+    $effective = Get-Launch $hw $reloaded
+    Assert-Ui ($reloaded.Taa -eq 'Default' -and $effective.Env.JAXE_UPSCALER -eq 'fsr' -and
+        $effective.Game.fsr_version -ne 'off') 'Manual FSR must replace incompatible native TAA after restart'
     Assert-Ui ($s.Upscaler -eq 'FSR' -and $boxes.UpscaleQuality.IsEnabled) 'Update dependent setting'
+    $boxes.Taa.SelectedIndex = 4
+    Read-Form
+    Assert-Ui ($s.Upscaler -eq 'Off' -and (Get-Launch $hw $s).Game.taa -eq '0') 'TAA Off selected last wins'
+    $boxes.Upscaler.SelectedIndex = 3
+    Read-Form
+    Assert-Ui ($s.Taa -eq 'Default' -and (Get-Launch $hw $s).Env.JAXE_UPSCALER -eq 'xess') 'Manual XeSS replaces TAA Off'
+    $boxes.Taa.SelectedIndex = 3
+    $boxes.Upscaler.SelectedIndex = 2
+    Read-Form
+    Assert-Ui ($s.Taa -eq 'On (TAA 2)' -and (Get-Launch $hw $s).Game.taa -eq '2') 'Manual FSR preserves compatible TAA'
+    $boxes.Taa.SelectedIndex = 0
     Initialize-SettingRow $script:uiRows.FrameGen
     $boxes.FrameGen.SelectedIndex = 5
     Assert-Ui (!$boxes.AmdNrFgMode -and $s.AmdNrFgMode -eq 'XeFG 3x') 'Linked value on a hidden row'

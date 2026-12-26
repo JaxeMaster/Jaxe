@@ -301,6 +301,7 @@ pub fn run(
     let expanded = crate::hooks::capacities(&hash, image.base(), native.as_ref());
     // SAFETY: the title image is mapped and no title thread has started.
     unsafe {
+        crate::hooks::loading_stream::install(&hash, &image);
         crate::hooks::console_preset(
             console,
             &hash,
@@ -375,6 +376,9 @@ pub fn run(
     // hooks (active when `JAXE_MNK != 0` and `JAXE_NATIVE_MOUSE != 0`).
     // SAFETY: `image` is mapped and no title thread runs yet.
     unsafe { jaxe_hle::mousehook::install(image.base()) };
+    jaxe_hle::mousehook::configure_store_quit(&hash, image.base());
+    // SAFETY: the title image is mapped and its threads have not started.
+    unsafe { jaxe_hle::settings::install_save_labels(&hash, image.base()) };
     // Safe-drill detection, for gradual mouse and keyboard triggers while drilling.
     // SAFETY: as above.
     unsafe { jaxe_hle::drillhook::install(&hash, image.base()) };

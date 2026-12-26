@@ -5,7 +5,7 @@ $errors = $null
 $ast = [Management.Automation.Language.Parser]::ParseFile((Resolve-Path -LiteralPath $Launcher).Path, [ref]$null, [ref]$errors)
 if ($errors) { throw $errors[0] }
 foreach ($fn in $ast.EndBlock.Statements) {
-    if ($fn -is [Management.Automation.Language.FunctionDefinitionAst] -and $fn.Name -in 'Invoke-Tune','Measure-RunFps') {
+    if ($fn -is [Management.Automation.Language.FunctionDefinitionAst] -and $fn.Name -in 'Invoke-Tune','Wait-TuneStep','Measure-RunFps') {
         . ([scriptblock]::Create($fn.Extent.Text))
     }
 }
@@ -43,7 +43,11 @@ function Start-Game($run, $hw, $TuneInput) {
         Write-Samples $errFile $start 100 1499 60
         $process.HasExited = $false
         $process | Add-Member ScriptMethod CloseMainWindow { $this.HasExited = $true }
-        $process | Add-Member ScriptMethod WaitForExit { $true }
+        $process | Add-Member ScriptMethod WaitForExit {
+            param($milliseconds)
+            Step-TestClock $milliseconds
+            $this.HasExited
+        }
     } elseif ($case -eq 'short' -and $runs -eq 2) {
         Write-Samples $errFile $start 95 1500 47
     } else {
@@ -53,8 +57,8 @@ function Start-Game($run, $hw, $TuneInput) {
     }
     $process
 }
-function Start-Sleep($Seconds) {
-    $script:clock = $clock.AddSeconds($Seconds)
+function Step-TestClock($milliseconds) {
+    $script:clock = $clock.AddMilliseconds($milliseconds)
     if ($case -eq 'late' -and ($clock - $start).TotalSeconds -eq 123) {
         Write-Samples $errFile $clock 62 1500 48
     }

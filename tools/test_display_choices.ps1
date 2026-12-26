@@ -83,13 +83,17 @@ try {
     $path = Join-Path $dir 'settings.ini'
     $text = [IO.File]::ReadAllText($path) -replace '(?m)^ultrawide[ \t]*=.*','ultrawide=3440x1440'
     if ($text -notmatch '(?m)^fov_scale[ \t]*=[ \t]*1\.25\s*$') { throw 'FOV missing in settings.ini' }
-    $text = $text -replace '(?m)^fov_scale[ \t]*=.*','fov_scale=0.85'
-    [IO.File]::WriteAllText($path,$text)
-    if (!(Sync-FromGameNow)) { throw 'Missed F10 wide change' }
-    $s = Load-Settings
-    if ((Get-Launch $hw $s).Env.JAXE_ULTRAWIDE -ne '3440x1440') { throw 'F10 size did not survive restart' }
-    if ($s.CameraFov -ne '0.85' -or (Get-Launch $hw $s).Game.fov_scale -ne '0.85') {
-        throw 'F10 camera setting lost on Play'
+    foreach ($factor in '0.85','1.75') {
+        # Start each F10 edit from a fresh Play snapshot.
+        Set-GameSettings (Get-Launch $hw $s).Game
+        $text = $text -replace '(?m)^fov_scale[ \t]*=.*',"fov_scale=$factor"
+        [IO.File]::WriteAllText($path,$text)
+        if (!(Sync-FromGameNow)) { throw 'Missed F10 wide change' }
+        $s = Load-Settings
+        if ((Get-Launch $hw $s).Env.JAXE_ULTRAWIDE -ne '3440x1440') { throw 'F10 size did not survive restart' }
+        if ($s.CameraFov -ne $factor -or (Get-Launch $hw $s).Game.fov_scale -ne $factor) {
+            throw 'F10 camera setting lost on Play'
+        }
     }
     'All six fixed choices, legacy Auto, mode switches, FOV, F10 and restart passed'
 } finally {

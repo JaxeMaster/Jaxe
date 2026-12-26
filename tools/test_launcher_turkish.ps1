@@ -19,7 +19,7 @@ try {
     $env:LOCALAPPDATA = $fixture
     foreach ($sub in 'logs','mods','bin\scripts','jaxe\cache') { [void][IO.Directory]::CreateDirectory("$fixture\$sub") }
     if ($Mode -eq 'upgrade') {
-        [IO.File]::WriteAllText("$fixture\jaxe.ini", "SmoothOnce=6`nUpscaler=Off`nStreamBudget=4321`nLanguage=English`nDiscordPresence=Off")
+        [IO.File]::WriteAllText("$fixture\jaxe.ini", "SmoothOnce=6`nUpscaler=Off`nStreamBudget=4321`nAddSpotify=On`nLanguage=English`nDiscordPresence=Off")
     } elseif ($Mode -eq 'restart') {
         [IO.File]::Copy($ProfilePath, "$fixture\jaxe.ini")
     }
@@ -50,6 +50,7 @@ try {
         $s.Language = $LangTr
         Apply-Language
     }
+    Assert-Ui (!$script:uiRows['AddSpotify'] -and $script:uiRows['AddProne']) 'Unexpected community mod rows'
     $dict = $script:i18n[$LangTr]
     foreach ($page in $pFx,$pNr,$pTo) {
         Select-Page $page.Index
@@ -89,7 +90,7 @@ try {
     $camera = $boxes.CameraFov
     Assert-Ui ($camera -is [Windows.Controls.Slider]) 'Missing camera slider'
     $cameraRow = $script:uiRows.CameraFov
-    foreach ($scale in '0.8', '2.0', '1.0', '1.25') {
+    foreach ($scale in '0.8', '2.0', '1.0', '1.25', '1.35', '1.75', '1.95') {
         $camera.Value = [array]::IndexOf([object[]]$cameraRow.Steps, $scale)
         Read-Form
         Assert-Ui ($s.CameraFov -eq $scale) "Camera FOV selection lost at $scale"
@@ -116,6 +117,8 @@ try {
     Show-Tier
     Assert-Ui ($picker.IsEnabled -and (Get-Launch $hw $s).Env.JAXE_PROBE_OPT -ceq $expectedPasses) 'Override stuck after removal'
     [IO.File]::WriteAllText("$fixture\bin\jaxe-rx6000.exe", '')
+    [void][IO.Directory]::CreateDirectory("$fixture\bin\shader-replace-rx6000")
+    [IO.File]::WriteAllText("$fixture\bin\shader-replace-rx6000\fixture.compute.dxil",'fixture')
     Select-Page $pGr.Index
     $boxes.Engine.SelectedIndex = 2
     Assert-Ui (!$picker.IsEnabled -and $hint.Text -eq $dict['probe.newest']) 'Rollback engine offered unsupported optimizer'
@@ -153,7 +156,8 @@ try {
         $bindings = ConvertFrom-StringData (Get-Content -LiteralPath "$PSScriptRoot\..\bindings.ini" -Raw)
         $english = @{}
         $rt = $bindings.LightRT
-        $keys = $rt, "$rt + $($bindings.RTLess) / $($bindings.RTMore)",
+        $rev = "$($bindings.MoveUp) / $($bindings.MoveDown)"
+        $keys = $rev, $rt, "$rt + $($bindings.RTLess) / $($bindings.RTMore)",
             "$($bindings.LightLT) + $($bindings.LTLess) / $($bindings.LTMore)", $bindings.FullRT, 'F10'
         foreach ($lang in @('English') + @($LangShow.Keys | Where-Object { $_ -ne 'English' })) {
             $s.Language = $lang
@@ -170,6 +174,9 @@ try {
                 Assert-Ui ($key -eq $keys[$i] -and $action) "Wrong trigger key or action for $($keys[$i]) in $lang"
                 if ($lang -eq 'English') {
                     $english[$key] = $action
+                    if ($key -eq $rev) {
+                        Assert-Ui ($action -match 'W.*start.*W.*raise.*S.*lower.*release.*hold') 'Missing rev gauge instructions'
+                    }
                     if ($key -eq $rt) {
                         Assert-Ui ($action -match 'half throttle while driving' -and $action -match '50% RT on foot') 'Missing seated or on-foot Light RT instructions'
                     }
