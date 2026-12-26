@@ -816,9 +816,15 @@ impl Shader {
         // Programs named in `heap_nonuniform_programs` (RDNA 2: two compute programs whose lanes
         // hold different indices without the mark) have every non-constant index marked.
         let nonuniform = nonuniform || (self.force_nonuniform && !matches!(index, V::Const(_)));
+        // RX 5700 XT hang in pixel descriptor waterfall loops. Follow the
+        // narrower Vodka Legacy 999b5fc policy and preserve raw buffer indices.
+        let share = nonuniform && self.pixel && (sampler || props.0 & 255 != 11)
+            && !matches!(index, V::Const(_)) && !super::lower::in_lane_pairs()
+            && super::pixel_guard();
+        let nonuniform = nonuniform && !share;
         #[cfg(test)]
         HEAP_HANDLES.with(|h| h.borrow_mut().push((sampler, nonuniform)));
-        let index = if super::lower::heap_first_lane()
+        let index = if (share || super::lower::heap_first_lane())
             && self.pixel
             && !nonuniform
             && !matches!(index, V::Const(_))

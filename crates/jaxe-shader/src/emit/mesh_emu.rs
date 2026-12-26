@@ -96,6 +96,8 @@ impl MeshEmu {
 
 #[derive(Clone, Copy)]
 enum OutputSource {
+    Weights,
+    Corner { vertex: u32, dword_offset: u32, avail_cols: u8 },
     Vertex { dword_offset: u32, avail_cols: u8 },
     Prim { dword_offset: u32, avail_cols: u8 },
     Zero,
@@ -152,6 +154,15 @@ pub fn mesh_position_guard_enabled() -> bool {
 /// space 3`) by `SV_VertexID` into the input signature expected by `ps_dxil`
 /// (or rasterizer system values only for depth-only pipelines).
 pub fn unpack_vertex_shader(emu: &MeshEmu, ps_dxil: Option<&[u8]>) -> Result<Vec<u8>, ShaderError> {
+    unpack(emu, ps_dxil, false)
+}
+
+/// A vertex may be shared only when no output depends on its primitive or corner.
+pub fn indexed_vertex_shader(emu: &MeshEmu, ps: Option<&[u8]>) -> Option<Vec<u8>> {
+    unpack(emu, ps, true).ok()
+}
+
+fn unpack(emu: &MeshEmu, ps_dxil: Option<&[u8]>, indexed: bool) -> Result<Vec<u8>, ShaderError> {
     if emu.max_vertices == 0 || emu.max_primitives == 0 {
         return Err(ShaderError::Unsupported {
             offset: 0,
@@ -160,6 +171,9 @@ pub fn unpack_vertex_shader(emu: &MeshEmu, ps_dxil: Option<&[u8]>) -> Result<Vec
     }
 
     let plan = build_output_plan(emu, ps_dxil)?;
+    if indexed && plan.iter().any(|o| !matches!(o.src, OutputSource::Vertex { .. } | OutputSource::Zero)) {
+        return Err(ShaderError::Unsupported { offset: 0, what: "indexed unpack needs primitive data" });
+    }
 
     let mut s = Shader::new(false);
     s.inputs = vec![SigElement {
@@ -193,42 +207,54 @@ pub fn unpack_vertex_shader(emu: &MeshEmu, ps_dxil: Option<&[u8]>) -> Result<Vec
         )
     };
 
-    let k3 = s.m.i32(3);
-    let tri = s.m.bin(e, Bin::UDiv, vid, k3);
-    let corner = s.m.bin(e, Bin::URem, vid, k3);
-    let (group_idx, prim_idx) = if emu.max_primitives == 1 {
-        (tri, s.m.i32(0))
-    } else {
-        let mp = s.m.i32(emu.max_primitives);
-        (
-            s.m.bin(e, Bin::UDiv, tri, mp),
-            s.m.bin(e, Bin::URem, tri, mp),
-        )
-    };
-
-    let group_stride = s.m.i32(emu.group_bytes());
-    let group_base = s.m.bin(e, Bin::Mul, group_idx, group_stride);
-    let k2 = s.m.i32(2);
-    let prim_byte = s.m.bin(e, Bin::Shl, prim_idx, k2);
-    let idx_off = s.m.bin(e, Bin::Add, group_base, prim_byte);
-
     let int_ret = s.m.named_struct("dx.types.ResRet.i32", vec![i32t; 5]);
-    let idx_load = {
-        let mask1 = s.m.i8(1);
-        let align4 = s.m.i32(4);
-        s.op(
-            e,
-            "rawBufferLoad.i32",
-            Attr::ReadOnly,
-            int_ret,
-            139,
-            &[buf, idx_off, undef_i32, mask1, align4],
-        )
-    };
-    let packed = s.m.extract(e, idx_load, 0);
     let zero_i = s.m.i32(0);
-    let culled = triangle_culled(&mut s, e, packed, emu.max_vertices, 0x1ff);
-    let guard_pos = mesh_position_guard_enabled()
+    let (corner, prim_idx, group_base, packed, culled) = if indexed {
+        let mv = s.m.i32(emu.max_vertices);
+        let group = s.m.bin(e, Bin::UDiv, vid, mv);
+        let index = s.m.bin(e, Bin::URem, vid, mv);
+        let stride = s.m.i32(emu.group_bytes());
+        let base = s.m.bin(e, Bin::Mul, group, stride);
+        let sentinel = s.m.i32(0x7fff_ffff);
+        let culled = s.m.cmp(e, pred::EQ, vid, sentinel);
+        (zero_i, zero_i, base, index, culled)
+    } else {
+        let k3 = s.m.i32(3);
+        let tri = s.m.bin(e, Bin::UDiv, vid, k3);
+        let corner = s.m.bin(e, Bin::URem, vid, k3);
+        let (group_idx, prim_idx) = if emu.max_primitives == 1 {
+            (tri, s.m.i32(0))
+        } else {
+            let mp = s.m.i32(emu.max_primitives);
+            (
+                s.m.bin(e, Bin::UDiv, tri, mp),
+                s.m.bin(e, Bin::URem, tri, mp),
+            )
+        };
+
+        let group_stride = s.m.i32(emu.group_bytes());
+        let group_base = s.m.bin(e, Bin::Mul, group_idx, group_stride);
+        let k2 = s.m.i32(2);
+        let prim_byte = s.m.bin(e, Bin::Shl, prim_idx, k2);
+        let idx_off = s.m.bin(e, Bin::Add, group_base, prim_byte);
+
+        let idx_load = {
+            let mask1 = s.m.i8(1);
+            let align4 = s.m.i32(4);
+            s.op(
+                e,
+                "rawBufferLoad.i32",
+                Attr::ReadOnly,
+                int_ret,
+                139,
+                &[buf, idx_off, undef_i32, mask1, align4],
+            )
+        };
+        let packed = s.m.extract(e, idx_load, 0);
+        let culled = triangle_culled(&mut s, e, packed, emu.max_vertices, 0x1ff);
+        (corner, prim_idx, group_base, packed, culled)
+    };
+    let guard_pos = (!indexed && mesh_position_guard_enabled())
         .then(|| {
             emu.vertex_outputs
                 .iter()
@@ -349,6 +375,27 @@ pub fn unpack_vertex_shader(emu: &MeshEmu, ps_dxil: Option<&[u8]>) -> Result<Vec
     let align4 = s.m.i32(4);
     for (id, out) in plan.iter().enumerate() {
         let (base, dword_offset, avail_cols) = match out.src {
+            OutputSource::Weights => {
+                for c in 0..3 {
+                    let target = s.m.i32(c);
+                    let is_corner = s.m.cmp(draw_bb, pred::EQ, corner, target);
+                    let weight = s.m.select(draw_bb, is_corner, one_f, zero_f);
+                    let args = [s.m.i32(id as u32), zero_i, s.m.i8(c as u8), weight];
+                    s.op(draw_bb, "storeOutput.f32", Attr::NoUnwind, s.t.void, 5, &args);
+                }
+                continue;
+            }
+            OutputSource::Corner { vertex, dword_offset, avail_cols } => {
+                let shift = s.m.i32(vertex * 10);
+                let idx = s.m.bin(draw_bb, Bin::LShr, packed, shift);
+                let mask = s.m.i32(0x1ff);
+                let idx = s.m.bin(draw_bb, Bin::And, idx, mask);
+                let stride = s.m.i32(emu.vertex_stride_bytes());
+                let off = s.m.bin(draw_bb, Bin::Mul, idx, stride);
+                let start = s.m.i32(emu.vertex_offset_bytes());
+                let off = s.m.bin(draw_bb, Bin::Add, off, start);
+                (s.m.bin(draw_bb, Bin::Add, group_base, off), dword_offset, avail_cols)
+            }
             OutputSource::Vertex {
                 dword_offset,
                 avail_cols,
@@ -468,7 +515,13 @@ fn build_output_plan(
             if !matches!(pi.kind, 0 | 3 | 4 | 5 | 6 | 7) {
                 continue;
             }
-            let (found, from_prim, semantic_match) = find_mesh_output(emu, pi)
+            let copy = pi.name.strip_prefix(super::bary::VERTEX_PREFIX)
+                .and_then(|s| s.split_once('_'))
+                .and_then(|(v, name)| Some((v.parse::<u32>().ok()?, name)))
+                .filter(|(v, _)| matches!(v, 1 | 2));
+            let original = copy.and_then(|(_, name)| ps_inputs.iter()
+                .find(|e| e.name == name && e.index == pi.index));
+            let (found, from_prim, semantic_match) = find_mesh_output(emu, original.unwrap_or(pi))
                 .map_or((None, false, false), |(output, primitive, semantic)| {
                     (Some(output), primitive, semantic)
                 });
@@ -479,6 +532,7 @@ fn build_output_plan(
                 (pi.col, pi.cols)
             };
             let src = match found {
+                _ if pi.name == super::bary::BARY_NAME => OutputSource::Weights,
                 Some(o) if pi.kind == 3 && !from_prim => OutputSource::Vertex {
                     dword_offset: o.dword_offset,
                     avail_cols: o.cols,
@@ -496,6 +550,8 @@ fn build_output_plan(
                             dword_offset,
                             avail_cols,
                         }
+                    } else if let Some((vertex, _)) = copy {
+                        OutputSource::Corner { vertex, dword_offset, avail_cols }
                     } else {
                         OutputSource::Vertex {
                             dword_offset,

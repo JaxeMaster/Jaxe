@@ -64,6 +64,8 @@ play.detect|D\u00e9tecter les meilleurs r\u00e9glages pour ce PC
 play.tune|Optimiser pour ces FPS (lance le jeu)
 play.tuneStopped|Le r\u00e9glage automatique s\u2019est arr\u00eat\u00e9 faute de mesures de FPS en jeu. Les param\u00e8tres du lanceur sont inchang\u00e9s. Lancez le jeu normalement et chargez une sauvegarde avant de r\u00e9essayer.
 play.tuneNote|L'optimisation lance un benchmark : le jeu red\u00e9marre plusieurs fois tout seul (jusqu'\u00e0 25 min).
+help.SpeckleFilter|Profil filtre les ombres sur les RX 5000 et d\u00e9sactive le filtre sur les autres cartes. Activ\u00e9 filtre aussi les zones en mouvement.
+play.prof.RX 5000|RX 5000\nSeries S, \u00e9mulation de maillage et FSR pour RDNA 1.
 ui.polarisAuto|Compatibilit\u00e9 Polaris automatique (exp\u00e9rimentale).
 ui.profLowNote|D\u00e9tails r\u00e9duits sous 10 Go de VRAM ou 15 Go de RAM et sur certains GPU mobiles.
 ui.smallCard|M\u00e9moire vid\u00e9o limit\u00e9e. Series S peut r\u00e9duire la consommation.

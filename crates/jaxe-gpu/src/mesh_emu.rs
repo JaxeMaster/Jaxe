@@ -1,9 +1,10 @@
-//! Polaris mesh dispatch. Prep shader and root signature adapted from
+//! Compute and vertex mesh dispatch. Prep shader and root signature adapted from
 //! cgz12345/vodka-legacy 4ea86be, larp-nomesh-compat.patch (GPL-3.0-or-later).
 //! Only the graphics queue consumes these buffers. Each invocation returns
 //! scratch to COMMON so independently recorded lists can execute in any order.
 use crate::hostmem::Pool;
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
 use windows::Win32::Graphics::Direct3D::Fxc::D3DCompile;
 use windows::Win32::Graphics::Direct3D12::*;
 use windows::core::s;
@@ -12,7 +13,84 @@ use crate::host::{Host, host};
 
 pub(crate) mod pairs;
 
+pub(crate) mod indexed;
+pub(crate) use indexed::Indexed;
+
+#[derive(Clone, Copy)]
+struct Budget {
+    output: u32,
+    fast: bool,
+}
+
+static RDNA1: OnceLock<Budget> = OnceLock::new();
+
+fn budget(mb: u64, fast: bool) -> Budget {
+    let output = match mb {
+        7680.. => 256,
+        5632.. => 128,
+        _ => 64,
+    };
+    Budget { output: output << 20, fast: fast && mb >= 5632 }
+}
+
+pub(crate) fn set_rdna1(mb: u64, fast: bool) {
+    let _ = RDNA1.set(budget(mb, fast));
+}
+
+pub(crate) fn fast_mesh() -> bool {
+    RDNA1.get().is_some_and(|b| b.fast)
+}
+
+// Only allocation pressure is transient. Do not retry device loss or a
+// rejected root signature, shader or command signature on every draw.
+struct RetryCell<T> {
+    ready: OnceLock<Option<T>>,
+    retry: Mutex<Option<Instant>>,
+}
+
+impl<T> RetryCell<T> {
+    const fn new() -> Self {
+        Self { ready: OnceLock::new(), retry: Mutex::new(None) }
+    }
+
+    fn get(&self, now: impl Fn() -> Instant, make: impl FnOnce() -> Result<Option<T>, ()>) -> Option<&T> {
+        if let Some(value) = self.ready.get() {
+            return value.as_ref();
+        }
+        let mut retry = self.retry.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(value) = self.ready.get() {
+            return value.as_ref();
+        }
+        if retry.is_some_and(|deadline| now() < deadline) {
+            return None;
+        }
+        match make() {
+            Ok(value) => self.ready.get_or_init(|| value).as_ref(),
+            Err(()) => {
+                *retry = Some(now() + Duration::from_secs(1));
+                tracing::warn!("mesh scratch allocation failed, retrying after one second");
+                None
+            }
+        }
+    }
+}
+
+#[test]
+fn scratch_allocation_failure_recovers_without_retrying_device_loss() {
+    let cache = RetryCell::new();
+    let start = Instant::now();
+    assert_eq!(cache.get(|| start, || Err(())), None);
+    assert_eq!(cache.get(|| start, || panic!("busy retry")), None);
+    assert_eq!(cache.get(|| start + Duration::from_secs(1), || Ok(Some(7))), Some(&7));
+    assert_eq!(cache.get(|| panic!("hot clock"), || panic!("reallocation")), Some(&7));
+    let lost = RetryCell::<usize>::new();
+    assert!(lost.get(|| start, || Ok(None)).is_none());
+    assert!(lost.get(|| start + Duration::from_secs(2), || panic!("lost")).is_none());
+}
+
 pub(crate) struct Scratch {
+    pub indexed: Option<Indexed>,
+    rdna1: bool,
     pub time_passes: bool,
     second: OnceLock<Option<ID3D12Resource>>,
     output_bytes: u32,
@@ -29,7 +107,14 @@ const BYTES: u32 = 32 << 20;
 // per-group ID map follows all command records.
 pub(crate) const ARG_BYTES: u64 = 32;
 const MAX_GROUPS: u32 = 4096;
-const MAX_CHUNKS: u32 = 64;
+const MAX_CHUNKS: u32 = 64; // Polaris override only.
+// Even the smallest supported aligned capacity (four groups) can cover
+// the entire first dispatch. Paired calls share the header, never a map.
+const RX_MAX_CHUNKS: u32 = 65535u32.div_ceil(4);
+const RX_HEADER: u64 = RX_MAX_CHUNKS as u64 * ARG_BYTES;
+const RX_INDIRECT_BYTES: u64 = RX_HEADER + 2 * 65536 * 4;
+const _: () = assert!(RX_INDIRECT_BYTES >= 2 * RX_HEADER);
+pub(crate) const PAIR_ARGS: u32 = 2;
 
 fn parse_chunks(value: Option<&str>) -> u32 {
     value
@@ -58,28 +143,77 @@ fn indirect_continuation_defaults_to_two_and_is_bounded() {
 }
 
 impl Scratch {
-    fn new(h: &Host) -> Option<Self> {
-        let requested = chunks();
-        // Pack two chunks into one dispatch when possible. Keep the
-        // narrow path on allocation failure, reusing it for continuation.
+    fn new(h: &Host) -> Result<Option<Self>, ()> {
+        let rdna = RDNA1.get();
+        let requested = if rdna.is_some() { 1 } else { chunks() };
         let wide = requested == 2;
-        let output = wide.then(|| h.uav_buffer(Pool::Bind, u64::from(BYTES) * 2))
-            .flatten().or_else(|| h.uav_buffer(Pool::Bind, u64::from(BYTES)))?;
-        let size = (ARG_BYTES + u64::from(MAX_GROUPS) * 4) * u64::from(requested);
-        let indirect = h.uav_buffer(Pool::Bind, size)?;
-        let mut scratch = Self::with_buffers(&h.device, output, indirect)?;
+        let mut bytes = rdna.map_or(if wide { BYTES * 2 } else { BYTES }, |b| b.output);
+        let output = loop {
+            if let Some(output) = h.uav_buffer(Pool::Bind, u64::from(bytes)) {
+                break output;
+            }
+            if bytes == BYTES { return Err(()); }
+            bytes /= 2;
+        };
+        // At most two full 64K maps after rounding up to a whole final pass.
+        let size = if rdna.is_some() {
+            RX_INDIRECT_BYTES
+        } else {
+            (ARG_BYTES + u64::from(MAX_GROUPS) * 4) * u64::from(requested)
+        };
+        let indirect = h.uav_buffer(Pool::Bind, size).ok_or(())?;
+        let Some(mut scratch) = Self::with_buffers(&h.device, output, indirect) else {
+            return Ok(None);
+        };
         scratch.chunks = requested;
-        if wide && scratch.output_bytes >= BYTES * 2 {
+        if let Some(b) = rdna {
+            scratch.rdna1 = true;
+            scratch.max_groups = 65535;
+            if b.fast && bytes >= 128 << 20 {
+                scratch.indexed = Indexed::new(h, bytes / 4);
+            }
+        } else if wide && scratch.output_bytes >= BYTES * 2 {
             scratch.max_groups = MAX_GROUPS * 2;
             scratch.chunks = 1;
         }
         tracing::info!(
             bytes = scratch.output_bytes,
             groups = scratch.max_groups,
-            passes = scratch.chunks,
-            "Polaris mesh scratch ready"
+            indexed = scratch.indexed.is_some(),
+            rdna1 = scratch.rdna1,
+            "mesh scratch ready"
         );
-        Some(scratch)
+        Ok(Some(scratch))
+    }
+
+    pub fn passes(&self, cap: u32) -> u32 {
+        if self.rdna1 { rx_passes(cap) } else { self.chunks }
+    }
+
+    pub(crate) fn can_index(&self, group_bytes: u32, primitives: u32) -> bool {
+        self.indexed.as_ref().is_some_and(|idx| {
+            fits_index_passes(self.capacity(group_bytes), idx.capacity(primitives))
+        })
+    }
+
+    /// The caller holds scratch in INDIRECT_ARGUMENT state. PREP writes X
+    /// at the start of each slot. With MaxCommandCount=1, zero suppresses
+    /// the command and any positive X consumes exactly one record.
+    pub(crate) unsafe fn execute(
+        &self,
+        list: &ID3D12GraphicsCommandList,
+        signature: &ID3D12CommandSignature,
+        offset: u64,
+    ) {
+        let count = self.rdna1.then_some(&self.indirect);
+        let slot = if self.rdna1 { offset & !(ARG_BYTES - 1) } else { 0 };
+        // SAFETY: both reads are inside the same prepared 32-byte slot.
+        unsafe { list.ExecuteIndirect(signature, 1, &self.indirect, offset, count, slot) };
+    }
+
+    #[cfg(test)]
+    pub(crate) fn enable_test_counts(&mut self) {
+        self.rdna1 = true;
     }
 
     #[cfg(test)]
@@ -109,6 +243,8 @@ impl Scratch {
             return None;
         }
         Some(Self {
+            indexed: None,
+            rdna1: false,
             time_passes: std::env::var("JAXE_POLARIS_TIMES").as_deref() == Ok("1")
                 && crate::cardzones::draws_by_pipeline(),
             second: OnceLock::new(),
@@ -128,13 +264,60 @@ impl Scratch {
     }
 
     pub fn get() -> Option<&'static Self> {
-        static SCRATCH: OnceLock<Option<Scratch>> = OnceLock::new();
-        SCRATCH.get_or_init(|| Self::new(host()?)).as_ref()
+        static SCRATCH: RetryCell<Scratch> = RetryCell::new();
+        SCRATCH.get(Instant::now, || {
+            let Some(h) = host() else { return Err(()) };
+            match Self::new(h) {
+                // SAFETY: the live Host owns this device.
+                Err(()) if unsafe { h.device.GetDeviceRemovedReason() }.is_err() => Ok(None),
+                result => result,
+            }
+        })
     }
     pub fn capacity(&self, bytes: u32) -> u32 {
         self.output_bytes.checked_div(bytes).unwrap_or(0).min(self.max_groups)
     }
 }
+// Cover the first unseen single dispatch as well as later calls. Map slices
+// use the same four-group alignment as the command recorder.
+fn rx_passes(cap: u32) -> u32 {
+    if cap >= 65535 { return 1; }
+    65535u32.div_ceil((cap & !3).max(4))
+}
+
+// Index conversion is an extra GPU dispatch. It must not also force
+// another complete mesh pass or depend on the pair observation mode.
+fn fits_index_passes(output: u32, indices: u32) -> bool {
+    indices >= 4 && output >= 4 && rx_passes(output.min(indices)) == rx_passes(output)
+}
+
+#[test]
+fn indexing_never_adds_a_pass_for_small_vertex_layouts() {
+    assert!(!fits_index_passes(65535, 43690));
+    assert!(!fits_index_passes(32768, 21845));
+    assert!(fits_index_passes(43690, 43690));
+    assert!(fits_index_passes(7490, 43690));
+    assert!(!fits_index_passes(7490, 0));
+}
+
+#[test]
+fn rx5000_budget_and_first_draw_continuation_are_bounded() {
+    for (mb, size, fast) in [(0,64,false), (4096,64,false), (6144,128,true), (8192,256,true)] {
+        let b = budget(mb, true);
+        assert_eq!((b.output >> 20, b.fast), (size, fast));
+        assert!(!budget(mb, false).fast);
+    }
+    assert_eq!(rx_passes((32 << 20) / 35840), 71);
+    for cap in 4..=65535 {
+        let n = rx_passes(cap);
+        let slots = if n > 1 { cap & !3 } else { cap };
+        assert!((65535..=131072).contains(&(slots * n)));
+        assert!(n <= RX_MAX_CHUNKS);
+        assert!(u64::from(n) * ARG_BYTES + u64::from(slots * n) * 4 <= RX_INDIRECT_BYTES);
+        assert!(u64::from(n) * 2 * ARG_BYTES <= RX_INDIRECT_BYTES);
+    }
+}
+
 pub(crate) fn safe_indirect_count(available: u64, stride: u32, max: u32, offset: u32) -> u32 {
     if stride < 4 || stride % 4 != 0 || available < 4 || offset % 4 != 0 {
         return 0;
@@ -157,7 +340,7 @@ cbuffer PrepArgs : register(b0) {
     uint max_primitives;
     uint args_offset;
     uint count_offset;
-    uint has_count_buf;
+    uint input_kind;  // 0 records, 1 counted records, 2 independent single calls
     uint extra_chunks;
 };
 
@@ -167,11 +350,18 @@ RWByteAddressBuffer out_ind : register(u0);
 
 // A single dispatch prepares every chunk. Completely overwrite even
 // unused commands, since the scratch is reused across calls.
-void commands(uint total) {
+void commands(uint total, uint start) {
     for (uint i = 0; i <= extra_chunks; ++i) {
         uint n = min(total, group_cap);
-        out_ind.Store3(i * 32, uint3(n, 1, 1));
-        out_ind.Store4(i * 32 + 16, uint4(n * max_primitives * 3, 1, 0, 0));
+        uint at = (start + i) * 32;
+        out_ind.Store3(at, uint3(n, 1, 1));
+        // Indexed records reuse the padding after the three dispatch words.
+        if (max_primitives & 0x80000000u) {
+            out_ind.Store(at + 12, n * (max_primitives & 0x7fffffffu) * 3);
+            out_ind.Store4(at + 16, uint4(1, 0, 0, 0));
+        } else {
+            out_ind.Store4(at + 16, uint4(n * max_primitives * 3, 1, 0, 0));
+        }
         total -= n;
     }
 }
@@ -179,13 +369,17 @@ void commands(uint total) {
 [numthreads(1, 1, 1)]
 void main() {
     // The single-record path adds the chunk base in the mesh CS.
-    if (max_cmds == 1u && has_count_buf == 0u) {
+    if (max_cmds == 1u && input_kind != 1u) {
         uint gx = args_buf.Load(args_offset);
-        commands(gx <= 65535u ? gx : 0u);
+        commands(gx <= 65535u ? gx : 0u, 0);
+        if (input_kind == 2u) {
+            uint second = count_buf.Load(count_offset);
+            commands(second <= 65535u ? second : 0u, extra_chunks + 1);
+        }
         return;
     }
     uint num_cmds = min(max_cmds, 4096u);
-    if (has_count_buf != 0) {
+    if (input_kind == 1u) {
         num_cmds = min(num_cmds, count_buf.Load(count_offset));
     }
     uint limit = group_cap * (extra_chunks + 1);
@@ -201,12 +395,17 @@ void main() {
             emitted++;
         }
     }
-    commands(emitted);
+    commands(emitted, 0);
 }
 "#;
 pub(crate) fn create_prep_pipeline(
     device: &ID3D12Device,
 ) -> Option<(ID3D12RootSignature, ID3D12PipelineState)> {
+    create_mesh_pipeline(device, PREP_SOURCE)
+}
+
+pub(crate) fn create_mesh_pipeline(device: &ID3D12Device, source: &str)
+    -> Option<(ID3D12RootSignature, ID3D12PipelineState)> {
     let params = [
         D3D12_ROOT_PARAMETER {
             ParameterType: D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS,
@@ -283,11 +482,11 @@ pub(crate) fn create_prep_pipeline(
 
     let mut code = None;
     let mut compile_err = None;
-    // SAFETY: `PREP_SOURCE` is valid UTF-8 HLSL.
+    // SAFETY: source is valid UTF-8 HLSL.
     let hr = unsafe {
         D3DCompile(
-            PREP_SOURCE.as_ptr().cast(),
-            PREP_SOURCE.len(),
+            source.as_ptr().cast(),
+            source.len(),
             s!("mesh_emu_prep"),
             None,
             None,

@@ -78,7 +78,7 @@ pub(super) fn previous() -> Option<&'static HashSet<String>> {
     static KEYS: OnceLock<HashSet<String>> = OnceLock::new();
     let dir = super::blobs::dir()?;
     let keys = KEYS.get_or_init(|| {
-        let polaris = crate::barriers::legacy::enabled();
+        let polaris = jaxe_shader::emit::ray_misses();
         let keys = known_compute(&dir, polaris);
         if !keys.is_empty() {
             tracing::info!(

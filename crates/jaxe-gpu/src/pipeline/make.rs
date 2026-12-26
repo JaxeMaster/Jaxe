@@ -1449,7 +1449,7 @@ fn queue(p: &Arc<Pending>) -> bool {
         return false;
     }
     if p.computes() && !compute_all() && !was_used(&p.key) {
-        let legacy = crate::barriers::legacy::enabled();
+        let legacy = jaxe_shader::emit::ray_misses();
         let known = legacy && super::opening::previous().is_some_and(|keys| keys.contains(&p.key));
         if !known {
             if super::opening::enabled()
@@ -3111,6 +3111,7 @@ fn ret_b_supported(
     name: &str,
     wine: bool,
     wave32: bool,
+    rdna1: bool,
 ) -> RetBMode {
     let Some((0x1002, device)) = ids else {
         return RetBMode::Off;
@@ -3118,7 +3119,7 @@ fn ret_b_supported(
     if wine || wave32 {
         return RetBMode::Off;
     }
-    if amd_rx9000(device) || (mode == RetBMode::Extended && ret_b_older_rx(name)) {
+    if amd_rx9000(device) || (mode == RetBMode::Extended && (rdna1 || ret_b_older_rx(name))) {
         mode
     } else {
         RetBMode::Off
@@ -3156,6 +3157,7 @@ fn ret_b_selected(key: &str) -> Option<usize> {
             &host.adapter_name(),
             crate::host::on_wine(),
             jaxe_shader::emit::host_uses_wave32(),
+            jaxe_shader::emit::rdna1(),
         );
         tracing::info!(?requested, ?mode, "RET-B: reticle relay selection");
         mode
@@ -3368,12 +3370,12 @@ mod tests {
             (0x7590, "AMD Radeon RX 9060 XT"),
         ] {
             let ids = Some((0x1002, device));
-            assert_eq!(ret_b_supported(auto, ids, name, false, false), Extended);
-            assert_eq!(ret_b_supported(auto, ids, name, true, false), Off);
-            assert_eq!(ret_b_supported(auto, ids, name, false, true), Off);
-            assert_eq!(ret_b_supported(Off, ids, name, false, false), Off);
+            assert_eq!(ret_b_supported(auto, ids, name, false, false, false), Extended);
+            assert_eq!(ret_b_supported(auto, ids, name, true, false, false), Off);
+            assert_eq!(ret_b_supported(auto, ids, name, false, true, false), Off);
+            assert_eq!(ret_b_supported(Off, ids, name, false, false, false), Off);
             let legacy = if device >= 0x7500 { Standard } else { Off };
-            assert_eq!(ret_b_supported(Standard, ids, name, false, false), legacy);
+            assert_eq!(ret_b_supported(Standard, ids, name, false, false, false), legacy);
         }
         for (ids, name) in [
             (None, "RX 7900 XT"),
@@ -3382,8 +3384,23 @@ mod tests {
             (Some((0x1002, 0x1681)), "AMD Radeon 680M"),
             (Some((0x1002, 0)), "RX 70000"),
         ] {
-            assert_eq!(ret_b_supported(auto, ids, name, false, false), Off);
+            assert_eq!(ret_b_supported(auto, ids, name, false, false, false), Off);
         }
+    }
+
+    #[test]
+    fn rx5000_reticle_needs_the_selected_compatibility_path_and_wave64() {
+        use RetBMode::*;
+        let ids = Some((0x1002, 0x731f));
+        let check = |mode, wine, wave32, active| {
+            ret_b_supported(mode, ids, "Radeon RX 5700 XT", wine, wave32, active)
+        };
+        assert_eq!(check(Extended, false, false, true), Extended);
+        assert_eq!(check(Extended, false, false, false), Off);
+        assert_eq!(check(Extended, false, true, true), Off);
+        assert_eq!(check(Extended, true, false, true), Off);
+        assert_eq!(check(Off, false, false, true), Off);
+        assert_eq!(check(Standard, false, false, true), Off);
     }
 
     // Run alone. Uses two copied created-*.bin files and never dispatches a mesh.
@@ -3391,6 +3408,16 @@ mod tests {
     #[test]
     #[ignore = "requires an isolated AMD D3D12 host and copied lists in JAXE_TEST_RETICLE_CACHE"]
     fn reticle_device_accepts_paired_alternatives_and_keeps_native_draws_excluded() {
+        check_reticle_device(false);
+    }
+
+    #[test]
+    #[ignore = "isolated AMD host and copied lists in JAXE_TEST_RETICLE_CACHE"]
+    fn rx5000_reticle_builds_all_alternatives_with_mesh_emulation() {
+        check_reticle_device(true);
+    }
+
+    fn check_reticle_device(rdna1: bool) {
         use super::super::created;
         let dir = std::path::PathBuf::from(
             std::env::var_os("JAXE_TEST_RETICLE_CACHE").expect("copy the pipeline lists"),
@@ -3399,6 +3426,11 @@ mod tests {
         crate::shader_cache::use_shader_cache(dir.join("test-translations"));
         super::super::use_pipeline_cache(dir);
         let h = crate::host::host().expect("D3D12 host");
+        if rdna1 {
+            jaxe_shader::emit::set_rdna1(false, true, true, false);
+            crate::mesh_emu::set_rdna1(8192, true);
+            assert!(jaxe_shader::emit::emulate_mesh());
+        }
         eprintln!("RET-B on {}", h.adapter_name());
         assert!(h.is_amd());
         let relay = std::env::var("JAXE_ASTRA_RETICLE_RELAY")
@@ -3412,7 +3444,7 @@ mod tests {
             relay != "0" && !jaxe_shader::emit::host_uses_wave32() && !crate::host::on_wine();
         let extended = enabled
             && relay != "standard"
-            && (h.is_rdna4() || ret_b_older_rx(&h.adapter_name()));
+            && (rdna1 || h.is_rdna4() || ret_b_older_rx(&h.adapter_name()));
         let standard_color = "72e1239a2ae1e2d154d70f61968d01a4";
         let standard_mask = "ece0eb43e4bfacb0961ac6859b9b097b";
         let standard = enabled && h.is_rdna4() && relay == "standard";
@@ -3502,6 +3534,9 @@ mod tests {
                 "{} {:?} target {}",
                 p.key, b.profile.plane, b.color_format.0
             );
+        }
+        if rdna1 && enabled && relay != "standard" {
+            assert!(accepted >= 6, "missing RX 5000 mask or color producers");
         }
         eprintln!("{accepted} paired, {excluded} other excluded pipelines kept out");
         eprintln!(

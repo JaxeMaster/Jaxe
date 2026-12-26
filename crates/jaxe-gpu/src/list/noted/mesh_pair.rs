@@ -1,4 +1,4 @@
-//! Only the legacy pairing vtables reach this recorder. A candidate is a complete
+//! Only the pairing vtables reach this recorder. A candidate is a complete
 //! call even if the stream ends right here. The next matching call can
 //! extend it only while both are still owned by the recording thread.
 use super::*;
@@ -23,13 +23,16 @@ pub(super) extern "system" fn indirect(
     {
         return super::indirect(this, signature, max, arguments, at, count, count_at);
     }
-    pairs::SINGLE.fetch_add(1, Relaxed);
     let s = stream(this);
     // SAFETY: only the recording thread touches the open chunk.
     let joined = unsafe {
+        let words = &mut *s.open.get();
+        let end = s.candidate_end.replace(0);
+        pairs::single(words, end);
         extend(
-            &mut *s.open.get(),
-            s.candidate_end.replace(0),
+            words,
+            end,
+            jaxe_shader::emit::rdna1(),
             signature.word(),
             arguments.word(),
             at,
@@ -52,13 +55,17 @@ pub(super) extern "system" fn indirect(
 
 // Header, signature, arguments and offset. A different intervening call
 // necessarily adds a header and invalidates the remembered end.
-fn extend(words: &mut Vec<u64>, end: usize, signature: u64, arguments: u64, at: u64) -> bool {
-    if end < 5 || end != words.len() || words[end - 3..end - 1] != [signature, arguments] {
+fn extend(words: &mut Vec<u64>, end: usize, rdna1: bool, signature: u64, arguments: u64, at: u64) -> bool {
+    // Both calls already passed single_mesh. RDNA1 can bind separate
+    // argument views. Preserve both originals in case replay declines.
+    if end < 5 || end != words.len()
+        || (!rdna1 && words[end - 3..end - 1] != [signature, arguments])
+    {
         return false;
     }
     words[end - 5] = pair as Run as usize as u64;
-    words[end - 4] = (end + 1) as u64;
-    words.push(at);
+    words[end - 4] = (end + 3) as u64;
+    words.extend([signature, arguments, at]);
     true
 }
 
@@ -77,35 +84,27 @@ unsafe fn single(this: This, w: *mut u64) {
 }
 
 unsafe fn pair(this: This, w: *mut u64) {
-    // SAFETY: extend appended the second offset to a single call.
-    let [sig, args, a, b] = unsafe { w.cast::<[u64; 4]>().read() };
-    let args = This::unword(args);
+    // SAFETY: extend wrote two complete single-call payloads.
+    let calls = unsafe { w.cast::<[[u64; 3]; 2]>().read() };
     let mut result = Outcome::Arguments;
-    if let Some((base, size)) = crate::resource::buffer_bytes(args)
-        && let Some(addresses) = pairs::records(base as u64, size, [a, b])
+    let inputs = calls.map(|[_, args, at]| {
+        crate::resource::buffer_bytes(This::unword(args)).map(|(base, size)| (base as u64, size, at))
+    });
+    if let [Some(a), Some(b)] = inputs
+        && let Some(addresses) = pairs::records([a, b])
     {
         with_state(this, |list, state| {
             result = state.mesh_pair(list, addresses, pairs::mode());
         });
     }
     pairs::count(result);
-    if result == Outcome::Paired {
-        for _ in 0..2 {
-            crate::frame_lab::note(crate::frame_lab::Op::Indirect);
-            count_draw();
-        }
-    } else {
-        for at in [a, b] {
-            execute_indirect(
-                this,
-                This::unword(sig),
-                1,
-                args,
-                at,
-                std::ptr::null_mut(),
-                0,
-            );
-        }
+    let consumed = result.consumed();
+    for _ in 0..consumed {
+        crate::frame_lab::note(crate::frame_lab::Op::Indirect);
+        count_draw();
+    }
+    for [sig, args, at] in calls.into_iter().skip(consumed) {
+        execute_indirect(this, This::unword(sig), 1, This::unword(args), at, std::ptr::null_mut(), 0);
     }
 }
 
@@ -129,16 +128,25 @@ mod tests {
     fn intervening_calls_and_stream_boundaries_prevent_pairing() {
         let mut words = vec![1, 5, 2, 3, 64];
         let original = words.clone();
-        assert!(!extend(&mut words, 0, 2, 3, 80));
-        assert!(!extend(&mut words, 5, 1, 3, 80));
-        assert!(!extend(&mut words, 5, 2, 4, 80));
+        assert!(!extend(&mut words, 0, true, 2, 3, 80));
+        assert!(!extend(&mut words, 5, false, 1, 3, 80));
+        assert!(!extend(&mut words, 5, false, 2, 4, 80));
         assert_eq!(words, original);
         words.extend([42, 7]);
-        assert!(!extend(&mut words, 5, 2, 3, 80));
+        assert!(!extend(&mut words, 5, false, 2, 3, 80));
         words.truncate(5);
-        assert!(extend(&mut words, 5, 2, 3, 80));
-        assert_eq!(words[1..], [6, 2, 3, 64, 80]);
-        assert!(!extend(&mut words, 5, 2, 3, 96));
+        assert!(extend(&mut words, 5, false, 2, 3, 80));
+        assert_eq!(words[1..], [8, 2, 3, 64, 2, 3, 80]);
+        assert!(!extend(&mut words, 5, false, 2, 3, 96));
+    }
+
+    #[test]
+    fn rdna1_equivalent_calls_keep_both_original_resources_and_offsets() {
+        let mut words = vec![1, 5, 2, 3, 64];
+        assert!(extend(&mut words, 5, true, 7, 9, 0));
+        assert_eq!(words[1..], [8, 2, 3, 64, 7, 9, 0]);
+        let mut separated = vec![1, 5, 2, 3, 64, 42, 7];
+        assert!(!extend(&mut separated, 5, true, 7, 9, 0));
     }
 
     #[test]

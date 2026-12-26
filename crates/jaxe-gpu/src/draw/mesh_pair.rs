@@ -31,29 +31,33 @@ impl State {
         let Some(p) = crate::pipeline::published_host(pipeline) else {
             return Outcome::Pipeline;
         };
-        let Some(emu) = p.mesh_emu.as_ref().filter(|emu| emu.pair_safe) else {
+        let rdna1 = jaxe_shader::emit::rdna1();
+        let Some(emu) = p.mesh_emu.as_ref().filter(|emu| emu.pair_safe && (rdna1 || !emu.indexed)) else {
             return Outcome::Pipeline;
         };
-        if mode == Mode::Observe {
-            return Outcome::Observed;
-        }
-        let Some(s) = Scratch::get().filter(|s| s.pair_output().is_some()) else {
-            return Outcome::Scratch;
-        };
-        // One allocation, no counter, same graphics bindings. Each X word
-        // must resolve in the very same shadow as the original single call.
+        // Each X word must resolve in the same shadow as its original call.
         let [Some(args), Some(second)] =
             addresses.map(|addr| self.memo.lend(addr, 12, Asker::Indirect))
         else {
             return Outcome::Arguments;
         };
-        if !std::sync::Arc::ptr_eq(&args, &second) || addresses.iter().any(|&a| args.left(a) < 12) {
+        if (!rdna1 && !std::sync::Arc::ptr_eq(&args, &second))
+            || args.left(addresses[0]) < 12 || second.left(addresses[1]) < 12
+        {
             return Outcome::Arguments;
         }
-        let gpu = addresses.map(|addr| args.gpu(addr));
-        if gpu.iter().any(|addr| addr % 4 != 0) {
+        let gpu = [args.gpu(addresses[0]), second.gpu(addresses[1])];
+        if gpu.iter().any(|addr| addr % 4 != 0) || gpu[0].abs_diff(gpu[1]) < 12 {
             return Outcome::Arguments;
         }
+        if mode == Mode::Observe {
+            return Outcome::Observed;
+        }
+        let Some(s) = Scratch::get().filter(|s| {
+            rdna1 || (s.passes(s.capacity(emu.info.group_bytes())) == 1 && s.pair_output().is_some())
+        }) else {
+            return Outcome::Scratch;
+        };
         // Keep ordinary first-use accounting even when both calls pair.
         if crate::pipeline::host_pipeline(pipeline).is_none() {
             return Outcome::Pipeline;
@@ -62,11 +66,30 @@ impl State {
         if crate::perf_flags::stage_barriers() {
             list.stages.shader(false);
         }
-        for addr in addresses {
-            args.refresh(list, addr, 4, Ask::sized(Who::Indirect, 4));
+        for (src, addr) in [&args, &second].into_iter().zip(addresses) {
+            src.refresh(list, addr, 4, Ask::sized(Who::Indirect, 4));
         }
         list.keep(&args.buffer);
-        self.memo.lent = Some(args);
+        if !std::sync::Arc::ptr_eq(&args, &second) {
+            list.keep(&second.buffer);
+        }
+        self.memo.lent = Some(second);
+        if rdna1 {
+            // Share one PREP dispatch. Consume each call in full before
+            // reusing the output, including indexed multi-pass calls.
+            let [a, b] = gpu.map(|addr| (addr & 15) as u32);
+            let params = [1, 12, 0, 0, a, b, crate::mesh_emu::PAIR_ARGS, 0];
+            let indirect = (gpu[0] & !15, gpu[1] & !15, params);
+            return match self.emulated_mesh(list, p, 1, Some(indirect)) {
+                Ok(()) => Outcome::Paired,
+                Err(failure) => {
+                    if matches!(failure, MeshFailure::FirstPartial | MeshFailure::SecondPartial) {
+                        lost_draw(self.pipeline, Miss::Mesh);
+                    }
+                    failure.pair_result()
+                }
+            };
+        }
         list.note_gpu_work();
         let mark = |name: &'static str| {
             if s.time_passes {

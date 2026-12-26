@@ -1591,7 +1591,7 @@ mod sampler {
                     rows.push(line("PROFILE", console, VALUE));
                 }
                 let profile = std::env::var("JAXE_GPU_PROFILE_SHOWN").unwrap_or_default();
-                let profile = ["RX 9000", "RX 7000", "RX 6000", "Legacy"]
+                let profile = ["RX 9000", "RX 7000", "RX 6000", "RX 5000", "Legacy"]
                     .into_iter()
                     .find(|name| name.eq_ignore_ascii_case(profile.trim()))
                     .unwrap_or("Other");

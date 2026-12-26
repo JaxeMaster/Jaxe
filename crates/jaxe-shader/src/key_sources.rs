@@ -90,7 +90,7 @@ const KEPT: &[Kept] = &[
         upstream: include_str!("../key-sources/v2026.12.22.2/structure.rs.txt"),
         upstream_fnv: 0xf00508108f8f8273,
     },
-    // Polaris uses the original source texts plus mesh_emu.rs in sources().
+    // Compatibility uses the full texts plus mesh_emu.rs and bary.rs in sources().
     // Keep the native path's pre-Polaris inputs for unchanged translations.
     Kept {
         path: "emit/host.rs",
@@ -100,19 +100,19 @@ const KEPT: &[Kept] = &[
     },
     Kept {
         path: "emit/rayquery.rs",
-        ours: 0x682b75a4d1d40fc1,
+        ours: 0x0824866b0b8dca36,
         upstream: include_str!("../key-sources/ea616ed/emit/rayquery.rs.txt"),
         upstream_fnv: 0x8a6bb11c635001f6,
     },
     Kept {
         path: "emit/shader.rs",
-        ours: 0x731156e1512f03e0,
+        ours: 0xdf53da2d343e675c,
         upstream: include_str!("../key-sources/ea616ed/emit/shader.rs.txt"),
         upstream_fnv: 0x5deb40122648860d,
     },
     Kept {
         path: "emit/sites.rs",
-        ours: 0x2812336f0c7b5a1c,
+        ours: 0x2b79e43186079bf8,
         upstream: include_str!("../key-sources/ea616ed/emit/sites.rs.txt"),
         upstream_fnv: 0xc5f17e4ab2f4508b,
     },
@@ -122,7 +122,7 @@ const KEPT: &[Kept] = &[
     // Polaris uses the current sources directly, bypassing this alias.
     Kept {
         path: "emit/lower.rs",
-        ours: 0xb1cf706c61c6ace5,
+        ours: 0xdb4f54e9b395e55e,
         upstream: include_str!("../key-sources/v2026.12.22.3/emit/lower.rs.txt"),
         upstream_fnv: 0x0a889a00ccaeb94f,
     },
@@ -130,7 +130,7 @@ const KEPT: &[Kept] = &[
     // lib.rs adds per-program switches to the test allowlist.
     Kept {
         path: "lib.rs",
-        ours: 0xd3f9a7fe94138b9a,
+        ours: 0xd46521a5864cf8dc,
         upstream: include_str!("../key-sources/v2026.12.22.3/lib.rs.txt"),
         upstream_fnv: 0xab11cfb7d02ff7f9,
     },
@@ -138,7 +138,7 @@ const KEPT: &[Kept] = &[
     // for the selected programs. Their rule keys include the mask.
     Kept {
         path: "emit/mod.rs",
-        ours: 0xdf1479ab5815c23f,
+        ours: 0xb3ffa486bc6fe964,
         upstream: include_str!("../key-sources/v2026.12.22.3/emit/mod.rs.txt"),
         upstream_fnv: 0xdfe8dedf6d1e83a7,
     },
@@ -253,7 +253,7 @@ mod every_translator_file {
         let tables = |f: &str| f.starts_with("emit/by_hash/") || f.starts_with("emit/sites/")
             || f == "emit/bitcode/opt/ped_search.rs"
             || f == "emit/bitcode/opt/road.rs"
-            || f == "emit/mesh_emu.rs"; // Polaris-only input in sources()
+            || matches!(f, "emit/mesh_emu.rs" | "emit/bary.rs"); // Emulation-only inputs in sources()
         let missing: Vec<_> = files
             .iter()
             .filter(|f| {

@@ -80,7 +80,7 @@ impl<'a> Lower<'a> {
         s: Synthetic,
     ) -> Result<(), Why> {
         let site = sites::site(s.site).ok_or("a ray-query site not in the table")?;
-        if crate::emit::polaris() && s.kind != Kind::Init {
+        if crate::emit::ray_misses() && s.kind != Kind::Init {
             return self.synthetic_missed(inst, b, i, s, site);
         }
         match s.kind {

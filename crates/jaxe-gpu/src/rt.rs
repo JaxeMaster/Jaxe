@@ -274,8 +274,8 @@ fn make_ready() -> Option<Ready> {
     let host = host()?;
     // Device creation selects the renderer. A forced Polaris run on a DXR
     // device must follow the same no-structure path as actual Polaris.
-    if crate::barriers::legacy::enabled() {
-        tracing::info!("host ray tracing: off (Polaris legacy renderer)");
+    if jaxe_shader::emit::ray_misses() || crate::barriers::legacy::enabled() {
+        tracing::info!("host ray tracing: off (ray miss fallback)");
         return None;
     }
     let mut options = D3D12_FEATURE_DATA_D3D12_OPTIONS5::default();

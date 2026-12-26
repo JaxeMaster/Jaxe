@@ -1,5 +1,5 @@
 # Run the actual first-start block, Detect button and launch resolver against synthetic hardware.
-param([string]$Launcher = "$PSScriptRoot\..\release\jaxe.ps1", [switch]$Wpf, [switch]$Upgrade, [switch]$Polaris)
+param([string]$Launcher = "$PSScriptRoot\..\release\jaxe.ps1", [switch]$Wpf, [switch]$Upgrade, [switch]$Polaris, [switch]$Rdna1)
 $ErrorActionPreference = 'Stop'
 $source = & "$PSScriptRoot\Export-Launcher.ps1" -Launcher $Launcher
 $source = $source.Replace('[System.Windows.Forms.Screen]::PrimaryScreen.Bounds', '$script:screen')
@@ -26,11 +26,45 @@ if ($Wpf) {
             $source = $source.Replace('Gpu="AMD Radeon RX 9070 XT"; Gen="RDNA4"; IsAMD=$true; VramGB=16',
                 'Gpu="AMD Radeon RX 580 2048SP"; Gen="Polaris"; IsAMD=$true; VramGB=8')
         }
+        if ($Rdna1) {
+            $source = $source.Replace('Gpu="AMD Radeon RX 9070 XT"; Gen="RDNA4"; IsAMD=$true; VramGB=16',
+                'Gpu="AMD Radeon RX 5600 XT"; Gen="RDNA1"; IsAMD=$true; VramGB=6')
+        }
         $source += [Environment]::NewLine + '} catch { throw }'
         [IO.File]::WriteAllText("$fixture\launcher.ps1",$source,[Text.UTF8Encoding]::new($true))
         . "$fixture\launcher.ps1"
         $script:gameTimer.Stop()
         $script:padTimer.Stop()
+        if ($Rdna1) {
+            $card = $script:uiProfCards | Where-Object Tag -eq 'RX 5000'
+            $other = $script:uiProfCards | Where-Object Tag -eq 'Other'
+            $launch = Get-Launch $hw $s -ForGame
+            if (!$card.IsChecked -or $card.NameTb.Text -ne 'RX 5000' -or
+                $card.HardwareBadge.Visibility -ne 'Visible' -or $card.Visibility -ne 'Visible' -or
+                $other.Visibility -ne 'Collapsed' -or $launch.Cmd[1] -ne 'series-s' -or
+                $launch.Env.JAXE_GPU_PROFILE_SHOWN -ne 'RX 5000') { throw 'RX 5000 Auto card was not selected' }
+            $s.Extra = 'JAXE_RDNA1_AUTO=0'
+            Show-Tier -FromEdit
+            if ($card.IsChecked -or !$other.IsChecked -or $other.Visibility -ne 'Visible' -or
+                $s.Profile -ne 'Auto') { throw 'RX 5000 opt-out still shows the tuned profile' }
+            $s.Extra = ''
+            Show-Tier -FromEdit
+            if (!$card.IsChecked -or $other.Visibility -ne 'Collapsed') { throw 'RX 5000 Auto was not restored' }
+            $result = @{Gpu='AMD Radeon RX 9070 XT'; Kind='discrete'; DedicatedMB=16384; Pci='1002:7550'}
+            [void](Update-ProfileAdapter $script:updatedHardware $result)
+            Update-ProfCardTexts
+            Show-Tier -FromEdit
+            $native = Get-Launch $hw $s -ForGame
+            if ($card.Visibility -ne 'Collapsed' -or $native.Cmd[1] -ne 'series-x' -or
+                $native.Env.JAXE_GPU_PROFILE_SHOWN -eq 'RX 5000') { throw 'RX 5000 remained after adapter change' }
+            $result = @{Gpu='AMD Radeon Graphics'; Kind='discrete'; DedicatedMB=4096; Pci='1002:7340'}
+            [void](Update-ProfileAdapter $script:updatedHardware $result)
+            Update-ProfCardTexts
+            Show-Tier -FromEdit
+            if (!$card.IsChecked -or (Get-Launch $hw $s -ForGame).Game.resolution -ne '1280x720') { throw 'RX 5000 PCI correction failed' }
+            'RX 5000 WPF Auto, badge, adapter change and PCI correction passed'
+            return
+        }
         if ($Polaris) {
             $card = $script:uiProfCards | Where-Object Tag -eq 'Other'
             $launch = Get-Launch $hw $s -ForGame
@@ -346,6 +380,57 @@ function Assert-Pick($ok,$label) {
 }
 [void][IO.Directory]::CreateDirectory($Root)
 try {
+    foreach ($case in @(@('5300M',3,'1280x720',1200),@('5500 XT',4,'1280x720',1200),@('5600M',6,'1664x936',1800),@('5700 XT',8,'1920x1080',2400))) {
+        $model,$vram,$resolution,$budget = $case
+        $gpu = "AMD Radeon RX $model"
+        $hw = @{Gpu=$gpu;Gen=(Get-GpuGeneration $gpu);VramGB=$vram;RamGB=32;Threads=16;IsAMD=$true}
+        $script:screen = @{Width=2560;Height=1440}
+        [IO.File]::Delete($Ini)
+        $s = Load-Settings
+        . $start
+        foreach ($rules in 'Classic','Updated') {
+            if ($rules -eq 'Updated') { . $detect }
+            $s = Load-Settings
+            foreach ($mode in 'Play','Prepare','Benchmark') {
+                if ($mode -eq 'Benchmark') { $s._Bench = '1' }
+                $run = Get-Launch $hw $s -ForGame:($mode -ne 'Prepare')
+                if ($mode -eq 'Benchmark') { [IO.Directory]::Delete($run.Env.JAXE_DRIVE_DIR); $s.Remove('_Bench') }
+                Assert-Pick ($hw.Gen -eq 'RDNA1' -and (Get-SeriesProfile $hw $s) -eq 'RX 5000' -and
+                    $run.Cmd[1] -eq 'series-s' -and $run.Game.resolution -eq $resolution -and
+                    $run.Game.upscaler_mode -eq 'performance' -and ($run.Cmd -join ' ') -match "--stream-budget $budget( |$)" -and
+                    $run.Env.JAXE_GPU_PROFILE_SHOWN -eq 'RX 5000' -and
+                    $run.Env.JAXE_MOTION_DENOISE -eq 'spatial' -and $run.Env.JAXE_RDNA_REFLECTIONS -eq '1' -and
+                    !$run.Env.Contains('JAXE_POLARIS_AUTO') -and $run.Summary -like 'RX 5000*') "$gpu $rules $mode RDNA1 Auto"
+            }
+        }
+        $s.Profile = 'Other'
+        $other = Get-Launch $hw $s
+        Assert-Pick ($other.Cmd[1] -eq 'series-x' -and $other.Env.JAXE_GPU_PROFILE_SHOWN -eq 'Other' -and
+            !$other.Env.Contains('JAXE_RDNA_REFLECTIONS')) "$gpu manual Other"
+        $s.Profile = 'Auto'
+        Assert-Pick ($s.SpeckleFilter -eq 'Profile') "$gpu default filtering follows profile"
+        $s.SpeckleFilter = 'Off'
+        Save-Settings $s
+        $s = Load-Settings
+        $manualOff = Get-Launch $hw $s -ForGame
+        Assert-Pick ($s.SpeckleFilter -eq 'Off' -and !$manualOff.Env.Contains('JAXE_MOTION_DENOISE') -and
+            $manualOff.Env.JAXE_RDNA_REFLECTIONS -eq '1') "$gpu persisted filter off"
+        $s.SpeckleFilter = 'On'
+        Assert-Pick ((Get-Launch $hw $s -ForGame).Env.JAXE_MOTION_DENOISE -eq '1') "$gpu manual filter on"
+        $s.SpeckleFilter = 'Profile'
+        $s.Extra = 'JAXE_RDNA_REFLECTIONS=0;JAXE_MOTION_DENOISE=0'
+        $raw = Get-Launch $hw $s
+        Assert-Pick ($raw.Env.JAXE_RDNA_REFLECTIONS -eq '0' -and $raw.Env.JAXE_MOTION_DENOISE -eq '0') "$gpu lighting overrides"
+        $s.Extra = 'JAXE_RDNA1_AUTO=0'
+        $off = Get-Launch $hw $s
+        Assert-Pick ($off.Cmd[1] -eq 'series-x' -and $off.Env.JAXE_RDNA1_AUTO -eq '0' -and $off.Env.JAXE_GPU_PROFILE_SHOWN -eq 'Other' -and
+            !$off.Env.Contains('JAXE_RDNA_REFLECTIONS') -and !$off.Env.Contains('JAXE_MOTION_DENOISE')) "$gpu opt out"
+        $s.Extra = ''
+        $s.Console = 'Series X'; $s.StreamBudget = '1500'; $s.Resolution = '1440p'; $s.UpscaleQuality = 'Balanced'
+        $override = Get-Launch $hw $s
+        Assert-Pick ($override.Cmd[1] -eq 'series-x' -and $override.Cmd -contains '1500' -and
+            $override.Game.resolution -eq '2560x1440' -and $override.Game.upscaler_mode -eq 'balanced') "$gpu manual"
+    }
     foreach ($model in '460','470','480','550','560','570','580 2048SP','590 GME') {
         $gpu = "AMD Radeon RX $model"
         $hw = @{Gpu=$gpu;Gen=(Get-GpuGeneration $gpu);VramGB=8;RamGB=32;Threads=16;IsAMD=$true}

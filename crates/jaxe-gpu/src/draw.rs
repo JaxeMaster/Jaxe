@@ -2296,6 +2296,73 @@ fn record_mesh_chunks(
     true
 }
 
+#[derive(Debug, PartialEq, Eq)]
+enum MeshFailure {
+    Unstarted,
+    FirstPartial,
+    FirstComplete,
+    SecondPartial,
+}
+
+impl MeshFailure {
+    fn pair_result(&self) -> crate::mesh_emu::pairs::Result {
+        use crate::mesh_emu::pairs::Result;
+        match self {
+            Self::Unstarted => Result::Bind,
+            Self::FirstPartial | Self::FirstComplete => Result::RetrySecond,
+            Self::SecondPartial => Result::Partial,
+        }
+    }
+}
+
+// The two calls in a pair share PREP only. Each gets its own group IDs,
+// command slots, draw order and accounting. Never replay a drawn prefix.
+fn record_mesh_calls(
+    draws: &crate::readers::Tally,
+    work: u32,
+    cap: u32,
+    paired: bool,
+    mut record: impl FnMut(u32, u32, u32) -> bool,
+) -> Result<(), MeshFailure> {
+    let mut slot = 0;
+    for call in 0..=u32::from(paired) {
+        let start = slot;
+        if !record_mesh_chunks(draws, work, cap, |base, n| {
+            let ran = record(slot, base, n);
+            slot += u32::from(ran);
+            ran
+        }) {
+            return Err(match (call, slot == start) {
+                (0, true) => MeshFailure::Unstarted,
+                (0, false) => MeshFailure::FirstPartial,
+                (_, true) => MeshFailure::FirstComplete,
+                (_, false) => MeshFailure::SecondPartial,
+            });
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn paired_mesh_restarts_group_ids_without_replaying_a_partial_draw() {
+    let draws = crate::readers::Tally::new();
+    let mut seen = Vec::new();
+    record_mesh_calls(&draws, 8, 4, true, |slot, base, n| {
+        seen.push((slot, base, n));
+        true
+    }).unwrap();
+    assert_eq!(seen, [(0, 0, 4), (1, 4, 4), (2, 0, 4), (3, 4, 4)]);
+    assert_eq!(draws.get(), 2);
+    for failure in 0..4 {
+        let outcome = record_mesh_calls(&draws, 8, 4, true, |slot, _, _| slot != failure);
+        let failure_kind = outcome.unwrap_err();
+        let consumed = failure_kind.pair_result().consumed() as u32;
+        assert_eq!(failure_kind == MeshFailure::FirstComplete, failure == 2);
+        // Original calls after this prefix must still go through normal replay.
+        assert_eq!(consumed, failure.div_ceil(2), "failed at slot {failure}");
+    }
+}
+
 #[test]
 fn emulated_mesh_counts_one_draw_per_recorded_call() {
     let draws = crate::readers::Tally::new();
@@ -4595,7 +4662,7 @@ impl State {
             if plan.memory || plan.structures {
                 crate::bvh::walker_bound(&stage.shader.hash);
             }
-            if stage.walks_listed && (plan.memory || !crate::barriers::legacy::enabled()) {
+            if stage.walks_listed && (plan.memory || !jaxe_shader::emit::ray_misses()) {
                 crate::rt::walks_bound(&stage.shader.hash);
             }
             // Structures it picks from the view heap: kept for the list, or the dispatch is
@@ -7000,20 +7067,25 @@ impl State {
         p: &HostPipeline,
         total: u32,
         indirect: Option<(u64, u64, [u32; 8])>,
-    ) -> bool {
+    ) -> Result<(), MeshFailure> {
         use crate::host::transition;
-        let Some(emu) = &p.mesh_emu else { return false };
-        let Some(s) = crate::mesh_emu::Scratch::get() else {
-            return false;
-        };
+        use crate::mesh_emu::{ARG_BYTES, PAIR_ARGS, Scratch};
+        let emu = p.mesh_emu.as_ref().ok_or(MeshFailure::Unstarted)?;
+        let s = Scratch::get().ok_or(MeshFailure::Unstarted)?;
+        let paired = indirect.is_some_and(|(_, _, params)| params[6] == PAIR_ARGS);
+        let mapped = indirect.is_some_and(|(_, _, params)| params[0] != 1 || params[6] == 1);
         let mut cap = s.capacity(emu.info.group_bytes());
-        let chunks = if indirect.is_some() { s.chunks } else { 1 };
+        let indexed = s.indexed.as_ref().filter(|_| emu.indexed);
+        if let Some(idx) = indexed {
+            cap = cap.min(idx.capacity(emu.info.max_primitives));
+        }
+        let chunks = if indirect.is_some() { s.passes(cap) } else { 1 };
         if chunks > 1 {
             // Each map slice is a raw root SRV at a 16-byte boundary.
             cap &= !3;
         }
         if cap == 0 {
-            return false;
+            return Err(MeshFailure::Unstarted);
         }
         let l = &list.list;
         let common = D3D12_RESOURCE_STATE_COMMON;
@@ -7042,10 +7114,10 @@ impl State {
         unsafe {
             let out = s.output.GetGPUVirtualAddress();
             let args_base = s.indirect.GetGPUVirtualAddress();
-            let map = args_base + u64::from(chunks) * crate::mesh_emu::ARG_BYTES;
+            let map = args_base + u64::from(chunks) * ARG_BYTES;
             if let Some((args, counter, mut params)) = indirect {
                 params[2] = cap;
-                params[3] = emu.info.max_primitives;
+                params[3] = emu.info.max_primitives | (u32::from(emu.indexed) << 31);
                 params[7] = chunks - 1;
                 l.ResourceBarrier(&[transition(&s.indirect, common, uav)]);
                 l.SetComputeRootSignature(&s.prep.0);
@@ -7066,25 +7138,38 @@ impl State {
             ]);
             // A failed bind can end the loop before any output was produced.
             let mut output_state = uav;
+            let mut index_state = common;
             // The true group count lives on the GPU. Record a bounded
             // number of command pairs, consuming each output before reuse.
             let work = if indirect.is_some() { chunks * cap } else { total };
-            let complete = record_mesh_chunks(&DRAWN, work, cap, |base, n| {
-                let at = if chunks > 1 {
-                    u64::from(base / cap) * crate::mesh_emu::ARG_BYTES
-                } else {
-                    0
-                };
-                if !self.bind_pass::<true>(list, p, false) {
+            let mut reused = 0;
+            let complete = record_mesh_calls(&DRAWN, work, cap, paired, |slot, base, n| {
+                let at = u64::from(slot) * ARG_BYTES;
+                // No title commands intervene between slices. A new call
+                // (including the second half of a pair) always binds in full.
+                let reuse = base != 0 && emu.reuse_bindings
+                    && self.host_pipeline == p.pso.as_raw() as usize
+                    && self.host_heaps == self.heaps
+                    && self.host_roots[0] == p.root.as_raw() as usize;
+                if reuse && list.pass_state_left() {
+                    self.set_again(list);
+                }
+                // The index converter replaces the compute root. In that case
+                // bind all compute arguments again, including the output UAV.
+                let keep_cs = reuse && self.host_roots[1] == emu.cs_root.as_raw() as usize;
+                if keep_cs {
+                    l.SetPipelineState(&emu.cs_pso);
+                    self.host_pipeline = emu.cs_pso.as_raw() as usize;
+                } else if !self.bind_pass::<true>(list, p, false) {
                     return false;
                 }
-                if base != 0 {
+                if slot != 0 {
                     l.ResourceBarrier(&[transition(&s.output, srv, uav)]);
                 }
-                l.SetComputeRootUnorderedAccessView(emu.cs_uav_param, out);
-                if let Some(i) = emu.cs_base_param {
-                    let mapped =
-                        indirect.is_some_and(|(_, _, params)| params[0] != 1 || params[6] != 0);
+                if !keep_cs {
+                    l.SetComputeRootUnorderedAccessView(emu.cs_uav_param, out);
+                }
+                if let Some(i) = emu.cs_base_param && (!keep_cs || !mapped) {
                     l.SetComputeRoot32BitConstant(
                         i,
                         if mapped {
@@ -7095,19 +7180,39 @@ impl State {
                         0,
                     );
                 }
-                if let Some(i) = emu.cs_map_param {
-                    let offset = if chunks > 1 { u64::from(base) * 4 } else { 0 };
+                if let Some(i) = emu.cs_map_param && (!keep_cs || mapped) {
+                    let offset = if mapped { u64::from(base) * 4 } else { 0 };
                     l.SetComputeRootShaderResourceView(i, map + offset);
                 }
                 mark(crate::cardzones::MESH_COMPUTE);
                 if indirect.is_some() {
-                    l.ExecuteIndirect(&s.dispatch, 1, &s.indirect, at, None, 0);
+                    s.execute(l, &s.dispatch, at);
                 } else {
                     l.Dispatch(n, 1, 1);
                 }
-                l.ResourceBarrier(&[transition(&s.output, uav, srv)]);
+                let ready = transition(&s.output, uav, srv);
                 output_state = srv;
-                let bound = self.bind(list, p, false);
+                if let Some(idx) = indexed {
+                    l.ResourceBarrier(&[ready, transition(&idx.buffer, index_state, uav)]);
+                    idx.record(l, s, &emu.info, n, indirect.map(|_| at));
+                    index_state = D3D12_RESOURCE_STATE_INDEX_BUFFER;
+                    self.host_roots[1] = 0;
+                    self.host_pipeline = 0;
+                    self.input_index = None;
+                } else {
+                    l.ResourceBarrier(&[ready]);
+                }
+                if reuse && !keep_cs && list.pass_state_left() {
+                    self.set_again(list);
+                }
+                let keep_gfx = reuse && self.host_roots[0] == p.root.as_raw() as usize
+                    && self.host_heaps == self.heaps;
+                if keep_gfx {
+                    l.SetPipelineState(&p.pso);
+                    self.host_pipeline = p.pso.as_raw() as usize;
+                    reused += 1;
+                }
+                let bound = keep_gfx || self.bind(list, p, false);
                 if bound {
                     self.targets_used(list);
                     if base == 0
@@ -7117,13 +7222,21 @@ impl State {
                     {
                         list.local_shadow.drawn(list, self.depth, p);
                     }
-                    self.sent.set(list, false, emu.gfx_srv_param, Arg::Srv, out);
-                    l.IASetPrimitiveTopology(
-                        windows::Win32::Graphics::Direct3D::D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST,
-                    );
+                    if !keep_gfx {
+                        self.sent.set(list, false, emu.gfx_srv_param, Arg::Srv, out);
+                        l.IASetPrimitiveTopology(
+                            windows::Win32::Graphics::Direct3D::D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST,
+                        );
+                    }
                     mark(crate::cardzones::MESH_UNPACK);
-                    if indirect.is_some() {
-                        l.ExecuteIndirect(&s.draw, 1, &s.indirect, at + 16, None, 0);
+                    if let Some(idx) = indexed {
+                        if indirect.is_some() {
+                            s.execute(l, &idx.draw, at + 12);
+                        } else {
+                            l.DrawIndexedInstanced(n * emu.info.max_primitives * 3, 1, 0, 0, 0);
+                        }
+                    } else if indirect.is_some() {
+                        s.execute(l, &s.draw, at + 16);
                     } else {
                         l.DrawInstanced(n * emu.info.max_primitives * 3, 1, 0, 0);
                     }
@@ -7135,12 +7248,21 @@ impl State {
                         });
                     }
                 }
+                if indexed.is_some() {
+                    l.IASetIndexBuffer(None);
+                }
                 bound
             });
-            l.ResourceBarrier(&[
-                transition(&s.output, output_state, common),
-                transition(&s.indirect, input, common),
-            ]);
+            if reused != 0 {
+                crate::mesh_emu::pairs::REUSED.fetch_add(reused, std::sync::atomic::Ordering::Relaxed);
+            }
+            let output = transition(&s.output, output_state, common);
+            let args = transition(&s.indirect, input, common);
+            if let Some(idx) = indexed.filter(|_| index_state != common) {
+                l.ResourceBarrier(&[output, args, transition(&idx.buffer, index_state, common)]);
+            } else {
+                l.ResourceBarrier(&[output, args]);
+            }
             if self.topology_set && self.topology != 4 {
                 self.topology_set = false;
                 self.set_topology(list, self.topology);
@@ -7169,7 +7291,7 @@ impl State {
         };
         #[cfg(feature = "diagnostics")]
         self.trace("mesh", x, 0);
-        if crate::barriers::legacy::enabled() {
+        if jaxe_shader::emit::emulate_mesh() {
             // This branch bypasses prepare_for, including its draw boundary.
             self.reflection = None;
             if crate::perf_flags::stage_barriers() {
@@ -7182,11 +7304,17 @@ impl State {
                 || crate::pipeline::missing_cause(pipeline),
                 |p| {
                     let p = self.quad_pipeline(p);
-                    self.emulated_mesh(list, p, x, None)
+                    self.emulated_mesh(list, p, x, None).is_ok()
                 },
             );
-            self.queried(list, result.is_ok());
-            if let Err(why) = result {
+            // Only a published, paired RET-B bundle can satisfy an omitted
+            // direct reticle draw. Never submit the native mesh shader.
+            let restored = matches!(result, Err(Miss::Refused))
+                && ret_b_direct
+                && jaxe_shader::emit::rdna1()
+                && self.ret_b_missing(list, x);
+            self.queried(list, result.is_ok() || restored);
+            if let Err(why) = result && !restored {
                 lost_draw(self.pipeline, why);
             }
             return;
@@ -9631,14 +9759,14 @@ impl State {
                 (gpu & 15) as u32,
             );
             if safe == 0 {
-                return dropped("invalid Polaris indirect arguments");
+                return dropped("invalid emulated mesh indirect arguments");
             }
             let len = u64::from(stride) * u64::from(safe - 1) + 4;
             args.refresh(list, arguments, len, Ask::sized(Who::Indirect, len));
             list.keep(&args.buffer);
             let (count_gpu, has_count) = if let Some((buf, at)) = counter {
                 if at % 4 != 0 || buf.left(at) < 4 {
-                    return dropped("invalid Polaris count");
+                    return dropped("invalid emulated mesh count");
                 }
                 buf.refresh(list, at, 4, Ask::sized(Who::Indirect, 4));
                 list.keep(&buf.buffer);
@@ -9657,7 +9785,9 @@ impl State {
                 0,
             ];
             let p = self.quad_pipeline(p);
-            let ran = self.emulated_mesh(list, p, 1, Some((gpu & !15, count_gpu & !15, params)));
+            let ran = self
+                .emulated_mesh(list, p, 1, Some((gpu & !15, count_gpu & !15, params)))
+                .is_ok();
             self.memo.lent = Some(args);
             self.queried(list, ran);
             return if ran {

@@ -64,6 +64,8 @@ play.detect|Beste Einstellungen f\u00fcr diesen PC erkennen
 play.tune|Auf diese FPS abstimmen (startet das Spiel)
 play.tuneStopped|Die automatische Anpassung wurde wegen zu weniger FPS-Messungen im Spiel gestoppt. Die Launcher-Einstellungen bleiben unver\u00e4ndert. Starte das Spiel normal und lade einen Spielstand, bevor du es erneut versuchst.
 play.tuneNote|Das Abstimmen startet einen Benchmark: Das Spiel startet mehrmals selbst neu (bis zu 25 Min.).
+help.SpeckleFilter|Profil filtert Schatten auf der RX 5000. Bei anderen Karten bleibt der Filter aus. Ein filtert auch bewegte Bereiche.
+play.prof.RX 5000|RX 5000\nSeries S, Mesh-Emulation und FSR f\u00fcr RDNA 1.
 ui.polarisAuto|Automatische Polaris-Kompatibilit\u00e4t (experimentell).
 ui.profLowNote|Weniger Details bei unter 10 GB VRAM, unter 15 GB RAM oder bestimmten mobilen GPUs.
 ui.smallCard|Knapper Grafikspeicher. Series S kann den Verbrauch senken.

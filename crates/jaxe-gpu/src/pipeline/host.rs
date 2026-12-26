@@ -9,6 +9,8 @@ pub(crate) mod ret_b;
 
 #[cfg(test)]
 mod fog_tests;
+#[cfg(test)]
+mod rdna1_tests;
 
 use std::collections::HashMap;
 use std::ffi::{CStr, CString};
@@ -145,7 +147,7 @@ fn host_blend(blend: &D3D12_BLEND_DESC, targets: &D3D12_RT_FORMAT_ARRAY) -> D3D1
         if integer_format(format) {
             return true;
         }
-        if !crate::barriers::legacy::enabled() {
+        if !jaxe_shader::emit::emulate_mesh() {
             return false;
         }
         let Some(host) = host() else { return false };
@@ -766,6 +768,9 @@ fn refuse(reason: &'static str, shaders: &[Arc<Shader>]) -> Option<HostPipeline>
 /// without hardware mesh shaders (`Polaris`).
 pub(crate) struct EmulatedMeshPipeline {
     pub(crate) pair_safe: bool,
+    /// Reuse title bindings only between slices of one read-only RX 5000 draw.
+    pub(crate) reuse_bindings: bool,
+    pub(crate) indexed: bool,
     pub(crate) info: jaxe_shader::emit::MeshEmu,
     pub(crate) cs_pso: ID3D12PipelineState,
     pub(crate) cs_root: ID3D12RootSignature,
@@ -850,7 +855,7 @@ impl HostPipeline {
             );
             stages
         };
-        if mesh.is_some() && !crate::barriers::legacy::enabled() && !host()?.mesh_shaders() {
+        if mesh.is_some() && !jaxe_shader::emit::emulate_mesh() && !host()?.mesh_shaders() {
             return refuse(
                 "the host GPU has no mesh shaders (or no shader model 6.6)",
                 shaders,
@@ -1116,7 +1121,14 @@ impl HostPipeline {
             // 2. Unpack vertex shader (`vs_6_6`) matched to the title's PS (if any).
             let ps_translated = stages.get(1).and_then(|&(s, _, sq)| translation(s, sq));
             let ps_dxil = ps_translated.map(|t| t.host.dxil.as_slice());
-            let unpack_vs = match jaxe_shader::emit::unpack_vertex_shader(&emu_meta, ps_dxil) {
+            let fast = crate::mesh_emu::fast_mesh().then(crate::mesh_emu::Scratch::get).flatten();
+            let indexed_vs = fast
+                .filter(|s| s.can_index(emu_meta.group_bytes(), emu_meta.max_primitives))
+                .and_then(|_| jaxe_shader::emit::indexed_vertex_shader(&emu_meta, ps_dxil));
+            let indexed = indexed_vs.is_some();
+            let unpack_vs = match indexed_vs.map_or_else(
+                || jaxe_shader::emit::unpack_vertex_shader(&emu_meta, ps_dxil), Ok,
+            ) {
                 Ok(vs) => vs,
                 Err(e) => {
                     tracing::warn!(error = %e, ?shaders, "mesh emulation: unpack vertex shader failed");
@@ -1227,17 +1239,19 @@ impl HostPipeline {
                 }
             };
             crate::host::name(&gfx_pso, || format!("mesh-emu-gfx {shaders:?}"));
-            let pair_safe = !quad
-                && matches!(gfx_bound.as_slice(), [ps] if
-                    crate::mesh_emu::pairs::audited(&ms_shader.hash, &ps.shader.hash))
-                && std::iter::once(&cs_stage).chain(&gfx_bound).all(|s| {
-                    let t = s.translated();
-                    !t.replaced && !t.stores && !t.stores_images && !t.stores_by_address
-                        && s.root_uavs.is_empty()
-                        && t.used.iter().all(|u| matches!(u.kind,
-                            jaxe_shader::ResourceType::Srv | jaxe_shader::ResourceType::Sampler
-                                | jaxe_shader::ResourceType::Cbv))
-                });
+            let read_only = !quad && std::iter::once(&cs_stage).chain(&gfx_bound).all(|s| {
+                let t = s.translated();
+                !t.replaced && !t.stores && !t.stores_images && !t.stores_by_address
+                    && s.root_uavs.is_empty()
+                    && t.used.iter().all(|u| matches!(u.kind,
+                        jaxe_shader::ResourceType::Srv | jaxe_shader::ResourceType::Sampler
+                            | jaxe_shader::ResourceType::Cbv))
+            });
+            let pair_safe = read_only && matches!(gfx_bound.as_slice(), [ps] if
+                crate::mesh_emu::pairs::audited(&ms_shader.hash, &ps.shader.hash));
+            let reuse_bindings = read_only && fast.is_some()
+                && !cfg!(feature = "diagnostics")
+                && !cs_stage.heap_structures && !gfx_bound.iter().any(|s| s.heap_structures);
             return Some(HostPipeline {
                 lighting: false,
                 corona: false,
@@ -1261,6 +1275,8 @@ impl HostPipeline {
                 card_name: std::sync::OnceLock::new(),
                 mesh_emu: Some(Box::new(EmulatedMeshPipeline {
                     pair_safe,
+                    reuse_bindings,
+                    indexed,
                     info: emu_meta,
                     cs_pso,
                     cs_root,
@@ -1273,7 +1289,7 @@ impl HostPipeline {
             });
         }
 
-        if mesh.is_some() && crate::barriers::legacy::enabled() {
+        if mesh.is_some() && jaxe_shader::emit::emulate_mesh() {
             return refuse("missing mesh emulation metadata", shaders);
         }
         // The root signature the translated shaders' bindings define.
@@ -1634,6 +1650,22 @@ impl HostPipeline {
         // that completes each one from the three vertices the vertex
         // shader made. Without it (refused here or by the host) the draws
         // fall back on what `draw` does for rectangles.
+        // Emulated meshes emit the corner data in the unpack VS. Ordinary triangle
+        // pipelines need a geometry stage to see all three vertices together.
+        let mut bary_gs = None;
+        if jaxe_shader::emit::triangle_weights()
+            && let Some(ps) = stages.get(1).and_then(|&(s, _, quad)| translation(s, quad))
+            && jaxe_shader::emit::needs_barycentrics_gs(&ps.host.dxil)
+        {
+            if g.topology != D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE && g.topology.0 != QUADS {
+                tracing::warn!(?shaders, "unsupported topology for triangle interpolation");
+                return None;
+            }
+            let vs = &stages[0].0.translated()?.host.dxil;
+            bary_gs = Some(jaxe_shader::emit::barycentrics_gs(vs, &ps.host.dxil)
+                .inspect_err(|e| tracing::warn!(error = %e, ?shaders, "triangle interpolation GS refused"))
+                .ok()?);
+        }
         let mut rect_gs = None;
         if g.topology.0 == RECTANGLES {
             let ps = stages.get(1).and_then(|&(s, _, quad)| translation(s, quad));
@@ -1651,7 +1683,7 @@ impl HostPipeline {
             VS: code(0),
             PS: code(1),
             GS: rect_gs
-                .as_ref()
+                .as_ref().or(bary_gs.as_ref())
                 .map_or(D3D12_SHADER_BYTECODE::default(), |gs| {
                     D3D12_SHADER_BYTECODE {
                         pShaderBytecode: gs.as_ptr().cast(),
@@ -1689,7 +1721,7 @@ impl HostPipeline {
         // disk; the others keep theirs.
         let name = |gs: Option<&Vec<u8>>| match gs {
             Some(gs) => super::blobs::name(
-                "graphics rectangles",
+                if bary_gs.is_some() { "graphics barycentrics" } else { "graphics rectangles" },
                 &root_blob,
                 &[&code_bytes(&code(0)), &code_bytes(&code(1)), &gs[..]],
                 &state,
@@ -1730,7 +1762,7 @@ impl HostPipeline {
         // Before the host compiles it: a crash in the driver's compiler
         // leaves this line without the "made" line after it.
         tracing::trace!(?shaders, "host pipeline: creating");
-        let mut made = make(&desc, &name(rect_gs.as_ref()));
+        let mut made = make(&desc, &name(rect_gs.as_ref().or(bary_gs.as_ref())));
         if made.is_err() && super::blobs::passed_over() {
             // Its blob is on disk: not made now (`super::blobs::unless_on_disk`).
             return None;
@@ -2201,8 +2233,38 @@ fn polaris_pipeline_creates_compute_unpack_and_indirect_signatures() {
     let h = host().unwrap();
     crate::barriers::legacy::enable(&h.device);
     jaxe_shader::emit::set_polaris();
-    jaxe_shader::emit::set_host_native_16bit(false);
-    jaxe_shader::emit::set_host_rdna(false);
+    check_compat_pipelines();
+}
+
+#[test]
+#[ignore = "isolated process, D3D12 and JAXE_TEST_SHADER_CACHE"]
+fn rx5000_enhanced_barriers_use_emulation_and_ray_misses() {
+    crate::shader_replace::open().unwrap();
+    let _h = host().unwrap();
+    assert!(!crate::barriers::legacy::enabled());
+    jaxe_shader::emit::set_rdna1(false, true, true, false);
+    crate::mesh_emu::set_rdna1(8192, true);
+    check_compat_pipelines();
+}
+
+#[test]
+#[ignore = "isolated process, D3D12 and JAXE_TEST_SHADER_CACHE"]
+fn rx5000_legacy_barriers_keep_low_memory_serial_mesh() {
+    crate::shader_replace::open().unwrap();
+    let h = host().unwrap();
+    crate::barriers::legacy::enable(&h.device);
+    jaxe_shader::emit::set_rdna1(false, true, true, false);
+    crate::mesh_emu::set_rdna1(4096, true);
+    assert_eq!(crate::mesh_emu::pairs::mode(), crate::mesh_emu::pairs::Mode::Off);
+    check_compat_pipelines();
+}
+
+#[cfg(test)]
+fn check_compat_pipelines() {
+    if !jaxe_shader::emit::rdna1() {
+        jaxe_shader::emit::set_host_native_16bit(false);
+        jaxe_shader::emit::set_host_rdna(false);
+    }
     jaxe_shader::emit::set_host_rdna2(false);
     crate::mesh_emu::Scratch::get().expect("indirect preparation and signatures");
     let pairs = [
@@ -2236,11 +2298,19 @@ fn polaris_pipeline_creates_compute_unpack_and_indirect_signatures() {
         records = tail;
         let key = blake3::hash(input).to_hex();
         let id = &key[..16];
-        if rays.contains(&id) || lighting.contains(&id) || pairs.iter().any(|&(ms, ps)| id == ms || id == ps) {
+        if id == crate::lighting_probe::guard::TEMPORAL || rays.contains(&id) || lighting.contains(&id) || pairs.iter().any(|&(ms, ps)| id == ms || id == ps) {
             samples.insert(id.to_owned(), input);
         }
     }
 
+    if jaxe_shader::emit::rdna1() && std::env::var("JAXE_MOTION_DENOISE").as_deref() == Ok("spatial") {
+        let temporal = crate::lighting_probe::guard::TEMPORAL;
+        let shader = super::shader("compute", samples[temporal]);
+        let t = shader.translated().expect("RX 5000 diffuse temporal pass");
+        assert!(t.replaced);
+        let p = HostPipeline::new(&[shader], None, false).expect("RX 5000 spatial lighting PSO");
+        assert!(!p.stages[0].plan.structures);
+    }
     // Test the final choice with the shipping replacement folder open, not
     // just the translator. A replacement can reintroduce acceleration structures.
     for hash in rays.into_iter().chain(lighting.iter().copied()) {
@@ -2264,17 +2334,27 @@ fn polaris_pipeline_creates_compute_unpack_and_indirect_signatures() {
     state.targets.RTFormats[0] = DXGI_FORMAT_R8G8B8A8_UNORM;
     state.topology = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
     let mut eligible = 0;
+    let mut indexed = 0;
     for (mesh, pixel) in pairs {
         let ms = super::shader("mesh", samples[mesh]);
         let ps = super::shader("pixel", samples[pixel]);
         let pipeline = HostPipeline::new(&[ms, ps], Some(&state), false)
             .unwrap_or_else(|| panic!("refused {mesh} / {pixel}"));
-        let safe = pipeline.mesh_emu.as_ref().unwrap().pair_safe;
+        let emu = pipeline.mesh_emu.as_ref().unwrap();
+        indexed += usize::from(emu.indexed);
+        let safe = emu.pair_safe;
         if safe {
             assert!(crate::mesh_emu::pairs::audited(mesh, pixel));
             eligible += 1;
         }
-        eprintln!("mesh pair {mesh}/{pixel} eligible={safe}");
+        assert!(!emu.reuse_bindings || crate::mesh_emu::fast_mesh());
+        if !cfg!(feature = "diagnostics") && crate::mesh_emu::fast_mesh() && safe {
+            assert!(emu.reuse_bindings, "{mesh}/{pixel}");
+        }
+        eprintln!("mesh pair {mesh}/{pixel} eligible={safe} indexed={} reuse={} bytes={}",
+            emu.indexed, emu.reuse_bindings, emu.info.group_bytes());
     }
+    eprintln!("indexed pipelines {indexed}");
+    assert_eq!(indexed > 0, crate::mesh_emu::fast_mesh());
     assert_eq!(eligible, 8, "audited shader pairs changed");
 }
