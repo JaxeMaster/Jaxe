@@ -99,7 +99,11 @@ fn set_up(base: &Base, ui: &dyn Ui, s: &Settings, bench: bool) -> Done<Prepared>
 
 fn set_up_vise(base: &Base, ui: &dyn Ui, s: &Settings, wanted: bool) -> Done<bool> {
     base.session().vise_why = Some(text!("addons.why.viseOffline"));
-    let deployed = vise_files::set(base, ui, wanted)?;
+    let multiplayer = s.on("Multiplayer");
+    let deployed = vise_files::set_for_play(base, ui, wanted, multiplayer)?;
+    if multiplayer && !deployed && base.session().vise_remove_failed {
+        return Err(text!("msg.viseBusy").into());
+    }
     if wanted && !deployed {
         let (why, conflict) = {
             let mut session = base.session();
@@ -135,9 +139,9 @@ pub fn set_story_quicksave(
     env: &mut Pairs,
     settings: &Settings,
     bench: bool,
-    vise_wanted: bool,
+    vise_deployed: bool,
 ) {
-    vise_menu::set_story_quicksave(&Base::of(ctx), env, settings, bench, vise_wanted);
+    vise_menu::set_story_quicksave(&Base::of(ctx), env, settings, bench, vise_deployed);
 }
 
 /// `Get-ViseInfo`: the mod menu's lines for the log.

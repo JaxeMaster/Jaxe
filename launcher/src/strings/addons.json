@@ -1,4 +1,6 @@
 {
+  "msg.viseBusy": "Could not remove VISE for multiplayer. Close programs using its files and retry.",
+  "msg.visePatchMismatch": "This VISE version has no matching multiplayer patch. Turn off Multiplayer to use the menu.",
   "msg.addonBlocked": "Windows blocked {0} ({1}). Automatic downloads for this mod are paused. Keep protection on and check your antivirus history.",
   "msg.viseMinimum": "VISE {0} or newer required. Use Tools > Update VISE.",
   "addons.why.phone": "expected the complete PandaMart plugin package",

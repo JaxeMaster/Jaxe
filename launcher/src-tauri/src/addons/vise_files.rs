@@ -40,7 +40,7 @@ fn patched(base: &Base, file: &str) -> std::path::PathBuf {
 
 /// Without the rebuilt core the mod menu stays out while multiplayer is on: together they crashed at start.
 pub fn works_with_multiplayer(base: &Base) -> bool {
-    patched(base, "vise_core.dll").exists()
+    patched(base, "vise_core.dll").is_file()
 }
 
 /// `Test-ViseLoader`: whether a file in `bin` with this hash is one the launcher put there. A matching core says nothing
@@ -63,6 +63,7 @@ pub fn remove_loaders(base: &Base, bundle: &Path) {
             false => Ok(()),
         });
         if result.is_err() {
+            base.session().vise_remove_failed = true;
             base.note(&format!("; could not verify or remove {name}"));
         }
     }
@@ -96,8 +97,16 @@ fn version_parts(value: &str) -> Vec<u32> {
 
 /// `Set-Vise`: the menu into `bin` or out of it. Whether it is in.
 pub fn set(base: &Base, ui: &dyn Ui, on: bool) -> Done<bool> {
-    base.session().vise_conflict = None;
-    base.session().active_vise = Active::default();
+    set_for_play(base, ui, on, false)
+}
+
+pub fn set_for_play(base: &Base, ui: &dyn Ui, on: bool, multiplayer: bool) -> Done<bool> {
+    {
+        let mut session = base.session();
+        session.vise_conflict = None;
+        session.active_vise = Active::default();
+        session.vise_remove_failed = false;
+    }
     let bundle = vise::dir(base);
     let is_ready = on && vise::get(base, ui)?;
     let _turn = Turn::wait(base, ui)?;
@@ -125,7 +134,20 @@ pub fn set(base: &Base, ui: &dyn Ui, on: bool) -> Done<bool> {
             }
         }
     }
-    let (active, bad) = copy_files(base, &bundle, &mut loaders);
+    let version = fs::read(bundle.join("vise-bundle.json"))
+        .ok()
+        .and_then(|text| serde_json::from_slice::<Value>(&text).ok())
+        .and_then(|all| Some(all["version"].as_str()?.to_owned()))
+        .unwrap_or_default();
+    // A patch for another bundle cannot make the unpatched core safe for multiplayer.
+    let patch = version == "0.4.0" && works_with_multiplayer(base);
+    if multiplayer && !patch {
+        remove_loaders(base, &bundle);
+        base.session().vise_why = Some(text!("msg.visePatchMismatch"));
+        base.note("; skipped for multiplayer");
+        return Ok(false);
+    }
+    let (active, bad) = copy_files(base, &bundle, &mut loaders, &version, patch);
     // Only checked hashes: a later repair in this session still knows the loaders when their source is gone.
     base.session().loaders = loaders;
     if !bad.is_empty() {
@@ -166,27 +188,24 @@ fn copy_files(
     base: &Base,
     bundle: &Path,
     loaders: &mut HashMap<&'static str, String>,
+    version: &str,
+    patch: bool,
 ) -> (Active, Vec<String>) {
     let mut bad = vec![];
-    let version = fs::read(bundle.join("vise-bundle.json"))
-        .ok()
-        .and_then(|text| serde_json::from_slice::<Value>(&text).ok())
-        .and_then(|all| Some(all["version"].as_str()?.to_owned()))
-        .unwrap_or_default();
     let mut active = Active {
-        version: version_parts(&version),
+        version: version_parts(version),
         luau: false,
     };
     for (folder, name) in FILES {
         let place = Path::new(folder).join(name);
         // Each rebuilt file goes with its own bundle only.
-        let own = match (name, version.as_str()) {
-            ("vise-menu.asi", "0.6.0") => Some(patched(base, "vise-menu-0.6.0.asi")),
-            ("vise_core.dll", "0.4.0") => Some(patched(base, name)),
-            _ => None,
+        let from = match (name, version) {
+            ("vise-menu.asi", "0.6.0") if patched(base, "vise-menu-0.6.0.asi").is_file() => {
+                patched(base, "vise-menu-0.6.0.asi")
+            }
+            ("vise_core.dll", _) if patch => patched(base, name),
+            _ => bundle.join(&place),
         };
-        let from = own.filter(|f| f.is_file());
-        let from = from.unwrap_or_else(|| bundle.join(&place));
         if !from.is_file() {
             // A file can go missing after the copy was checked.
             let need = pins().vise.need.iter().find(|n| local(n) == place);

@@ -216,7 +216,7 @@ impl Basis {
             &mut plan.env,
             &settings,
             how.run.is_bench(),
-            self.addons.vise_wanted,
+            self.addons.menus.vise,
         );
         if (options.irradiance_limit || plan.env.text("JAXE_RADEON_LIGHTING") == "1")
             && !has_radeon_lighting(&install.bin().join("shader-replace"))

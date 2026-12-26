@@ -649,3 +649,24 @@ fn a_game_without_a_title_id_gets_no_files_in_the_folder_of_all_games() {
     );
     assert_eq!(fs::read_to_string(test.dir().join(SETTINGS)).unwrap(), FILE);
 }
+
+#[test]
+fn story_quicksave_uses_the_deployed_menu_instead_of_the_requested_one() {
+    let test = place("story");
+    test.file("jaxe/mods/quicksave.dll", "story");
+    test.change(&[("Mods", "On"), ("ModMenu", "On"), ("Multiplayer", "Off")])
+        .unwrap();
+    for deployed in [false, true] {
+        let mut basis = basis(&test, test.settings());
+        basis.addons.vise_wanted = true;
+        basis.addons.menus.vise = deployed;
+        let launch = basis
+            .launch(&test.ctx, &Script::default(), &How::new(Run::Play), plan())
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            launch.env.text("JAXE_QUICKSAVE"),
+            if deployed { "" } else { "1" }
+        );
+    }
+}

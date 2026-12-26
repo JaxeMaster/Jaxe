@@ -248,3 +248,36 @@ fn vice_hustling_needs_both_files_and_the_current_bundles_luau() {
     assert!(play(&base, on).join(" ").contains("0.5.0"));
     assert!(!live.exists());
 }
+
+#[test]
+fn multiplayer_uses_only_the_matching_patch_and_stops_on_a_locked_loader() {
+    let place = Place::new("patch");
+    let base = place.base();
+    let ui = Script::default();
+    let on = settings(&["ModMenu", "Multiplayer", "Mods=Off"]);
+    let setup = |s| super::super::set_up(&base, &ui, s, false);
+    tree(&place.root(), &[("vise-patched/vise_core.dll", "rebuilt")]);
+    bundle(&place, "0.9.8");
+    assert!(!setup(&on).unwrap().menus.vise);
+    assert!(ui.told().join(" ").contains("matching multiplayer patch"));
+    let core = base.bin().join("vise_core.dll");
+    assert!(!core.exists());
+    bundle(&place, "0.4.0");
+    assert!(setup(&on).unwrap().menus.vise);
+    assert_eq!(fs::read(&core).unwrap(), b"rebuilt");
+    let held = crate::testing::hold(&base.bin());
+    let off = settings(&["ModMenu=Off", "Multiplayer", "Mods=Off"]);
+    let busy = setup(&off).unwrap_err();
+    assert_eq!(busy, text!("msg.viseBusy").into());
+    drop(held);
+    assert!(!setup(&off).unwrap().menus.vise);
+    assert!(!core.exists());
+    bundle(&place, "0.9.8");
+    assert!(
+        setup(&settings(&["ModMenu", "Multiplayer=Off"]))
+            .unwrap()
+            .menus
+            .vise
+    );
+    assert_eq!(fs::read(&core).unwrap(), b"core");
+}
