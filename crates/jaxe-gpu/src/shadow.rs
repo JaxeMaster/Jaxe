@@ -2298,11 +2298,29 @@ impl Shadow {
     }
 
     // A GPU write need not dirty a CPU page. Only use ordinary CPU-authored mirrors.
-    pub(crate) fn static_rt_source(&self) -> bool {
-        !self.owned && !self.taken && !self.fed && !self.pieces
-            && self.uploaded.is_none() && self.readback.is_none()
-            && !self.unwatched() && !self.gpu_written.load(Ordering::Acquire)
-            && !self.writes_pending()
+    pub(crate) fn static_rt_source(&self) -> Result<u64, crate::rt::SourceMiss> {
+        use crate::rt::SourceMiss;
+        if self.pieces {
+            Err(SourceMiss::Mixed)
+        } else if self.fed {
+            Err(SourceMiss::Fed)
+        } else if self.taken {
+            Err(SourceMiss::Taken)
+        } else if self.uploaded.is_some() {
+            Err(SourceMiss::Uploaded)
+        } else if self.readback.is_some() {
+            Err(SourceMiss::Readback)
+        } else if self.owned {
+            Err(SourceMiss::Owned)
+        } else if self.unwatched() {
+            Err(SourceMiss::Unwatched)
+        } else if self.gpu_written.load(Ordering::Acquire) {
+            Err(SourceMiss::GpuWritten)
+        } else if self.writes_pending() {
+            Err(SourceMiss::Pending)
+        } else {
+            Ok(self.id())
+        }
     }
 
     /// The copy's own number (see the field).
@@ -2333,6 +2351,7 @@ impl Shadow {
         len: u64,
         ask: crate::askwhy::Ask,
     ) {
+        list.legacy_buffer_use(&self.buffer, ask.who());
         self.used_again();
         if let Some(object) = &self.uploaded
             && object.lock_open()
@@ -2377,6 +2396,7 @@ impl Shadow {
         len: u64,
         ask: crate::askwhy::Ask,
     ) {
+        list.legacy_buffer_use(&self.buffer, ask.who());
         let _zone = jaxe_tracy::zone_fine!("mirror: refresh asked");
         // The layer's card buffer: only held.
         if self.owned {
@@ -2424,6 +2444,7 @@ impl Shadow {
         asked: u64,
         ask: crate::askwhy::Ask,
     ) -> bool {
+        list.legacy_buffer_use(&self.buffer, ask.who());
         let len = asked.min(self.start + self.len - address);
         let first = list.hold_copy(self);
         // A buffer object's copy: its truth is title memory, which is not
@@ -2467,6 +2488,7 @@ impl Shadow {
         len: u64,
         ask: crate::askwhy::Ask,
     ) {
+        list.legacy_buffer_use(&self.buffer, ask.who());
         let _zone = jaxe_tracy::zone_fine!("mirror: exact refresh asked");
         if self.owned {
             self.owned_use(list, address, len, ask);

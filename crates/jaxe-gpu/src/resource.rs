@@ -1635,6 +1635,14 @@ fn hosted_for(this: This, make: bool, borrowed: bool) -> Option<Made> {
         }
         let mut host = HostTexture::new(texture, layout);
         host.filled = fills(&r.desc);
+        // texture_at creates internal read views in COMMON. A matching
+        // render target may appear after we create this copy. Track these
+        // views from the first use so even a later alias copy transitions
+        // COPY_DEST -> shader read, then back to COMMON at list close.
+        if crate::barriers::legacy::enabled() && host.filled && r.host.placed.load(Relaxed) {
+            debug_assert_eq!(layout, crate::barriers::LAYOUT_COMMON);
+            host.rest = Some(0);
+        }
         host.pooled = is_pooled;
         if !casts.is_empty() {
             use crate::formatviews::{N, add};
@@ -2174,7 +2182,7 @@ impl Drop for HostTexture {
 
 /// The mips, array slices (one for a volume) and planes of host texture
 /// `texture`, of description `desc`.
-fn shape_of(
+pub(crate) fn shape_of(
     texture: &windows::Win32::Graphics::Direct3D12::ID3D12Resource,
     desc: &windows::Win32::Graphics::Direct3D12::D3D12_RESOURCE_DESC,
 ) -> [u32; 3] {
@@ -2427,8 +2435,13 @@ fn host_texture(
         crate::host::note_texture(what, &texture);
         return Some((texture, Box::default(), false));
     };
-    let device = host.device10()?;
-    let mut casts = crate::formatviews::casts_for(d.format, d.flags, d.sample_count, title);
+    let legacy = crate::barriers::legacy::enabled();
+    let device = if legacy { None } else { Some(host.device10()?) };
+    let mut casts = if legacy {
+        Vec::new()
+    } else {
+        crate::formatviews::casts_for(d.format, d.flags, d.sample_count, title)
+    };
     if !casts.is_empty() && crate::formatviews::casting().is_none() {
         crate::formatviews::add(crate::formatviews::N::NoCap, 1);
         casts.clear();
@@ -2466,6 +2479,7 @@ fn host_texture(
             // SAFETY: as the committed creation below, in a live heap at
             // an offset of its layout's.
             let made = unsafe {
+                if let Some(device) = device {
                 device.CreatePlacedResource2(
                     pool_heap,
                     *offset,
@@ -2475,6 +2489,16 @@ fn host_texture(
                     (!formats.is_empty()).then_some(formats.as_slice()),
                     &mut texture,
                 )
+                } else {
+                    host.device.CreatePlacedResource(
+                        pool_heap,
+                        *offset,
+                        &plain,
+                        crate::barriers::legacy::state(state, d.flags),
+                        clear_value.as_ref().map(|v| std::ptr::from_ref(v).cast()),
+                        &mut texture,
+                    )
+                }
             };
             match (made, texture.take()) {
                 (Ok(()), Some(t)) if crate::poolheap::hold(&t, pool_heap, *generation) => {
@@ -2506,6 +2530,16 @@ fn host_texture(
             D3D12_HEAP_FLAG_NONE
         };
         let create = |flags, texture: &mut Option<ID3D12Resource>| unsafe {
+            let Some(device) = device else {
+                return host.device.CreateCommittedResource(
+                    &heap,
+                    flags,
+                    &plain,
+                    crate::barriers::legacy::state(state, d.flags),
+                    clear_value.as_ref().map(|v| std::ptr::from_ref(v).cast()),
+                    texture,
+                );
+            };
             device.CreateCommittedResource3(
                 &heap,
                 flags,
@@ -3932,3 +3966,6 @@ fn unmap_retires_unique_copy_and_pins_live_descriptor_and_borrow() {
     // SAFETY: the legacy reference remains valid while the object exists.
     assert_eq!(unsafe { pin.GetDesc() }.Width, 2048);
 }
+
+#[cfg(test)]
+mod alias_tests;

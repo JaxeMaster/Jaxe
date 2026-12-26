@@ -1,3 +1,7 @@
+#ifdef JAXE_POLARIS_NO_RT
+#include "polaris_miss.hlsli"
+#endif
+
 // afeea48bbb9913ad, compute: CS_RTDistantShadowTraceLeakPlugTemporalUpsample4X32_Tiled, the distant
 // shadow of a pixel quad: a short contact ray toward the light (site 1), then the far shadow ray in
 // two parts, each with a candidate body for alpha-tested casters (sites 2 and 3), then the quad's
@@ -2607,7 +2611,9 @@ void comp_main()
     }
 }
 
+#ifndef JAXE_POLARIS_NO_RT
 [WaveSize(32)]
+#endif
 [numthreads(32, 1, 1)]
 void main(SPIRV_Cross_Input stage_input)
 {

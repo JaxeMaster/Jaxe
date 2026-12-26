@@ -45,6 +45,11 @@ pub(crate) fn camera_press() {
     PRESSES.fetch_add(1, Ordering::Relaxed);
 }
 
+#[cfg(test)]
+pub(crate) fn take_presses() -> u32 {
+    PRESSES.swap(0, Ordering::Relaxed)
+}
+
 /// Let the game skip distances unavailable in this context. On wrap or
 /// vehicle hood, prepare close view for the return from first person.
 ///

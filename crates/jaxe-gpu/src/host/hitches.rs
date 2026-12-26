@@ -147,6 +147,7 @@ mod tests {
                 trace.drain();
             }
             crate::session::finish();
+            jaxe_core::logging::flush();
             return;
         }
         for (setting, expected) in [(None, 4), (Some("0"), 0), (Some("1"), 7), (Some("auto"), 4)] {
@@ -208,6 +209,9 @@ mod tests {
             meter.presented = Some(Instant::now() - Duration::from_micros(96_539));
             meter.frame(hwnd);
             meter.trace.take().unwrap().drain();
+            // The trace worker forwards rows to the asynchronous logger.
+            // Let stderr catch up before this child process exits.
+            jaxe_core::logging::flush();
             return;
         }
         let output = std::process::Command::new(std::env::current_exe().unwrap())

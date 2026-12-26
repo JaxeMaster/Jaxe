@@ -40,6 +40,7 @@ pub(crate) fn report() {
         texture_allocations = TEXTURES.load(Relaxed),
         decode_deferrals = THROTTLED.load(Relaxed),
         strip_bytes = jaxe_formats::texture::strip_bytes(),
+        avx2_detile_bytes = jaxe_formats::texture::avx2_detile_bytes(),
         idle_ready = IDLE.load(Relaxed),
         shader_retries = jaxe_shader::emit::reused_inputs(),
         manifest_queued = WARM.load(Relaxed),
@@ -355,6 +356,8 @@ fn detail() {
     ] {
         let _ = write!(counts, " {name}={}", value.load(Relaxed));
     }
+    #[cfg(feature = "bench")]
+    crate::rt::append_build_profile(&mut counts);
     tracing::info!(%counts,inactive=%inactive.join(", "),"runtime activity");
 }
 

@@ -2,8 +2,8 @@
 //! any compute pipeline whose on-demand load waited >= 50 ms
 //! (ported from a fork of this layer, GPL-3.0-or-later).
 //!
-//! On the first launch (no recorded opening yet), every compute pipeline is
-//! preloaded as before. Once a run passes 600 presented frames after entering
+//! With no recorded opening the default is lazy. Polaris also has a short
+//! list of slow compute shaders. Once a run passes 600 presented frames after entering
 //! the world, the set of dispatched compute keys is saved atomically; later
 //! runs only eagerly load those opening compute pipelines plus any compute
 //! pipeline previously measured slow (>= 50 ms), avoiding RAM and startup time
@@ -49,6 +49,28 @@ fn read(dir: &Path) -> HashSet<String> {
     keys
 }
 
+// Compute shader IDs with measured long title-thread waits during world
+// entry and the Polaris flight. Match only pipelines the title creates or
+// has listed. A different shader permutation cannot inherit a stale key.
+const POLARIS_COMPUTE: &str = include_str!("polaris-compute.txt");
+
+fn known_compute(dir: &Path, polaris: bool) -> HashSet<String> {
+    let mut keys = read(&dir.join(DIRECTORY));
+    if polaris {
+        keys.extend(POLARIS_COMPUTE.lines().map(|hash| {
+            super::make::key_of(std::iter::once(("compute", hash)), None)
+        }));
+    }
+    if !keys.is_empty() && let Ok(slow) = fs::read_to_string(dir.join(SLOW_FILE)) {
+        keys.extend(
+            slow.lines()
+                .filter(|k| k.len() == 32 && k.bytes().all(|b| b.is_ascii_hexdigit()))
+                .map(str::to_owned),
+        );
+    }
+    keys
+}
+
 pub(super) fn previous() -> Option<&'static HashSet<String>> {
     if !enabled() {
         return None;
@@ -56,16 +78,11 @@ pub(super) fn previous() -> Option<&'static HashSet<String>> {
     static KEYS: OnceLock<HashSet<String>> = OnceLock::new();
     let dir = super::blobs::dir()?;
     let keys = KEYS.get_or_init(|| {
-        let mut keys = read(&dir.join(DIRECTORY));
+        let polaris = crate::barriers::legacy::enabled();
+        let keys = known_compute(&dir, polaris);
         if !keys.is_empty() {
-            if let Ok(slow) = fs::read_to_string(dir.join(SLOW_FILE)) {
-                keys.extend(
-                    slow.lines()
-                        .filter(|k| k.len() == 32 && k.bytes().all(|b| b.is_ascii_hexdigit()))
-                        .map(str::to_owned),
-                );
-            }
             tracing::info!(
+                polaris,
                 opening_compute = keys.len(),
                 "startup: lazy compute preload active (preloading observed opening + slow compute PSOs; JAXE_LAZY_COMPUTE=0 to preload all)"
             );
@@ -162,6 +179,23 @@ pub(super) fn save_slow() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn polaris_preloads_slow_compute_even_before_the_first_complete_opening() {
+        let dir = std::env::temp_dir().join(format!("jaxe-polaris-opening-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let slow = "a".repeat(32);
+        fs::write(dir.join(SLOW_FILE), format!("{slow}\nbad key\n")).unwrap();
+        assert!(known_compute(&dir, false).is_empty());
+        let keys = known_compute(&dir, true);
+        assert!(keys.contains(&slow));
+        assert!(keys.contains("eb825d471e5fb4eac962b6584eeaa8ad"));
+        assert_eq!(keys.len(), POLARIS_COMPUTE.lines().count() + 1);
+        let opening = "b".repeat(32);
+        write(&dir.join(DIRECTORY), vec![opening.clone()]).unwrap();
+        assert_eq!(known_compute(&dir, false), HashSet::from([slow, opening]));
+        fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn reads_complete_openings_and_ignores_interrupted_recording() {

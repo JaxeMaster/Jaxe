@@ -483,6 +483,10 @@ impl Pending {
         }
     }
 
+    pub(super) fn published(&self) -> Option<&HostPipeline> {
+        self.made.get()?.as_ref()
+    }
+
     pub(super) fn missing_cause(&self) -> crate::work::Miss {
         use crate::work::Miss;
         match self.made.get() {
@@ -849,39 +853,30 @@ pub(crate) fn ready(p: &Arc<Pending>) -> Option<&HostPipeline> {
         let _demand = Demand::begin();
         // ZonX 1.3.3: skipping even a pixel downsample can leave the next
         // indirect dispatch with stale depth. Wait through a compile budget.
-        let is_cull = crate::cullfirst::on() && p.shaders.iter().any(|s| s.cull);
-        let budgeted = !is_cull && !p.lasting() && may_drop(p);
-        let wait_budget = budgeted.then(pipeline_wait_budget).flatten();
-        let will_wait = is_cull || (wait_budget.is_none() && waits_for_all());
-        if will_wait && claim_direct_enabled() {
-            // Claim directly on this thread before queueing so a background
-            // pipeline worker cannot steal the build ahead of `wait_for`.
+        if crate::cullfirst::on() && p.shaders.iter().any(|s| s.cull) {
+            wait_for(p, frame);
+        } else if !p.lasting()
+            && may_drop(p)
+            && let Some(budget) = pipeline_wait_budget()
+        {
+            start(p, REQUESTED);
+            wait_budgeted(p, frame, budget);
+            if p.made.get().is_none() {
+                // This pipeline has now lost a draw to the budget; past the
+                // drop window, if one is set ([`may_drop`]), the next ask
+                // waits in full (below).
+                p.dropped_once.store(true, Ordering::Relaxed);
+                let _ = p.dropped_since.get_or_init(Instant::now);
+            }
+        } else if waits_for_all() {
+            // Work the title does once (bakes, skin, ray-tracing structures) always waits, smooth compiles or not:
+            // dropped, it stays wrong for the run (black skin, broken ray tracing).
             wait_for(p, frame);
         } else {
             start(p, REQUESTED);
-            if is_cull {
-                wait_for(p, frame);
-            } else if let Some(budget) = wait_budget {
-                wait_budgeted(p, frame, budget);
-                if p.made.get().is_none() {
-                    // This pipeline has now lost a draw to the budget; past the
-                    // drop window, if one is set ([`may_drop`]), the next ask
-                    // waits in full (below).
-                    p.dropped_once.store(true, Ordering::Relaxed);
-                    let _ = p.dropped_since.get_or_init(Instant::now);
-                }
-            } else if waits_for_all() {
-                // Work the title does once (bakes, skin, ray-tracing structures) always waits, smooth compiles or not:
-                // dropped, it stays wrong for the run (black skin, broken ray tracing).
-                wait_for(p, frame);
-            } else {
-                wait(p, frame);
-                if p.made.get().is_none()
-                    && p.lasting()
-                    && p.asked.load(Ordering::Relaxed) == frame
-                {
-                    wait_lasting(p, frame);
-                }
+            wait(p, frame);
+            if p.made.get().is_none() && p.lasting() && p.asked.load(Ordering::Relaxed) == frame {
+                wait_lasting(p, frame);
             }
         }
     }
@@ -1073,6 +1068,10 @@ static SHORT: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
 /// workers. (The budgeted waits leave compute to the workers: a compile
 /// can take many seconds, and those waits can end.)
 fn wait_for(p: &Arc<Pending>, frame: u64) {
+    let direct = claim_direct_enabled();
+    if !direct {
+        start(p, REQUESTED);
+    }
     let _zone = jaxe_tracy::zone!("pipeline: wait until made");
     feeder();
     if IN_WAIT.fetch_add(1, Ordering::Relaxed) == 0 {
@@ -1094,19 +1093,15 @@ fn wait_for(p: &Arc<Pending>, frame: u64) {
         }
     }
     let started = Instant::now();
-    let made_on_title_thread = if claim_direct_enabled() {
-        claim_direct(p)
-    } else {
-        claim(p)
-    };
+    let made_on_title_thread = claim_pending(p, direct);
     if made_on_title_thread {
         let _noted = crate::stall::doing(crate::stall::Doing::PipelineMake, frame);
         make_here(p);
     } else {
-        if needs_queue_after_declined_claim(p) {
-            // `claim_direct` declined while `p` was still `NOT_QUEUED`
-            // (e.g., `ret_b_selected` + `AMD_OMISSION`): queue it for a worker
-            // before blocking on `DONE` so this wait cannot deadlock.
+        if direct && p.made.get().is_none() {
+            // A worker-only relay may still be queued as background work.
+            // Promote it, or requeue it if a speculative build released it.
+            // start checks the state under the same lock as release and pop.
             start(p, REQUESTED);
         }
         let _noted = crate::stall::doing(crate::stall::Doing::PipelineWait, frame);
@@ -1318,52 +1313,21 @@ fn bump(p: &Arc<Pending>) {
 ///   and are left to the workers.
 /// - A draw or dispatch whose loss lasts ([`Pending::lasting`]) waits on
 ///   past the frame's wait ([`wait_lasting`]).
-///
-/// Claims `p` directly for the waiting thread: transitions
-/// `NOT_QUEUED -> MAKING` (calling [`count_new`] to keep `WAITING`, `PEAK`,
-/// `ENQUEUED`, and `COMPUTE_PENDING` balanced with [`finished`]) or
-/// `QUEUED`/`REQUESTED -> MAKING` (leaving counters unchanged since [`start`]
-/// already counted it). Preserves the `ret_b_selected` + `AMD_OMISSION` guard.
-fn claim_direct(p: &Pending) -> bool {
-    // make_here() publishes the native refusal without building a relay.
-    // Leave only the profiles selected for this adapter queued for their worker.
+fn claim(p: &Pending) -> bool {
+    claim_pending(p, false)
+}
+
+/// Only a caller committed to a full wait can claim before queueing.
+fn claim_pending(p: &Pending, allow_unqueued: bool) -> bool {
+    // The title thread cannot build the AMD reticle relay.
     if ret_b_selected(&p.key).is_some() && left_out(&p.shaders) == Some(AMD_OMISSION) {
         return false;
     }
     let _queue = the_queue().lock().unwrap_or_else(|e| e.into_inner());
     match p.queue_state.load(Ordering::Relaxed) {
-        NOT_QUEUED => {
-            p.queue_state.store(MAKING, Ordering::Relaxed);
-            count_new(p);
-            true
-        }
-        QUEUED | REQUESTED => {
-            p.queue_state.store(MAKING, Ordering::Relaxed);
-            true
-        }
-        _ => false,
-    }
-}
-
-/// Whether a declined claim left `p` unbuilt and unqueued, so [`wait_for`]
-/// must queue it for a worker before blocking on `DONE`.
-fn needs_queue_after_declined_claim(p: &Pending) -> bool {
-    p.made.get().is_none() && p.queue_state.load(Ordering::Relaxed) == NOT_QUEUED
-}
-
-/// Takes `p` from the queue for the calling thread to make, if it is queued
-/// and no worker has taken it ([`Queue::pop`] passes it over then); whether
-/// it did.
-fn claim(p: &Pending) -> bool {
-    // make_here() publishes the native refusal without building a relay.
-    // Leave only the profiles selected for this adapter queued for their worker.
-    if ret_b_selected(&p.key).is_some() && left_out(&p.shaders) == Some(AMD_OMISSION) {
-        return false;
-    }
-    let _queue = the_queue().lock().unwrap_or_else(|e| e.into_inner());
-    let state = p.queue_state.load(Ordering::Relaxed);
-    if state != QUEUED && state != REQUESTED {
-        return false;
+        NOT_QUEUED if allow_unqueued => count_new(p),
+        QUEUED | REQUESTED => {} // Already counted by start.
+        _ => return false,
     }
     p.queue_state.store(MAKING, Ordering::Relaxed);
     true
@@ -1523,12 +1487,18 @@ fn queue(p: &Arc<Pending>) -> bool {
         return false;
     }
     if p.computes() && !compute_all() && !was_used(&p.key) {
-        if super::opening::enabled() {
-            return false;
+        let legacy = crate::barriers::legacy::enabled();
+        let known = legacy && super::opening::previous().is_some_and(|keys| keys.contains(&p.key));
+        if !known {
+            if super::opening::enabled()
+                && !(legacy && polaris_resolve(p.shaders[0].compute_symbol()))
+            {
+                return false;
+            }
+            // Eager mode or an unseen Polaris resolve. Only prepare the
+            // missing blob on a worker, without retaining a live PSO.
+            p.lazy.store(true, Ordering::Relaxed);
         }
-        // Explicit eager mode (`JAXE_LAZY_COMPUTE=0`, freeze fix): warm missing blobs
-        // on background workers without holding 88k live compute PSOs in RAM/VRAM.
-        p.lazy.store(true, Ordering::Relaxed);
     }
     // Once an opening scene has been recorded, compute PSOs not used in the opening (or measured
     // slow) are made only for their blob ([`Pending::lazy`]): with it on disk not at all, so they
@@ -1545,6 +1515,49 @@ fn queue(p: &Arc<Pending>) -> bool {
     }
     start(p, QUEUED);
     true
+}
+
+// Material permutations vary between flights through the same world. These
+// resolve programs still run with ray misses, and a first-use driver compile
+// can block the title for seconds per material. Match only the exact family.
+fn polaris_resolve(symbol: Option<&str>) -> bool {
+    symbol
+        .and_then(|s| s.strip_prefix("CS_RaytracingResolve_"))
+        .and_then(|s| s.strip_suffix("_Wrapped"))
+        .is_some_and(|suffix| suffix.len() == 8 && suffix.bytes().all(|b| b.is_ascii_hexdigit()))
+}
+
+#[test]
+fn polaris_prepares_only_named_resolve_permutations() {
+    let accepts = |input: &[u8]| polaris_resolve(super::compute_symbol(input));
+    assert!(accepts(b"\0head:CS_RaytracingResolve_b1139868_Wrapped\0"));
+    assert!(!accepts(b"\0CS_RaytracingResolveTest_b1139868_Wrapped\0"));
+    assert!(!accepts(b"\0CS_RaytracingResolve_more_Wrapped\0"));
+    assert!(!accepts(b"\0CS_DepthPyramid2_b1139868_Wrapped\0"));
+    assert!(!accepts(b"\0unknown\0"));
+}
+
+#[test]
+#[ignore = "private JAXE_TEST_SHADER_CACHE containing the Polaris flight's material shaders"]
+fn polaris_resolve_symbols_cover_the_captured_compute_waits() {
+    let data = std::fs::read(std::env::var_os("JAXE_TEST_SHADER_CACHE").unwrap()).unwrap();
+    let mut records = data.strip_prefix(b"VICPSHD1").unwrap();
+    let mut matches = HashSet::new();
+    while let Some((size, rest)) = records.split_first_chunk::<4>() {
+        let (input, tail) = rest.split_at(u32::from_le_bytes(*size) as usize);
+        records = tail;
+        if polaris_resolve(super::compute_symbol(input)) {
+            matches.insert(blake3::hash(input).to_hex()[..16].to_owned());
+        }
+    }
+    for hash in [
+        "88d648c905124388", "6741171642c93081", "c4023b5da8f2ce0d",
+        "2b7f74908db2fd5e", "154b14f2e16015a1", "2a227f58578215a1",
+    ] {
+        assert!(matches.contains(hash), "missed {hash}");
+    }
+    assert!(!matches.contains("caf96a3229145fa6"));
+    eprintln!("{} resolve permutations recognized", matches.len());
 }
 
 /// `JAXE_COMPUTE_ALL=1`: every listed compute pipeline is made ahead, used or not.
@@ -3483,16 +3496,25 @@ mod tests {
                     // A first draw can race the worker. An inline refusal
                     // would leave made = Some(None) with no relay for this run.
                     assert!(!claim(&p), "title thread took reticle {}", p.key);
+                    assert!(!claim_pending(&p, true), "direct claim took {}", p.key);
+                    // A worker-only job already queued at background priority
+                    // must be promoted on demand. Leave its old entry in
+                    // this local queue so only a new request can wake a worker.
+                    p.queue_state.store(QUEUED, Ordering::Relaxed);
+                    count_new(&p);
+                    p.asked.store(1, Ordering::Relaxed);
+                    wait_for(&p, 1);
+                    assert!(queue.pop(0).is_none());
                 } else {
                     // The title can still claim unrelated work and disabled profiles.
                     let control = Pending::with_key(p.shaders.clone(), None, p.key.clone());
                     control.queue_state.store(REQUESTED, Ordering::Relaxed);
                     assert!(claim(&control));
+                    let Some(Work::Pipeline(worker)) = queue.pop(0) else {
+                        panic!("no worker request for {}", p.key);
+                    };
+                    worker.make(Some(&worker));
                 }
-                let Some(Work::Pipeline(worker)) = queue.pop(0) else {
-                    panic!("no worker request for {}", p.key);
-                };
-                worker.make(Some(&worker));
                 assert!(matches!(p.made.get(), Some(None)));
                 assert!(
                     p.shaders
@@ -3511,6 +3533,13 @@ mod tests {
         }
         assert!(excluded > 0);
         assert_eq!(candidates.len(), 6 + promoted);
+        // wait_for returns when the native refusal is published. The relay
+        // is built afterwards, before the worker calls finished.
+        let until = Instant::now() + Duration::from_secs(30);
+        while WAITING.load(Ordering::Acquire) != 0 && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert_eq!(WAITING.load(Ordering::Acquire), 0);
         let standard_pair = standard && candidates.iter().any(|p| p.key == standard_color);
         let mut accepted = 0;
         for p in candidates {
@@ -3825,13 +3854,13 @@ mod tests {
         let before_cs = COMPUTE_PENDING.load(Ordering::Relaxed);
 
         assert_eq!(p.queue_state.load(Ordering::Relaxed), NOT_QUEUED);
-        assert!(claim_direct(&p));
+        assert!(!claim(&p), "budgeted claims require prior queueing");
+        assert!(claim_pending(&p, true));
         assert_eq!(p.queue_state.load(Ordering::Relaxed), MAKING);
         assert_eq!(WAITING.load(Ordering::Relaxed), before_wait + 1);
         assert_eq!(ENQUEUED.load(Ordering::Relaxed), before_enq + 1);
         assert_eq!(COMPUTE_PENDING.load(Ordering::Relaxed), before_cs + 1);
-        assert!(!claim_direct(&p), "second claim while MAKING must fail");
-        assert!(!needs_queue_after_declined_claim(&p));
+        assert!(!claim_pending(&p, true), "second claim while MAKING must fail");
         finished(&p);
         assert_eq!(WAITING.load(Ordering::Relaxed), before_wait);
         assert_eq!(COMPUTE_PENDING.load(Ordering::Relaxed), before_cs);
@@ -3841,7 +3870,7 @@ mod tests {
         p2.queue_state.store(REQUESTED, Ordering::Relaxed);
         count_new(&p2);
         assert_eq!(ENQUEUED.load(Ordering::Relaxed), before_enq + 2);
-        assert!(claim_direct(&p2));
+        assert!(claim_pending(&p2, true));
         assert_eq!(p2.queue_state.load(Ordering::Relaxed), MAKING);
         assert_eq!(WAITING.load(Ordering::Relaxed), before_wait + 1);
         assert_eq!(ENQUEUED.load(Ordering::Relaxed), before_enq + 2);
@@ -3852,13 +3881,47 @@ mod tests {
     }
 
     #[test]
-    fn declined_unbuilt_not_queued_pipeline_requires_queue_fallback() {
-        let p = Pending::new(vec![super::super::shader("pixel", b"declined-ps")], None);
-        assert!(needs_queue_after_declined_claim(&p));
-        p.queue_state.store(REQUESTED, Ordering::Relaxed);
-        assert!(!needs_queue_after_declined_claim(&p));
-        p.queue_state.store(NOT_QUEUED, Ordering::Relaxed);
-        let _ = p.made.set(None);
-        assert!(!needs_queue_after_declined_claim(&p));
+    #[ignore = "isolated process, run with JAXE_PIPELINE_CLAIM_DIRECT=0 and 1"]
+    fn waited_claim_ownership_and_budget_on_live_workers() {
+        // Publish a known translation refusal so only scheduling is measured.
+        static HEART: AtomicU64 = AtomicU64::new(0);
+        feed_watchdog_at(std::ptr::addr_of!(HEART) as usize);
+        assert!(waits_for_all());
+        assert!(pipeline_wait_budget().is_some(), "set JAXE_PIPELINE_SMOOTH=1");
+        const N: usize = 4096;
+        let cs = super::super::shader("compute", b"waited-test");
+        let _ = cs.translated.set(None);
+        let mut times = Vec::with_capacity(N);
+        for _ in 0..N {
+            let p = Arc::new(Pending::new(vec![cs.clone()], None));
+            let started = Instant::now();
+            assert!(ready(&p).is_none());
+            times.push(started.elapsed().as_nanos());
+            assert!(matches!(p.made.get(), Some(None)));
+        }
+        let here = MADE_HERE.load(Ordering::Relaxed);
+        if claim_direct_enabled() {
+            assert_eq!(here, N as u64);
+        }
+        let ps = super::super::shader("pixel", b"budgeted-test");
+        let _ = ps.translated.set(None);
+        let draw = Arc::new(Pending::new(vec![ps], None));
+        assert!(!draw.lasting());
+        assert!(ready(&draw).is_none());
+        let until = Instant::now() + Duration::from_secs(5);
+        while WAITING.load(Ordering::Relaxed) != 0 && Instant::now() < until {
+            std::thread::yield_now();
+        }
+        assert!(matches!(draw.made.get(), Some(None)));
+        assert_eq!(MADE_HERE.load(Ordering::Relaxed), here);
+        assert_eq!(WAITING.load(Ordering::Relaxed), 0);
+        assert_eq!(COMPUTE_PENDING.load(Ordering::Relaxed), 0);
+        assert_eq!(ENQUEUED.load(Ordering::Relaxed), N as u64 + 1);
+        assert_eq!(FINISHED.load(Ordering::Relaxed), N as u64 + 1);
+        times.sort_unstable();
+        eprintln!(
+            "claims here={here} workers={} p50_ns={} p99_ns={} max_ns={}",
+            N as u64 - here, times[N / 2], times[N * 99 / 100], times[N - 1]
+        );
     }
 }

@@ -219,6 +219,30 @@ fn publish_stride_after_write(view: &View) -> bool {
 }
 
 #[test]
+#[ignore = "requires an isolated AMD D3D12 device"]
+fn returning_an_empty_amd_slot_does_not_wait_on_retained_resources() {
+    let heap = super::test_view_heap_with_records();
+    let host = heap.host().unwrap();
+    assert!(jaxe_shader::emit::host_is_amd_vendor());
+    let handle = heap.handle(0).unwrap();
+    assert_eq!(host.made.lock().unwrap()[0], 0);
+    assert!(!host.keeps(0));
+    let (done, ready) = std::sync::mpsc::channel();
+    std::thread::scope(|scope| {
+        let held = host.kept[0].lock().unwrap();
+        scope.spawn(move || {
+            super::view_slot_returning(handle);
+            done.send(()).unwrap();
+        });
+        let returned = ready.recv_timeout(std::time::Duration::from_secs(2));
+        drop(held);
+        assert!(returned.is_ok(), "an empty slot waited for the kept-resource lock");
+    });
+    assert_eq!(host.made.lock().unwrap()[0], 0);
+    assert!(!host.keeps(0));
+}
+
+#[test]
 #[ignore = "requires an isolated D3D12 device with destruction notifications"]
 fn returning_a_view_unlocks_the_heap_before_final_release() {
     use std::sync::atomic::Ordering;
@@ -238,7 +262,8 @@ fn returning_a_view_unlocks_the_heap_before_final_release() {
     let heap = super::test_view_heap_with_records();
     let host = heap.host().unwrap();
     let handle = heap.handle(0).unwrap();
-    for retain in [true, false] {
+    for (retain, registry) in [(true, false), (false, false), (true, true), (false, true)] {
+        let held = registry.then(|| crate::texevents::hold_returning_test_slot(handle));
         let buffer = crate::host::host()
             .unwrap()
             .uav_buffer(crate::hostmem::Pool::Copies, 65536)
@@ -270,6 +295,7 @@ fn returning_a_view_unlocks_the_heap_before_final_release() {
                 unlocked
             });
             super::view_slot_returning(handle);
+            assert!(held.is_none_or(|texture| texture.upgrade().is_none()));
             assert!(!host.keeps(0));
             assert_eq!(host.made.lock().unwrap()[0], 0);
             assert_eq!(host.made_fast[0].load(Ordering::Acquire), 0);

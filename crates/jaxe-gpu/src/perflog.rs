@@ -14,7 +14,7 @@
 //! memory used and budgeted, the PC memory the card uses), pipelines being
 //! made, shader cache hits and misses so far, and `mark`: how many marks
 //! were dropped so far (Ctrl+F1, [`mark`]), so that a bench run can say
-//! where it began.
+//! where it began. CPU columns are empty when a reading is unavailable.
 //!
 //! Rows are written whole and flushed, so a run that ends in a crash keeps
 //! every second before it.
@@ -141,6 +141,44 @@ struct Log {
 
 static LOG: Mutex<Option<Log>> = Mutex::new(None);
 
+// Preserve the distinction between an idle process and a missing or expired
+// snapshot. A real sample can also have fewer than three named threads.
+fn cpu_fields(threads: Option<&crate::overlay::threads::Figures>) -> String {
+    use std::fmt::Write as _;
+    let mut fields = String::new();
+    if let Some(f) = threads {
+        write!(fields, "{:.1}", f.process).unwrap();
+    }
+    for i in 0..3 {
+        if let Some(t) = threads.and_then(|f| f.top.get(i)) {
+            write!(fields, ",{},{:.1}", t.name.replace(',', ";"), t.percent).unwrap();
+        } else {
+            fields.push_str(",,");
+        }
+    }
+    fields.push(',');
+    if let Some(t) = threads.and_then(|f| f.submitter.as_ref()) {
+        write!(fields, "{:.1}", t.percent).unwrap();
+    }
+    fields
+}
+
+#[test]
+fn missing_cpu_fields_are_empty_and_recorded_zero_is_numeric() {
+    use crate::overlay::threads::{Busy, Figures};
+    assert_eq!(cpu_fields(None), ",,,,,,,");
+    let mut f = Figures::default();
+    assert_eq!(cpu_fields(Some(&f)), "0.0,,,,,,,");
+    f.process = 42.0;
+    f.top.push(Busy {
+        id: 1,
+        name: "draw,worker".into(),
+        percent: 63.5,
+    });
+    f.submitter = Some(f.top[0].clone());
+    assert_eq!(cpu_fields(Some(&f)), "42.0,draw;worker,63.5,,,,,63.5");
+}
+
 /// Writes the second's row (from the presenting thread, once a second).
 pub(crate) fn second(s: &Second<'_>) {
     if !on() {
@@ -153,21 +191,7 @@ pub(crate) fn second(s: &Second<'_>) {
             .get(((times.len().max(1) - 1) as f64 * q).round() as usize)
             .map_or(0.0, |&t| f64::from(t) / 1000.0)
     };
-    let threads = crate::overlay::threads::figures();
-    let thread = |i: usize| {
-        threads
-            .as_ref()
-            .and_then(|f| f.top.get(i))
-            .map_or((String::new(), 0.0), |b| {
-                (b.name.replace(',', ";"), b.percent)
-            })
-    };
-    let (t1, t2, t3) = (thread(0), thread(1), thread(2));
-    let submit = threads
-        .as_ref()
-        .and_then(|f| f.submitter.as_ref())
-        .map_or(0.0, |b| b.percent);
-    let process = threads.as_ref().map_or(0.0, |f| f.process);
+    let cpu = cpu_fields(crate::overlay::threads::figures().as_ref());
     let (private, commit) = (crate::host::private_resident(), commit_bytes());
     let card = crate::host::host()
         .and_then(|h| h.video_memory())
@@ -187,12 +211,19 @@ pub(crate) fn second(s: &Second<'_>) {
         .unwrap_or_else(|e| e.into_inner())
         .take()
         .unwrap_or_default();
+    // Preserve unavailable clock fields as NaN. f64::max alone would
+    // silently turn an unavailable title idle time into a measured zero.
+    let title_idle = if c.idle.is_finite() && c.behind.is_finite() {
+        (c.idle - c.behind).max(0.0)
+    } else {
+        f64::NAN
+    };
     let clock = format!(
         ",{:.1},{:.2},{:.2},{:.2},{:.2},{:.2},{:.2},{:.2}",
         c.busy,
         c.idle,
         c.behind,
-        (c.idle - c.behind).max(0.0),
+        title_idle,
         c.stood,
         c.both,
         c.graphics,
@@ -200,7 +231,7 @@ pub(crate) fn second(s: &Second<'_>) {
     );
     let mut row = format!(
         "{unix_ms},{:.1},{},{:.1},{:.2},{:.2},{:.2},{:.2},{:.2},{:.2},{:.2},{:.2},{:.2},{:.2},{:.2},{:.0},{:.1},{:.1},\
-         {process:.1},{},{:.1},{},{:.1},{},{:.1},{submit:.1},{:.0},{:.0},{:.0},{:.0},{:.0},{:.0},{},{hits},{misses}{clock},",
+         {cpu},{:.0},{:.0},{:.0},{:.0},{:.0},{:.0},{},{hits},{misses}{clock},",
         log.started.elapsed().as_secs_f64(),
         MARKS.load(Ordering::Relaxed),
         s.fps,
@@ -218,12 +249,6 @@ pub(crate) fn second(s: &Second<'_>) {
         s.draws,
         s.dropped,
         s.indirect,
-        t1.0,
-        t1.1,
-        t2.0,
-        t2.1,
-        t3.0,
-        t3.1,
         mb(private),
         mb(commit),
         mb(pc_free()),

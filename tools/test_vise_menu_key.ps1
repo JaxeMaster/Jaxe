@@ -39,10 +39,13 @@ try {
     Assert-Vise (![IO.File]::Exists($core)) 'Off kept a matching core'
     [IO.File]::Delete($proxy)
     Assert-Vise (![IO.File]::Exists($path)) 'Disabled VISE must not create a profile'
+    [IO.File]::WriteAllText("$ViseDir\plugins\vise-luau.asi", 'bridge')
     foreach ($version in '0.6.0','0.6.2','0.9.0','1.2.3') {
         [IO.File]::WriteAllText("$ViseDir\vise-bundle.json", ('{"version":"' + $version + '"}'))
         if ([IO.File]::Exists($path)) { [IO.File]::Delete($path) }
         Assert-Vise ((Set-Vise $true) -eq $true) "Install $version"
+        Assert-Vise ($script:activeViseVersion -eq [version]$version -and $script:activeViseLuau -and
+            [IO.File]::ReadAllText("$Bin\plugins\vise-luau.asi") -eq 'bridge') 'Plugin dependencies follow the deployed bundle'
         $expected = if ($version -eq '0.6.0') { 'patched' } else { 'upstream' }
         Assert-Vise ([IO.File]::ReadAllText("$Bin\plugins\vise-menu.asi") -eq $expected) "Correct plugin for $version"
         Assert-Vise ([IO.File]::ReadAllBytes($path)[0] -eq 123) 'No BOM before opening brace'

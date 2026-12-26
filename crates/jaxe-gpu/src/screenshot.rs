@@ -25,7 +25,7 @@ use windows::Win32::System::DataExchange::{
 use windows::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock};
 use windows::Win32::System::Threading::{CreateEventW, WaitForSingleObject};
 
-use crate::overlay::{Band, Panel, Row, Span, Texel, Tone};
+use crate::overlay::Texel;
 
 /// Pending screenshot request set by input polling and consumed by the next
 /// present that records onto the swap chain back buffer.
@@ -533,18 +533,7 @@ fn disk_shot_preserves_odd_full_resolution_and_uses_a_new_name() {
 }
 
 fn show_note(text: &str) {
-    let panel = Panel {
-        columns: text.len() as u16,
-        rows: vec![Row {
-            band: Band::Plain,
-            spans: vec![Span {
-                column: 0,
-                text: text.to_owned(),
-                tone: Tone::Now,
-            }],
-        }],
-    };
-    let id = crate::overlay::show_at_top_numbered(panel);
+    let id = crate::overlay::notice(text);
     std::thread::sleep(NOTE_DURATION);
     crate::overlay::hide_top_if(id);
 }

@@ -1,3 +1,7 @@
+#ifdef JAXE_POLARIS_NO_RT
+#include "polaris_miss.hlsli"
+#endif
+
 // 559d9f0184e15fe3, compute: CS_TraceShadowRays_Checkerboard, one shadow ray per pixel of each
 // checkerboard pair of an 8 x 8 tile, toward a jittered point of the tile's light.
 //
@@ -2280,7 +2284,9 @@ void comp_main()
     }
 }
 
+#ifndef JAXE_POLARIS_NO_RT
 [WaveSize(32)]
+#endif
 [numthreads(32, 1, 1)]
 void main(SPIRV_Cross_Input stage_input)
 {

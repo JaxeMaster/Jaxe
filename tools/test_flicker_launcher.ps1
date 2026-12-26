@@ -196,6 +196,8 @@ try {
         throw 'Unexpected RX 6000 test directory'
     }
     [IO.File]::WriteAllText($ExeRx6000,'fixture')
+    [void][IO.Directory]::CreateDirectory("$fixture\bin\shader-replace-rx6000")
+    [IO.File]::WriteAllText("$fixture\bin\shader-replace-rx6000\fixture.compute.dxil",'fixture')
     [IO.File]::WriteAllText($Rx6000Stamp,$Rx6000Ver)
     $auto.Engine = 'Auto'
     $l = Get-Launch $older $auto

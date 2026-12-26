@@ -96,6 +96,34 @@ try {
     Ask-CrashUpload
     Check-Case '' 0 0
 
+    $pe32 = 'Error: unsupported image: expected PE32+, found Pe32'
+    $write = 'Error: writing C:\Users\Private User\cache\jaxe-image-1234abcdef567890.tmp'
+    $full = "$write`r`n`r`nCaused by:`r`n    Speicherplatz fehlt. (os error 112)"
+    foreach ($other in 'Error: unsupported image: expected PE32+, found Elf64',
+                       'Error: writing C:\data\save.tmp (os error 112)',
+                       "Error: creating D:\data\storage`n`nCaused by:`n    Disk full (os error 112)",
+                       "Error: writing D:\data\save.tmp`n`nCaused by:`n    Disk full (os error 112)",
+                       "Error: reading a file`nwarning: write failed (os error 112)",
+                       "$write`n`nCaused by:`n    Access denied (os error 5)`nwarning: (os error 112)",
+                       "$write (os error 1455)", "warning: $write (os error 112)") {
+        if (Get-LaunchDiagnosis $other) { throw "Unrelated launch error misclassified: $other" }
+    }
+    foreach ($case in @(
+        @{ Log=$pe32; Match='64-bit.*game' },
+        @{ Log=$full; Match='cache.*112' },
+        @{ Log='Error: unknown'; Match='0x00000001' }
+    )) {
+        $known = $case.Log -ne 'Error: unknown'
+        if ($known) { Reset-Case @('OK') @('') } else { Reset-Case @() @('') }
+        $s.CrashReports = 'Always'
+        [IO.File]::WriteAllText($log, $case.Log)
+        $script:playProcess = [pscustomobject]@{HasExited=$true;ExitCode=1;JaxeRunLog=$log;StartTime=(Get-Date).AddSeconds(-1)}
+        1..5 | ForEach-Object { Update-GameRunning }
+        if ($known) { Check-Case 'OK' 1 0 } else { Check-Case '' 1 0 }
+        if (!$exitSummary -or $exitSummary -notmatch $case.Match -or $exitSummary -match 'Private User|jaxe-image-' -or $withoutLogs) {
+            throw "Incorrect startup report summary: $exitSummary"
+        }
+    }
     $unsupported = "Error: no table of the pieces' functions for this build (pieces): streamed buffers cannot be bound"
     $barriers = 'Error: Jaxe requires D3D12 enhanced barriers (0x887A0004).'
     foreach ($other in 'Error: Jaxe could not initialize Direct3D 12 (0x887A0004).',
@@ -106,6 +134,9 @@ try {
     $commit = 'streamed memory: the host refused to commit pages of the arena; the hand-out is refused error=Windows (os error 1455)'
     foreach ($case in @(
         @{ Log="$unsupported (build 0123456789abcdef)"; Match='unsupported.*0123456789abcdef' },
+        @{ Log=$pe32; Match='64-bit.*game' },
+        @{ Log=$full; Match='cache.*112' },
+        @{ Log="${write}: Disk full (os error 112)"; Match='cache.*112' },
         @{ Log=$barriers; Match='enhanced barriers.*driver' },
         @{ Log='Error: Jaxe could not initialize Direct3D 12 (0x887E0003).'; Match='bin\\D3D12' },
         @{ Log='jaxe: host GPU failure: no compatible hardware adapter selected; D3D12 returned a software adapter'; Match='hardware GPU' },
@@ -120,7 +151,7 @@ try {
         [IO.File]::WriteAllText($log, $case.Log)
         Ask-CrashUpload
         Check-Case 'YesNoCancel' 0 0
-        if ($lastText -notmatch $case.Match -or $offers) { throw "Missing or misclassified diagnosis $lastText" }
+        if ($lastText -notmatch $case.Match -or $lastText -match 'Private User|jaxe-image-' -or $offers) { throw "Missing or misclassified diagnosis $lastText" }
     }
     # Keep the first same-run refusal with its own counters, even outside the final MiB.
     $esc = [char]27

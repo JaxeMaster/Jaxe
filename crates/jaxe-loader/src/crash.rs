@@ -50,6 +50,14 @@ pub fn log_crashes_to(file: std::path::PathBuf) {
     }
 }
 
+/// Prints to stderr. `eprint!` panics when that fails (the disk is full, the
+/// device is gone, memory ran out), and a panic in an exception handler ends
+/// the process with the first failure unsaid.
+fn say(text: &str) {
+    use std::io::Write;
+    let _ = std::io::stderr().write_all(text.as_bytes());
+}
+
 /// Appends a failure that is not an exception (the host GPU's) to the crash
 /// log, with the title's last debug output, and prints it.
 pub fn log_crash(text: &str) {
@@ -58,7 +66,7 @@ pub fn log_crash(text: &str) {
 {}",
         title_output()
     );
-    eprint!("{text}");
+    say(&text);
     append_to_log(&text);
 }
 
@@ -489,11 +497,11 @@ unsafe extern "system" fn handler(info: *mut EXCEPTION_POINTERS) -> i32 {
         match REPEATS.note(fault_key(code, at, data)) {
             // SAFETY: as above.
             Verdict::Full => unsafe { report("first-chance exception", info, false) },
-            Verdict::Count(n) => eprintln!(
-                "jaxe: first-chance exception {:#010x} at {} again: {n} times so far (the full report is said {FULL_REPORTS} times for one fault at one place)",
+            Verdict::Count(n) => say(&format!(
+                "jaxe: first-chance exception {:#010x} at {} again: {n} times so far (the full report is said {FULL_REPORTS} times for one fault at one place)\n",
                 code as u32,
                 locate(at)
-            ),
+            )),
             Verdict::Nothing => {}
         }
     }
@@ -739,7 +747,7 @@ fn access_violation_detail(
 unsafe fn report(what: &str, info: *const EXCEPTION_POINTERS, to_file: bool) {
     if info.is_null() {
         let text = format!("jaxe: {what}: null exception pointers\n");
-        eprint!("{text}");
+        say(&text);
         if to_file {
             append_to_log(&text);
         }
@@ -749,7 +757,7 @@ unsafe fn report(what: &str, info: *const EXCEPTION_POINTERS, to_file: bool) {
     let pointers = unsafe { &*info };
     if pointers.ExceptionRecord.is_null() || pointers.ContextRecord.is_null() {
         let text = format!("jaxe: {what}: exception record or context is null\n");
-        eprint!("{text}");
+        say(&text);
         if to_file {
             append_to_log(&text);
         }
@@ -778,7 +786,7 @@ unsafe fn report(what: &str, info: *const EXCEPTION_POINTERS, to_file: bool) {
     // lines before it), and kept for the file.
     let mut text = String::new();
     let mut line = |l: String| {
-        eprintln!("{l}");
+        say(&format!("{l}\n"));
         text.push_str(&l);
         text.push('\n');
     };
@@ -847,7 +855,7 @@ unsafe fn report(what: &str, info: *const EXCEPTION_POINTERS, to_file: bool) {
     }
     if to_file {
         let said = title_output();
-        eprint!("{said}");
+        say(&said);
         text.push_str(&said);
         append_to_log(&text);
     }
@@ -987,6 +995,28 @@ fn memory_at(address: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Run by itself, with a stderr that refuses every write: `eprint!` there
+    /// ends the test process, `say` does not.
+    #[test]
+    fn a_refused_stderr_does_not_panic() {
+        const INNER: &str = "JAXE_TEST_REFUSED_STDERR";
+        if std::env::var_os(INNER).is_some() {
+            assert!(std::panic::catch_unwind(|| eprint!("x")).is_err());
+            say("x");
+            return;
+        }
+        let exe = std::env::current_exe().unwrap();
+        let read_only = std::fs::File::open(&exe).unwrap();
+        let status = std::process::Command::new(&exe)
+            .args(["a_refused_stderr_does_not_panic", "--nocapture"])
+            .env(INNER, "1")
+            .stdout(std::process::Stdio::null())
+            .stderr(read_only)
+            .status()
+            .unwrap();
+        assert!(status.success());
+    }
 
     #[test]
     fn repeated_first_chance_faults_are_reported_in_full_a_few_times() {
