@@ -32,12 +32,10 @@ function Open-NextLauncher([string]$Program, [int]$Seconds = 25) {
         $ready = [Threading.EventWaitHandle]::new($false, 'ManualReset', $id)
         $env:JAXE_LAUNCHER_READY = $id
         $next = Start-Process -FilePath $Program -WorkingDirectory (Split-Path $Program) -PassThru
-        # Without the handle Windows PowerShell does not keep the exit code.
-        $null = $next.Handle
         $limit = [Diagnostics.Stopwatch]::StartNew()
-        while (!($opened = $ready.WaitOne(100)) -and !$next.HasExited -and $limit.Elapsed.TotalSeconds -lt $Seconds) { }
-        # Closed by the player before its page was there.
-        if (!$opened -and $next.HasExited -and $next.ExitCode -eq 0) { $opened = $true }
+        while (!$ready.WaitOne(100) -and !$next.HasExited -and $limit.Elapsed.TotalSeconds -lt $Seconds) { }
+        # A quick close can signal between the wait and HasExited. Only the manual-reset event proves readiness.
+        $opened = $ready.WaitOne(0)
         if ($opened -and $updater -match '^Local\\JaxeReady-[a-f0-9]{32}$') {
             # Only now, so that an update whose window never came can be taken back. If the updater has given up
             # meanwhile, its event is gone and the program is closed, as its file cannot be deleted while it runs.
@@ -48,7 +46,11 @@ function Open-NextLauncher([string]$Program, [int]$Seconds = 25) {
     } catch { Write-Verbose $_ } finally {
         $env:JAXE_LAUNCHER_READY = $updater
         if ($ready) { $ready.Dispose() }
-        if (!$opened -and $next) { try { $next.Kill(); [void]$next.WaitForExit(5000) } catch { Write-Verbose $_ } }
+        if ($next) {
+            try {
+                if (!$opened -and !$next.HasExited) { $next.Kill(); [void]$next.WaitForExit(5000) }
+            } catch { Write-Verbose $_ } finally { $next.Dispose() }
+        }
     }
     $opened
 }
