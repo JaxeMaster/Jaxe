@@ -1,4 +1,4 @@
-//! Experimental display-only story labels for the supported title build.
+//! Display-only story labels for the supported title build.
 //! The menu owns every row. Only the original string copier sees our temporary
 //! buffer. There are no native pointers in the input or settings state.
 use super::{labels::Browser, *};
@@ -10,6 +10,7 @@ use std::path::Path;
 use std::sync::{Mutex, OnceLock};
 
 const MANUAL: usize = 15; // 15 itself is the autosave
+const TITLE_CALL: usize = 0x2398104;
 const ASSIGN: usize = 0xc1b970;
 
 #[derive(Default)]
@@ -114,7 +115,7 @@ unsafe extern "C" fn title(regs: *mut Regs) {
 /// The original image is mapped at base. No title thread runs yet.
 pub unsafe fn install(hash: &str, base: usize) {
     if hash != jaxe_game::KNOWN_BUILDS[0].blake3
-        || std::env::var("JAXE_NATIVE_SAVE_LABELS").as_deref() != Ok("1")
+        || std::env::var_os("JAXE_NATIVE_SAVE_LABELS").is_some_and(|v| v == "0")
     {
         return;
     }
@@ -127,7 +128,7 @@ pub unsafe fn install(hash: &str, base: usize) {
     let Ok(labels) = Browser::read_labels(&path) else {
         return;
     };
-    if let Err(e) = unsafe { callhook::redirect_call(base + 0x2398104, base + ASSIGN, title) } {
+    if let Err(e) = unsafe { callhook::redirect_call(base + TITLE_CALL, base + ASSIGN, title) } {
         tracing::warn!("save labels: {e}");
         return;
     }
@@ -208,18 +209,27 @@ fn native_f2_reads_the_live_details_after_rebuild_and_preserves_the_save() {
     use std::{fs, path::PathBuf};
     const CHILD: &str = "JAXE_TEST_NATIVE_SLOT";
     let Some(dir) = std::env::var_os(CHILD) else {
-        let dir = std::env::temp_dir().join(format!("jaxe-native-slot-{}", std::process::id()));
-        fs::create_dir(&dir).unwrap();
-        let out = std::process::Command::new(std::env::current_exe().unwrap())
-            .args(["--exact","settings::menu::native_labels::native_f2_reads_the_live_details_after_rebuild_and_preserves_the_save","--nocapture"])
-            .env(CHILD,&dir).env("JAXE_MNK_BINDINGS",dir.join("bindings.ini")).output().unwrap();
-        fs::remove_dir_all(dir).unwrap();
-        let log = String::from_utf8_lossy(&out.stdout);
-        assert!(
-            out.status.success() && log.contains("1 passed"),
-            "{log} {}",
-            String::from_utf8_lossy(&out.stderr)
-        );
+        for setting in [None, Some("0"), Some("1")] {
+            let dir = std::env::temp_dir().join(format!("jaxe-native-slot-{}", std::process::id()));
+            fs::create_dir(&dir).unwrap();
+            let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+            child
+                .args(["--exact", "settings::menu::native_labels::native_f2_reads_the_live_details_after_rebuild_and_preserves_the_save", "--nocapture"])
+                .env(CHILD, &dir)
+                .env("JAXE_MNK_BINDINGS", dir.join("bindings.ini"))
+                .env_remove("JAXE_NATIVE_SAVE_LABELS");
+            if let Some(value) = setting {
+                child.env("JAXE_NATIVE_SAVE_LABELS", value);
+            }
+            let out = child.output().unwrap();
+            fs::remove_dir_all(dir).unwrap();
+            let log = String::from_utf8_lossy(&out.stdout);
+            assert!(
+                out.status.success() && log.contains("1 passed"),
+                "JAXE_NATIVE_SAVE_LABELS={setting:?} {log} {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+        }
         return;
     };
     let dir = PathBuf::from(dir);
@@ -241,7 +251,38 @@ fn native_f2_reads_the_live_details_after_rebuild_and_preserves_the_save() {
     let mut r = regs(&mut entry, 1, name);
     unsafe { title(&mut r) };
     assert_eq!(r.rdx, name.as_ptr() as u64);
-    assert!(LIVE.set(Mutex::new(List::default())).is_ok());
+    // Exercise the real startup gate and destination check in the child.
+    // The test only inspects the synthetic call site. No title code runs.
+    let mut image = vec![0u8; TITLE_CALL + 5];
+    let base = image.as_mut_ptr() as usize;
+    let hash = jaxe_game::KNOWN_BUILDS[0].blake3;
+    // SAFETY: the image covers both offsets and belongs to this test.
+    unsafe { install(hash, base) };
+    assert!(LIVE.get().is_none(), "unexpected call site");
+    image[TITLE_CALL] = 0xe8;
+    image[TITLE_CALL + 1..]
+        .copy_from_slice(&((ASSIGN as i32) - (TITLE_CALL as i32 + 5)).to_le_bytes());
+    // SAFETY: same private image with a synthetic call to the expected target.
+    unsafe { install("unknown", base) };
+    assert!(LIVE.get().is_none(), "unsupported build");
+    assert!(callhook::is_call_to(
+        &image[TITLE_CALL..],
+        base + TITLE_CALL,
+        base + ASSIGN
+    ));
+    // SAFETY: the same private image is still mapped and idle.
+    unsafe { install(hash, base) };
+    let unchanged = callhook::is_call_to(&image[TITLE_CALL..], base + TITLE_CALL, base + ASSIGN);
+    if std::env::var("JAXE_NATIVE_SAVE_LABELS").as_deref() == Ok("0") {
+        assert!(unchanged && LIVE.get().is_none());
+        assert!(!input_with_keys(0, true, &[0x71]));
+        assert_eq!(Browser::open(&path).unwrap().slots.len(), 2);
+        return;
+    }
+    assert!(
+        LIVE.get().is_some() && !unchanged,
+        "native Load editor should be installed"
+    );
     story_read(&original, "SARC0001");
     unsafe { title(&mut r) };
     let tap = |held, vk| {
