@@ -559,7 +559,7 @@
   "help.AmdNrChainedHist": "Chained History hält die zeitliche Kontinuität über Multi-Pass-Neural-Rendering hinweg.",
   "help.AmdNrDynamicMfg": "Dynamisches MFG (XeFG): passt den Multiplikator der erzeugten Bilder automatisch an, um die Ziel-FPS zu erreichen, ohne GPU-Reserven zu verschwenden.",
   "help.AmdNrDynamicRes": "Skaliert die interne Neural-Rendering-Auflösung dynamisch, damit die Bildrate in schweren Szenen erhalten bleibt.",
-  "help.AmdNrEnabled": "Lädt AMD-NR (3zwr1/AMD-NR---OptiScaler Alpha0.3.5.8.32) neben dem Spiel für XeSS-Frame-Generation von 2x bis 6x, FSR-RR / WrongGPU-RR Ray Regeneration, Mochi / lmxxf / Daniel NeuralHub Neural Rendering, FSR 4 Fast, RTGI, GI und AMD Look.\nNur Offline-Einzelspieler. Bei Benchmarks automatisch deaktiviert. Erfordert einmaliges Herunterladen der AMD-NR Suite.",
+  "help.AmdNrEnabled": "Lädt AMD-NR (3zwr1/AMD-NR---OptiScaler Alpha0.3.5.8.32) neben dem Spiel für XeSS-Frame-Generation von 2x bis 6x, Mochi / lmxxf / Daniel NeuralHub Neural Rendering, FSR 4 Fast, RTGI, GI und AMD Look.\nNur Offline-Einzelspieler. Bei Benchmarks automatisch deaktiviert. Erfordert einmaliges Herunterladen der AMD-NR Suite.",
   "help.AmdNrFastMode": "Aktiviert die schnellen Runtime-Shadermodi in lmxxf / Daniel NeuralHub für höhere Bildraten.",
   "help.AmdNrFgMode": "AMD-NR Multi-Frame Generation: XeFG 2x bis 6x (mit Intel XeFG + UnlockMFG) oder FSR-FG 2x auf jeder Karte.\nHöhere Multiplikatoren (5x / 6x) brauchen eine solide Basis-Bildrate (~40+ echte fps), damit nichts verschmiert.",
   "help.AmdNrFgPacing": "Frame-Pacing-Modus für XeFG Multi-Frame Generation. Low latency schaltet zusätzliches Swapchain-Pacing ab; Smooth aktiviert ExtraPacing + PaceOnSwapchain.",
