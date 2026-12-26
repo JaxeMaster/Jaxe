@@ -204,11 +204,11 @@ fn a_step_whose_game_ended_or_never_arrived_cannot_win_and_the_report_says_why()
     let late = ("tune.stopped.late", "tune.tooLong");
     // With the line of the report for the step that stopped it, as far as it does not name the settings.
     let reasons = [
-        ("no log", ended, "after 3 s"),
-        ("crashed on the way", ended, "after 33 s"),
-        ("crashed after a good reading", ended, "after 63 s"),
-        ("crashed in a later step", ended, "after 63 s"),
-        ("crashed on the last stretch", ended, "after 108 s"),
+        ("no log", ended, "after 0 s"),
+        ("crashed on the way", ended, "after 31 s"),
+        ("crashed after a good reading", ended, "after 60 s"),
+        ("crashed in a later step", ended, "after 60 s"),
+        ("crashed on the last stretch", ended, "after 105 s"),
         ("only the menu", late, "within 7 minutes"),
     ];
     assert_eq!(reasons.map(|(name, ..)| name), OWN);

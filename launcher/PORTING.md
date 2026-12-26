@@ -184,7 +184,7 @@ From `484367d` through `45f88df` on main, checked on Windows 11 with temporary i
 | `1b004e5` | Multiplayer and logs | `addons` checks the patch against the bundle and stops multiplayer on a locked loader. `start/notes.rs` logs numeric versions of PandaMart and Vice Hustling only after deployment |
 | `325e8ba` | Manual upscaler, TAA and F10 | `src/state/values.ts`, `start/sync.rs` and `start/game_settings.rs` keep the latest choice. The AMD-NR help follows the script |
 | `c815e98` | CMD starter | `updates` requires the CMD and skips the retired EXE. `transfer/shortcut.rs` repairs only the stock shortcut of this install |
-| `478570c`, `cac9c8a` | WPF dispatcher and window test | Tune already runs on a worker via `job.rs`. The WPF window test belongs to the script |
+| `478570c`, `cac9c8a` | WPF dispatcher and window test | Tune runs on a worker via `job.rs`. In `tune/game.rs` a wait now ends when the step's game exits. The WPF window test belongs to the script |
 | #684 (`aec77d1`, `170a076`) | Drone controls and logging | The engine switches layouts at run time. The lists read for `schema/controls.json` are unchanged |
 | `fa445cc`, #698 (`282a1c0`, `14b055a`) | Polaris and RDNA3 LOD guards | The engine handles these. No launcher setting or default changed |
 | `65b7304` | Scan reports in patch notes | Release tooling only |

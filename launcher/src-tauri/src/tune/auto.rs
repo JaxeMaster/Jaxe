@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
-use super::game::{Game, Launcher, close, wait};
+use super::game::{Game, Launcher, close, wait_step};
 use super::measure;
 use super::steps::{Step, Steps, kept};
 use crate::ctx::Ctx;
@@ -160,7 +160,7 @@ pub fn run(ui: &dyn Ui, launcher: &dyn Launcher, mut steps: Steps, target: u32) 
 /// Until the game was in the world for long enough, ended by itself, or takes too long.
 fn watch(shown: &Shown, game: &mut dyn Game, log: &Path) -> Done<Watched> {
     let ui = shown.ui;
-    wait(ui, game, Duration::from_secs(3))?;
+    wait_step(ui, game, Duration::from_secs(3))?;
     let start = game.elapsed();
     let mut world = None;
     shown.doing(text!("tune.phase.loading"), None);
@@ -171,7 +171,10 @@ fn watch(shown: &Shown, game: &mut dyn Game, log: &Path) -> Done<Watched> {
         if game.elapsed() - start >= LONGEST {
             return Ok(Watched::TooLong);
         }
-        wait(ui, game, Duration::from_secs(5))?;
+        wait_step(ui, game, Duration::from_secs(5))?;
+        if game.ended() {
+            return Ok(Watched::Gone(game.elapsed()));
+        }
         if world.is_none() && measure::started(log) {
             world = Some(game.elapsed());
         }

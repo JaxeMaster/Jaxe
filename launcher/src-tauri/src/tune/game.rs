@@ -34,13 +34,23 @@ pub trait Launcher {
     fn start(&self, settings: &Settings) -> Done<Option<(PathBuf, Box<dyn Game>)>>;
 }
 
-/// Waits in small parts, so that giving up and closing the launcher do not have to wait.
+/// The benchmark waits for the last log writes even if the game exited.
 pub fn wait(ui: &dyn Ui, game: &mut dyn Game, time: Duration) -> Done {
+    wait_for(ui, game, time, false)
+}
+
+/// `Wait-TuneStep`: a step ends as soon as its game exits.
+pub fn wait_step(ui: &dyn Ui, game: &mut dyn Game, time: Duration) -> Done {
+    wait_for(ui, game, time, true)
+}
+
+/// Waits in small parts, so that giving up and closing the launcher do not have to wait.
+fn wait_for(ui: &dyn Ui, game: &mut dyn Game, time: Duration, stop_on_exit: bool) -> Done {
     let until = game.elapsed() + time;
     loop {
         ui.check()?;
         let left = until.saturating_sub(game.elapsed());
-        if left.is_zero() {
+        if left.is_zero() || stop_on_exit && game.ended() {
             return Ok(());
         }
         game.sleep(left.min(TICK));

@@ -14,7 +14,7 @@ Set-StrictMode -Off
 # Numbers as in English, whatever this PC speaks.
 [Threading.Thread]::CurrentThread.CurrentCulture = [Globalization.CultureInfo]::InvariantCulture
 
-foreach ($name in 'Measure-RunFps', 'Invoke-Tune', 'Get-Profile', 'Get-GameQuality', 'Get-GameFsrVersion', 'Start-Benchmark', 'Confirm-Rx6000Bench') {
+foreach ($name in 'Measure-RunFps', 'Wait-TuneStep', 'Invoke-Tune', 'Get-Profile', 'Get-GameQuality', 'Get-GameFsrVersion', 'Start-Benchmark', 'Confirm-Rx6000Bench') {
     . (New-Piece (Find-Function $name).Extent.Text)
 }
 . (New-Piece (Find-Function 'Get-ProfileDisplay').Extent.Text.Replace('[System.Windows.Forms.Screen]::PrimaryScreen.Bounds', '$TestScreen'))
@@ -72,7 +72,17 @@ function Start-Game($s, $hw, [string]$TuneInput) {
     $p = [pscustomobject]@{ Id = 7; JaxeRunLog = $log }
     $p | Add-Member ScriptProperty HasExited { $global:run.Closed -or ($null -ne $global:run.Case.exitsAt -and (Get-Elapsed) -ge $global:run.Case.exitsAt) }
     $p | Add-Member ScriptMethod CloseMainWindow { if (!$global:run.Case.deaf) { $global:run.Closed = $true }; $true }
-    $p | Add-Member ScriptMethod WaitForExit { param($ms) if ($global:run.Closed) { return $true }; Start-Sleep ($ms / 1000); $false }
+    $p | Add-Member ScriptMethod Kill { $global:run.Killed = $true; $global:run.Closed = $true }
+    $p | Add-Member ScriptMethod WaitForExit {
+        param($ms)
+        if ($this.HasExited) { return $true }
+        $seconds = $ms / 1000
+        if ($null -ne $global:run.Case.exitsAt) {
+            $seconds = [Math]::Min([double]$seconds, [double]($global:run.Case.exitsAt - (Get-Elapsed)))
+        }
+        Start-Sleep $seconds
+        $this.HasExited
+    }
     $p
 }
 
