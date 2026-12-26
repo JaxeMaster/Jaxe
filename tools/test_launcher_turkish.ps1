@@ -90,7 +90,7 @@ try {
     $camera = $boxes.CameraFov
     Assert-Ui ($camera -is [Windows.Controls.Slider]) 'Missing camera slider'
     $cameraRow = $script:uiRows.CameraFov
-    foreach ($scale in '0.8', '2.0', '1.0', '1.25') {
+    foreach ($scale in '0.8', '2.0', '1.0', '1.25', '1.35', '1.75', '1.95') {
         $camera.Value = [array]::IndexOf([object[]]$cameraRow.Steps, $scale)
         Read-Form
         Assert-Ui ($s.CameraFov -eq $scale) "Camera FOV selection lost at $scale"
