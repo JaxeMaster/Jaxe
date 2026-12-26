@@ -365,8 +365,28 @@ pub unsafe fn patch(target: usize, old: &[u8], new: &[u8]) -> Result<(), DetourE
 /// branch enters but at their first; `stub` may run in their place; no
 /// thread is executing those bytes (stubs go in before the title runs).
 pub unsafe fn call_stub(target: usize, old: &[u8], stub: &[u8]) -> Result<(), DetourError> {
+    // SAFETY: this wrapper has the same contract and adds no inline code.
+    unsafe { call_stub_with_tail(target, old, stub, &[]) }
+}
+
+/// Calls a stub and executes tail at the original call site after it returns.
+/// The remaining bytes become no-ops. This lets a stub return a status for a
+/// branch in title code while keeping the call and return balanced.
+///
+/// # Safety
+/// The requirements of call_stub apply. The tail must be whole instructions
+/// valid at target + 5, and its branches must target valid instructions.
+pub unsafe fn call_stub_with_tail(
+    target: usize,
+    old: &[u8],
+    stub: &[u8],
+    tail: &[u8],
+) -> Result<(), DetourError> {
     if !(5..=MAX_DISPLACED).contains(&old.len()) {
         return Err(DetourError::Length(old.len()));
+    }
+    if tail.len() > old.len() - 5 {
+        return Err(DetourError::Length(tail.len()));
     }
     if stub.len() > SLOT {
         return Err(DetourError::Length(stub.len()));
@@ -401,6 +421,7 @@ pub unsafe fn call_stub(target: usize, old: &[u8], stub: &[u8]) -> Result<(), De
     let mut new = vec![0x90u8; old.len()];
     new[0] = 0xE8;
     new[1..5].copy_from_slice(&to.to_le_bytes());
+    new[5..5 + tail.len()].copy_from_slice(tail);
     // SAFETY: as this function's contract.
     unsafe { patch(target, old, &new) }
 }

@@ -299,12 +299,24 @@ extern "system" fn window_proc(
     {
         return 0;
     }
+    let menu_open = crate::settings::menu_open();
+    if menu_open {
+        use crate::settings::camera_slider;
+        match message {
+            wm::WM_LBUTTONDOWN => camera_slider::start(client_xy(lparam), client_size(hwnd)),
+            wm::WM_MOUSEMOVE if wparam & 1 != 0 => {
+                camera_slider::move_to(client_xy(lparam).0, false)
+            }
+            wm::WM_LBUTTONUP => camera_slider::move_to(client_xy(lparam).0, true),
+            wm::WM_KILLFOCUS | wm::WM_CANCELMODE => camera_slider::clear(),
+            _ => {}
+        }
+    }
     if !super::gameinput::native_mouse_enabled()
         && super::gameinput::mouse::handle_window_message(hwnd, message, wparam, lparam)
     {
         return 0;
     }
-    let menu_open = crate::settings::menu_open();
     if matches!(message, wm::WM_KEYDOWN | wm::WM_SYSKEYDOWN) && !menu_open {
         super::gameinput::camera_key_down(wparam as u8, lparam);
     }
@@ -423,9 +435,12 @@ extern "system" fn window_proc(
             }
         }
         wm::WM_KEYDOWN if (lparam & (1 << 30)) == 0 && !menu_open => match wparam as u32 {
+            // A key the player bound does only that. `[` and `]` are letter keys on some layouts.
+            0x77 | 0x7A | 0xDB | 0xDD if super::gameinput::key_is_bound(wparam as u8, lparam) => {}
             0x77 if super::gameinput::native_mouse_enabled() => {
                 // VK_F8 toggles vehicle camera auto-center bypass.
-                crate::mousehook::toggle_vehicle_auto_center();
+                let next = crate::mousehook::toggle_vehicle_auto_center();
+                jaxe_gpu::overlay::flash(crate::mousehook::auto_center_notice(next));
                 return 0;
             }
             0x7A if super::gameinput::native_mouse_enabled() => {
@@ -606,6 +621,89 @@ pub(crate) fn module() -> HleModule {
     }
 }
 
+/// Deliver a drag on an invisible window through the production input handler.
+#[cfg(test)]
+pub(crate) fn test_menu_drag(size: (i32, i32), start: i32, end: i32, y: i32, preview: impl FnOnce()) {
+    use std::ptr::{null, null_mut};
+    // SAFETY: this test thread owns the message-only window. Forward unhandled
+    // events to the original procedure without installing a shutdown hook.
+    let hwnd = unsafe {
+        let hwnd = wm::CreateWindowExW(
+            0, w!("STATIC"), null(), wm::WS_POPUP, 0, 0, size.0, size.1, wm::HWND_MESSAGE,
+            null_mut(), null_mut(), null(),
+        );
+        assert!(!hwnd.is_null());
+        let proc = wm::GetWindowLongPtrW(hwnd, wm::GWLP_WNDPROC);
+        wm::SetPropW(hwnd, TITLE_PROC, proc as *mut c_void);
+        hwnd
+    };
+    assert_eq!(client_size(hwnd), Some(size));
+    let xy = |x: i32| ((y << 16) | (x & 0xffff)) as isize;
+    window_proc(hwnd, wm::WM_LBUTTONDOWN, 1, xy(start));
+    window_proc(hwnd, wm::WM_MOUSEMOVE, 1, xy(end));
+    preview();
+    window_proc(hwnd, wm::WM_LBUTTONUP, 0, xy(end));
+    // SAFETY: created above, owned by this thread.
+    unsafe { wm::DestroyWindow(hwnd) };
+}
+
+#[test]
+fn a_hotkey_the_player_bound_does_only_what_it_is_bound_to() {
+    use super::gameinput;
+    use gameinput::mnk;
+    use std::ptr::{null, null_mut};
+    const NAME: &str = "modules::lifecycle::a_hotkey_the_player_bound_does_only_what_it_is_bound_to";
+    const ENV: [(&str, &str); 2] = [("JAXE_MNK", "1"), ("JAXE_NATIVE_MOUSE", "1")];
+    if mnk::alone(NAME, None, &ENV).is_none() {
+        return;
+    }
+    // SAFETY: system class, invisible message-only window on this thread, the default procedure
+    // as the title's.
+    let hwnd = unsafe {
+        let name = w!("STATIC");
+        let parent = wm::HWND_MESSAGE;
+        let hwnd =
+            wm::CreateWindowExW(0, name, null(), 0, 0, 0, 0, 0, parent, null_mut(), null_mut(), null());
+        assert!(!hwnd.is_null());
+        wm::SetPropW(hwnd, TITLE_PROC, wm::DefWindowProcW as *const () as *mut c_void);
+        hwnd
+    };
+    // F8, F11, [ and ]: scan code and virtual key.
+    let hotkeys = [(0x42, 0x77), (0x57, 0x7A), (0x1A, 0xDB), (0x1B, 0xDD)];
+    let state = || {
+        (
+            mnk::current().mouse_sensitivity,
+            crate::mousehook::vehicle_auto_center_mode_for_tests(),
+            gameinput::user_wants_capture_for_tests(),
+        )
+    };
+    for bound in [false, true] {
+        for (scan, vk) in hotkeys {
+            let keys = if bound { vec![vk] } else { vec![b'F'] };
+            mnk::update(|b| {
+                b.set_keys_for("Y", keys.clone());
+            })
+            .unwrap();
+            let before = state();
+            window_proc(hwnd, wm::WM_KEYDOWN, vk.into(), 1 | (scan << 16));
+            assert_eq!(state() == before, bound, "{vk:#x} bound={bound}");
+        }
+    }
+    // Another key bound leaves the hotkeys alone, and so does a letter at a bound place.
+    mnk::update(|b| {
+        b.set_keys_for("Y", vec![0xDD]);
+    })
+    .unwrap();
+    let before = state();
+    window_proc(hwnd, wm::WM_KEYDOWN, 0xDB, 1 | (0x1A << 16));
+    assert_ne!(state(), before);
+    // SAFETY: created above, owned by this thread.
+    unsafe {
+        wm::RemovePropW(hwnd, TITLE_PROC);
+        wm::DestroyWindow(hwnd)
+    };
+}
+
 #[test]
 fn menu_release_on_input_thread_restores_window_cursor() {
     use super::gameinput;
@@ -682,6 +780,24 @@ fn menu_release_on_input_thread_restores_window_cursor() {
     // SAFETY: shared system cursor.
     let arrow = unsafe { wm::LoadCursorW(null_mut(), wm::IDC_ARROW) };
     assert!(!arrow.is_null());
+    // Route F8 through the actual window handler, including the repeat and menu guards.
+    // SAFETY: forward unhandled keys to this message-only window's original procedure.
+    unsafe {
+        let proc = wm::GetWindowLongPtrW(hwnd, wm::GWLP_WNDPROC);
+        wm::SetPropW(hwnd, TITLE_PROC, proc as *mut c_void);
+    }
+    let mode = || std::env::var("JAXE_VEHICLE_AUTO_CENTER").unwrap();
+    crate::settings::set_menu_open(false);
+    window_proc(hwnd, wm::WM_KEYDOWN, 0x77, 0);
+    let first = mode();
+    window_proc(hwnd, wm::WM_KEYDOWN, 0x77, 1 << 30);
+    assert_eq!(mode(), first);
+    crate::settings::set_menu_open(true);
+    window_proc(hwnd, wm::WM_KEYDOWN, 0x77, 0);
+    assert_eq!(mode(), first);
+    crate::settings::set_menu_open(false);
+    window_proc(hwnd, wm::WM_KEYDOWN, 0x77, 0);
+    assert_ne!(mode(), first);
     let initial = count();
     for polled in [false, true, true] {
         crate::settings::set_menu_open(false);

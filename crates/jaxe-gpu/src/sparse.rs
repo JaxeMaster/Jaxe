@@ -34,25 +34,14 @@
 //! that tile's contents": a chunk is mapped before the first build into it, and unmapped only
 //! with no user, so with no structure that lies in it.
 //!
-//! The queue operations ([`send`], from `Host::submit` beside the layer's other sends, ahead of
-//! the submission's lists and under the submission lock): every taken chunk is mapped, on the
-//! graphics queue, the send marked so that every compute submission from here on goes behind
-//! it; every chunk to be unmapped is mapped to NULL there, behind every compute flight in the
-//! air, and its piece goes back once the submission has finished (`crate::host::retire`). All
-//! of a buffer's mappings go to the one queue, so they run in the order they were decided. A
-//! span taken while a list is recorded has its chunks mapped at the start of the next
-//! submission, whichever it is, ahead of that submission's lists; the list is submitted then or
-//! later, behind the mapping in the graphics queue's order or by the compute queue's wait for
-//! the sends.
+//! Under the submission lock, send maps each taken chunk before its lists
+//! run. Unmapped chunks go to NULL before their memory is returned after
+//! submission retirement. A buffer keeps one mapping queue for life.
 //!
-//! The pieces' buffers ([`Class::Geometry`]) are written from the copy queue (a piece's bytes
-//! going up, `Host::pieces_send`), which nothing above orders against the graphics queue. So
-//! every send that maps a chunk of theirs is followed by a signal of a fence of its own on the
-//! graphics queue (`Host::geometry_tiles_sent`), and the copy queue waits for it before the
-//! copies of that submission or any later one (`Host::copies_behind_tiles`): a copy into a
-//! piece runs with the piece's chunks mapped. An unmapping needs no such wait: a chunk is
-//! unmapped only when no piece holds it, and one a piece takes after that is mapped anew, behind
-//! the unmapping on the same queue. A copy queued for a piece released since
+//! Geometry maps, unmaps and piece writes share one queue for the entire
+//! run (D3D12 #1047). Other uploads can still move off graphics at the first
+//! compute submission. Unmaps wait for prior graphics and compute work.
+//! A copy queued for a piece released since
 //! may run with its chunk unmapped, and is dropped there: such a buffer is reserved only from
 //! tier 2, where "writes to NULL mappings are discarded" and reads of them give zeros (a read
 //! rounded up past a piece's end may reach a chunk with no memory).
@@ -217,7 +206,7 @@ struct Entry {
     class: Class,
     chunks: BTreeMap<u32, Chunk>,
     dead: bool,
-    last_unmap_fence: u64,
+    awaiting_remap: bool,
 }
 
 /// The buffers alive and the work for the next [`send`]: chunks taken (to be mapped) and
@@ -451,7 +440,7 @@ impl Sparse {
                     class,
                     chunks: BTreeMap::new(),
                     dead: false,
-                    last_unmap_fence: 0,
+                    awaiting_remap: false,
                 },
             );
             id
@@ -651,7 +640,10 @@ fn use_copy_queue_for_class(copy_tiles: bool, class: Class) -> bool {
 /// [`idle_unmap_batch`] when VRAM is calm), mapped to NULL, its piece going back once this
 /// submission has finished (and an ended buffer with it once its last chunk unmaps).
 pub(crate) fn send(host: &crate::host::Host) {
-    let now = crate::host::now_us();
+    send_at(host, crate::host::now_us(), || crate::cardmem::room().1);
+}
+
+pub(super) fn send_at(host: &crate::host::Host, now: u64, room: impl FnOnce() -> Option<u64>) {
     let look = now >= LOOK_AT.load(Ordering::Relaxed);
     if !look && !PENDING.load(Ordering::Acquire) {
         return;
@@ -663,15 +655,14 @@ pub(crate) fn send(host: &crate::host::Host) {
     let unmap_limit = idle_unmap_batch();
     let copy_tiles = crate::host::copy_queue_tiles();
     let (mut gfx_maps, mut copy_maps, mut unmaps) = (Vec::new(), Vec::new(), Vec::new());
+    let independent = copy_tiles && host.independent_copy_queue();
+    let mut copy_unmaps = Vec::new();
     let mut copy_map_ids: Vec<u64> = Vec::new();
-    let mut unmapped_alive_ids: Vec<u64> = Vec::new();
-    let mut copy_wait_fence = 0u64;
+    let mut same_submission = false;
     let mut cross_remap_count = 0u64;
     let mut hit_idle_limit = false;
     let mut dead_unmaps = 0u64;
     let mut idle_unmaps = 0u64;
-    // Whether a chunk of the pieces' buffers is among those mapped on the graphics queue.
-    let mut geometry = false;
     // Whether any graphics-queue mapping or unmapping is of the pieces' buffers.
     let mut geometry_gfx_any = false;
     let mut back: Vec<crate::heaps::Tiles> = Vec::new();
@@ -702,18 +693,21 @@ pub(crate) fn send(host: &crate::host::Host) {
                 tiles,
                 heap: Some((k.tiles.heap().clone(), (k.tiles.at() / TILE) as u32)),
             };
-            if use_copy_queue_for_class(copy_tiles, e.class) {
-                if e.last_unmap_fence > 0 {
+            let prefer_copy = use_copy_queue_for_class(copy_tiles, e.class);
+            if prefer_copy && independent {
+                if std::mem::take(&mut e.awaiting_remap) {
                     cross_remap_count += 1;
                 }
-                copy_wait_fence = copy_wait_fence.max(e.last_unmap_fence);
-                if !copy_map_ids.contains(&id) {
+                // to_map is ordered by buffer id, then chunk.
+                if copy_map_ids.last() != Some(&id) {
                     copy_map_ids.push(id);
                 }
                 copy_maps.push(op);
             } else {
-                geometry |= e.class == Class::Geometry;
                 geometry_gfx_any |= e.class == Class::Geometry;
+                if prefer_copy {
+                    COPY_QUEUE_FALLBACK_OPS.fetch_add(1, Ordering::Relaxed);
+                }
                 gfx_maps.push(op);
             }
             MAPPED[e.class as usize].fetch_add(1, Ordering::Relaxed);
@@ -723,13 +717,18 @@ pub(crate) fn send(host: &crate::host::Host) {
             let Some(e) = buffers.get_mut(&id) else {
                 return (0, true);
             };
-            geometry_gfx_any |= e.class == Class::Geometry;
+            let target = if use_copy_queue_for_class(independent, e.class) {
+                &mut copy_unmaps
+            } else {
+                geometry_gfx_any |= e.class == Class::Geometry;
+                &mut unmaps
+            };
             let (tiles, class) = ((e.chunk / TILE) as u32, e.class as usize);
             let mut drained = 0usize;
             while drained < budget
                 && let Some((c, k)) = e.chunks.pop_first()
             {
-                unmaps.push(Op {
+                target.push(Op {
                     resource: e.resource.clone(),
                     tile: c * tiles,
                     tiles,
@@ -753,7 +752,7 @@ pub(crate) fn send(host: &crate::host::Host) {
                 (drained, false)
             }
         });
-        if look && unmaps_idle(crate::cardmem::room().1) {
+        if look && unmaps_idle(room()) {
             'entries: for (&id, e) in buffers.iter_mut().filter(|(_, e)| !e.dead) {
                 let idle: Vec<u32> = (e.chunks.iter())
                     .filter(|(_, k)| k.mapped && k.users == 0)
@@ -769,8 +768,13 @@ pub(crate) fn send(host: &crate::host::Host) {
                     let Some(k) = e.chunks.remove(&c) else {
                         continue;
                     };
-                    geometry_gfx_any |= e.class == Class::Geometry;
-                    unmaps.push(Op {
+                    let target = if use_copy_queue_for_class(independent, e.class) {
+                        &mut copy_unmaps
+                    } else {
+                        geometry_gfx_any |= e.class == Class::Geometry;
+                        &mut unmaps
+                    };
+                    target.push(Op {
                         resource: e.resource.clone(),
                         tile: c * tiles,
                         tiles,
@@ -778,10 +782,12 @@ pub(crate) fn send(host: &crate::host::Host) {
                     });
                     unmapped += 1;
                     idle_unmaps += 1;
-                    if use_copy_queue_for_class(copy_tiles, e.class)
-                        && !unmapped_alive_ids.contains(&id)
-                    {
-                        unmapped_alive_ids.push(id);
+                    if use_copy_queue_for_class(independent, e.class) {
+                        if copy_map_ids.binary_search(&id).is_ok() {
+                            same_submission = true;
+                        } else {
+                            e.awaiting_remap = true;
+                        }
                     }
                     back.push(k.tiles);
                     MAPPED[class].fetch_sub(1, Ordering::Relaxed);
@@ -798,79 +804,56 @@ pub(crate) fn send(host: &crate::host::Host) {
             Ordering::Release,
         );
     }
-    // The copy queue writes other chunks of the pieces' buffers while the graphics queue maps
-    // or unmaps theirs. D3D12's debug layer calls a mapping of a resource while another queue
-    // has writes to it in the air a race (message 1047; issue 698 saw 41 of them before a
-    // page fault on an RX 9070 XT): the graphics queue goes behind the copies sent so far
-    // first. The copy queue only waits for mappings signalled before this, so neither waits
-    // for the other. `JAXE_TILES_AFTER_COPIES=0` leaves it out.
-    if !unmaps.is_empty() || !gfx_maps.is_empty() || !copy_maps.is_empty() {
+    let removing = !unmaps.is_empty() || !copy_unmaps.is_empty();
+    if removing || !gfx_maps.is_empty() || !copy_maps.is_empty() {
         SENDS.fetch_add(1, Ordering::Relaxed);
     }
     if hit_idle_limit {
         UNMAP_BATCH_LIMIT_HITS.fetch_add(1, Ordering::Relaxed);
     }
-    if !unmaps.is_empty() {
-        let total_unmaps = unmaps.len() as u64;
+    if removing {
+        let total_unmaps = (unmaps.len() + copy_unmaps.len()) as u64;
         UNMAP_SENDS.fetch_add(1, Ordering::Relaxed);
         UNMAPS_PER_SEND_MAX.fetch_max(total_unmaps, Ordering::Relaxed);
         UNMAPS_DEAD_TOTAL.fetch_add(dead_unmaps, Ordering::Relaxed);
         UNMAPS_IDLE_TOTAL.fetch_add(idle_unmaps, Ordering::Relaxed);
     }
     if cross_remap_count > 0 {
-        let prev = REMAP_CROSS_SUBMISSION.fetch_add(cross_remap_count, Ordering::Relaxed);
-        if prev == 0 {
-            tracing::info!(
-                count = cross_remap_count,
-                wait_fence = copy_wait_fence,
-                "sparse: cross-submission alive geometry buffer unmap->remap on copy queue"
-            );
-        }
+        REMAP_CROSS_SUBMISSION.fetch_add(cross_remap_count, Ordering::Relaxed);
+    }
+    if same_submission {
+        REMAP_SAME_SUBMISSION.fetch_add(1, Ordering::Relaxed);
     }
     if geometry_gfx_any && (!unmaps.is_empty() || !gfx_maps.is_empty()) && tiles_after_copies() {
         TILES_BEHIND_COPIES_WAITS.fetch_add(1, Ordering::Relaxed);
         host.tiles_behind_copies();
     }
-    if !unmaps.is_empty() {
+    if removing {
+        // This establishes graphics ordering behind prior compute flights
+        // even when every unmap itself belongs to the copy queue.
         host.tiles_send(true, |queue| update(queue, &mut unmaps));
-        if copy_tiles && !unmapped_alive_ids.is_empty() {
-            let fence_val = host.signal_tiles_fence();
-            let mut r = registry();
-            for &id in &unmapped_alive_ids {
-                if let Some(e) = r.buffers.get_mut(&id) {
-                    e.last_unmap_fence = e.last_unmap_fence.max(fence_val);
-                }
-            }
-            if copy_map_ids.iter().any(|id| unmapped_alive_ids.contains(id)) {
-                let prev = REMAP_SAME_SUBMISSION.fetch_add(1, Ordering::Relaxed);
-                if prev == 0 {
-                    tracing::info!(
-                        fence_val,
-                        "sparse: same-submission alive geometry buffer unmap->remap guarded by tiles_fence"
-                    );
-                }
-                copy_wait_fence = copy_wait_fence.max(fence_val);
-            }
-        }
     }
     if !gfx_maps.is_empty() {
         GFX_QUEUE_MAP_OPS.fetch_add(gfx_maps.len() as u64, Ordering::Relaxed);
         host.tiles_send(false, |queue| update(queue, &mut gfx_maps));
-        if !copy_tiles && geometry {
-            host.geometry_tiles_sent();
-        }
     }
-    if !copy_maps.is_empty() {
+    if !copy_unmaps.is_empty() {
+        host.geometry_tiles_sent();
+    }
+    if !copy_maps.is_empty() || !copy_unmaps.is_empty() {
         let n = copy_maps.len() as u64;
-        let (used_copy, waited) =
-            host.copy_tiles_send(copy_wait_fence, |queue| update(queue, &mut copy_maps));
-        if used_copy {
-            COPY_QUEUE_MAP_OPS.fetch_add(n, Ordering::Relaxed);
-        } else {
-            COPY_QUEUE_FALLBACK_OPS.fetch_add(n, Ordering::Relaxed);
-        }
+        let waited = host.copy_tiles_send(|queue| {
+            update(queue, &mut copy_unmaps);
+            update(queue, &mut copy_maps);
+        });
+        COPY_QUEUE_MAP_OPS.fetch_add(n, Ordering::Relaxed);
         if waited {
             COPY_WAIT_FOR_TILES_WAITS.fetch_add(1, Ordering::Relaxed);
+        }
+        // Retirement follows the graphics timeline. Never give tiles back
+        // to the allocator before the copy queue has removed their mapping.
+        if !copy_unmaps.is_empty() {
+            host.tiles_behind_copies();
         }
     }
     if look {

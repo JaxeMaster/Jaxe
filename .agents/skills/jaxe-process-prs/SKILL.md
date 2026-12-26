@@ -33,6 +33,8 @@ Explain each score briefly. Distinguish the reviewer's hardware from the intende
 2. Use contributor data first. Verify hardware, builds, active path, workload and cache state. Keep published results, CI and local observations distinct. From per-run rows, recompute medians, percentage changes, baseline spread and agreement between blocks. Retain outliers and flag contamination. For drives include frame-time tails, worst stalls, hitches, VRAM, dropped draws, shader and pipeline activity, stability and motion where available. Separate component throughput from gameplay FPS.
 3. If a remaining question could change the ranking or verdict, choose the most informative one for the [optional diagnostic A/B](../jaxe-performance/SKILL.md#diagnostic-ab-for-ranked-reviews). Respect analysis-only and no-test requests. Apply the [performance merge check](../jaxe-performance/SKILL.md#before-merging) to each candidate. Distinguish missing evidence, a suspected slowdown and a reproduced regression.
 
+Run both gameplay arms [uncapped](../jaxe-performance/references/protocol.md#uncapped-game-tests). Check the effective interval in each log before comparing FPS.
+
 ## Report and follow up
 
 Lead with the strongest opportunity. Return a table sorted by potential with rank, linked PR, potential out of 10, reported FPS delta or other relevant metric, and verdict. State the reason and smallest next check for each hold. Give the top candidate's before and after figures, practical impact and worst tradeoff. Mark unsupported results unverified.

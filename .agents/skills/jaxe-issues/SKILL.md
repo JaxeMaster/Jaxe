@@ -7,6 +7,8 @@ description: Investigate, deduplicate, draft, file, update or retest Jaxe GitHub
 
 The default tracker is `JaxeMaster/Jaxe`. Verify the target and current release. If the user names another target, check its templates. Searching, investigating and drafting stay read-only on the tracker. Follow [AGENTS.md](../../../AGENTS.md) and the user's publication scope. For reports from chat, distinguish permission to file an issue from permission to reply in the channel.
 
+Run local game reproductions [uncapped](../jaxe-performance/references/protocol.md#uncapped-game-tests). Record the reporter’s original cap separately.
+
 ## Determine what is new
 
 1. Preserve the source ID privately. Identify the player-visible symptom, first bad and last good builds if known, engine actually loaded, profile, toggles, mods, GPU/driver, OS and reproduction frequency. Include CPU, RAM, VRAM and storage for stalls. Separate the reporter's observation from local reproduction and suspected cause.
