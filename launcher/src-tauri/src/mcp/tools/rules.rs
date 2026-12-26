@@ -314,9 +314,21 @@ pub fn own_changes(place: &Place<'static>, choice: &str) -> Changes {
 }
 
 /// What to save when the player picks a choice, with the settings that go with it: `picked`.
-pub fn picked(place: &Place<'static>, choice: &str) -> Changes {
+pub fn picked(place: &Place<'static>, choice: &str, settings: &Settings) -> Changes {
     let mut changes = own_changes(place, choice);
+    let native = |taa: &str| same(taa, "Native TAA (no upscaler)") || same(taa, "Off");
+    let upscales = |pick: &str| same(pick, "FSR") || same(pick, "XeSS");
     match place.key {
+        "Upscaler" if upscales(choice) && native(settings.get("Taa")) => {
+            changes.push(("Taa", "Default".to_owned()));
+        }
+        "Taa"
+            if native(choice)
+                && upscales(settings.get("Upscaler"))
+                && settings.is("FrameGen", "Off") =>
+        {
+            changes.push(("Upscaler", "Off".to_owned()));
+        }
         "FrameGen" => changes.push(("AmdNrFgMode", mode_for(choice))),
         "AmdNrFgMode" => changes.push(("FrameGen", frames_for(choice))),
         // A runtime picked by hand would go on without the quick setup.

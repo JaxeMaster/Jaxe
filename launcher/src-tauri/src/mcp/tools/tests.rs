@@ -287,11 +287,12 @@ fn without_a_file_the_defaults_are_named_as_such_and_nothing_is_written() {
 
 #[test]
 fn every_setting_has_a_name_and_an_explanation_and_values_the_launcher_takes() {
+    let defaults = crate::settings::Settings::read(&crate::ini::Document::parse(""));
     for place in settings::places() {
         assert_ne!(settings::name(&place), "", "{}", place.key);
         assert!(settings::help(&place).len() > 10, "{}", place.key);
         for choice in place.choices {
-            for (key, value) in rules::picked(&place, choice) {
+            for (key, value) in rules::picked(&place, choice, &defaults) {
                 let taken = schema().accept(key, &value);
                 assert_eq!(taken.as_ref(), Some(&value), "{} {choice}", place.key);
             }
@@ -432,4 +433,18 @@ fn each_version_gets_what_it_knows_of_a_tool() {
         result(data(), Version::V2025_06_18)["structuredContent"]["a"],
         1
     );
+}
+
+#[test]
+fn upscaler_and_taa_edits_follow_the_window_and_reject_conflicting_requests() {
+    let test = install("mcp-upscale", "Taa=Off\r\nFrameGen=Off\r\n");
+    change(&test, &[("Upscaler", "FSR")]).unwrap();
+    assert_eq!(test.settings().get("Taa"), "Default");
+    change(&test, &[("Taa", "Native TAA (no upscaler)")]).unwrap();
+    assert_eq!(test.settings().get("Upscaler"), "Off");
+    change(&test, &[("Upscaler", "XeSS"), ("Taa", "Off")]).unwrap_err();
+    assert_eq!(test.settings().get("Upscaler"), "Off");
+    change(&test, &[("Upscaler", "XeSS"), ("Taa", "Default")]).unwrap();
+    assert_eq!(test.settings().get("Upscaler"), "XeSS");
+    assert_eq!(test.settings().get("Taa"), "Default");
 }

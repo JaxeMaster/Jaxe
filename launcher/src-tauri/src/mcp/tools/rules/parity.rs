@@ -170,6 +170,7 @@ fn the_rows_are_as_the_window_has_them() {
 #[test]
 fn a_choice_saves_what_it_saves_in_the_window() {
     let window = window(&[]);
+    let defaults = Settings::read(&Document::parse(""));
     let saved = |changes: Changes| -> Saved {
         changes
             .into_iter()
@@ -180,6 +181,10 @@ fn a_choice_saves_what_it_saves_in_the_window() {
     for (key, choice, own, all) in window.saves {
         let place = schema().places().find(|place| place.key == key).unwrap();
         assert_eq!(saved(own_changes(&place, &choice)), own, "{key} {choice}");
-        assert_eq!(saved(picked(&place, &choice)), all, "{key} {choice}");
+        assert_eq!(
+            saved(picked(&place, &choice, &defaults)),
+            all,
+            "{key} {choice}"
+        );
     }
 }

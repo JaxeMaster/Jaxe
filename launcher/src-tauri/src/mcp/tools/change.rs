@@ -233,7 +233,12 @@ impl Edit {
         let by_hand = || megabytes(value).filter(|_| key == "StreamBudget");
         let choice = find(&choices, value).map(str::to_owned);
         let choice = choice.or_else(by_name).or_else(by_hand);
-        let changes = choice.map(|choice| (own_changes(place, &choice), picked(place, &choice)));
+        let changes = choice.map(|choice| {
+            (
+                own_changes(place, &choice),
+                picked(place, &choice, &self.after.settings),
+            )
+        });
         // The store has the last word, and says no more than no.
         let is_accepted = |changes: &Changes| {
             let mut all = changes.iter();
