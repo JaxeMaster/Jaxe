@@ -7,6 +7,8 @@ description: Design, run or audit Jaxe performance tests. Use before changing or
 
 Use [$jaxe-regression](../jaxe-regression/SKILL.md) for functional coverage. Read [the measurement protocol](references/protocol.md) before collecting or scoring. An analysis-only request uses existing evidence.
 
+Run all live game tests [uncapped](references/protocol.md#uncapped-game-tests) and verify the effective frame interval in each run, including short diagnostic pairs.
+
 ## Choose the checks
 
 Read the integrated diff and trace the changed work, including launcher settings, defaults, shaders and dependencies. Choose by intent and actual cost. A file path or PR label alone cannot settle this.

@@ -30,6 +30,64 @@
 //! Software. THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
 //! EXPRESS OR IMPLIED.
 
+#[cfg(target_arch = "x86_64")]
+use std::sync::OnceLock;
+
+#[cfg(target_arch = "x86_64")]
+mod avx2;
+
+#[cfg(any(target_arch = "x86_64", test))]
+fn fast_detile_from(setting: Option<&std::ffi::OsStr>, has_avx2: bool) -> bool {
+    has_avx2 && setting.is_none_or(|v| v != "0")
+}
+
+#[cfg(target_arch = "x86_64")]
+fn fast_detile_enabled() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        fast_detile_from(
+            std::env::var_os("JAXE_FAST_DETILE").as_deref(),
+            std::arch::is_x86_feature_detected!("avx2"),
+        )
+    })
+}
+
+#[cfg(target_arch = "x86_64")]
+#[derive(Clone, Copy)]
+enum MicroTileKernel {
+    S4x4_16B,
+    D4x4_16B,
+    D8x4_8B,
+    S8x8_4B,
+    D8x8_4B,
+    S16x16_1B,
+}
+
+#[cfg(target_arch = "x86_64")]
+impl MicroTileKernel {
+    fn pick(kind: usize, element_bytes: u32) -> Option<(Self, u32, u32)> {
+        Some(match (element_bytes, kind) {
+            (16, 0) => (Self::S4x4_16B, 4, 4),
+            (16, 1) => (Self::D4x4_16B, 4, 4),
+            (8, 0) => (Self::S4x4_16B, 8, 4),
+            (8, 1) => (Self::D8x4_8B, 8, 4),
+            (4, 0) => (Self::S8x8_4B, 8, 8),
+            (4, 1) => (Self::D8x8_4B, 8, 8),
+            (2, 0 | 1) => (Self::S8x8_4B, 16, 8),
+            (1, 0) => (Self::S16x16_1B, 16, 16),
+            _ => return None,
+        })
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+struct ValidatedRegion<'a> {
+    m: &'a Mip,
+    first: u32,
+    depth: u32,
+    n: usize,
+}
+
 /// A swizzle mode, by its hardware number (addrlib's `ADDR_SW_*` order).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Swizzle(pub u32);
@@ -666,7 +724,8 @@ impl Layout {
         row_pitch: usize,
         depth_pitch: usize,
     ) -> Result<(), Error> {
-        self.walk::<true>(tiled, linear, mip, slice, row_pitch, depth_pitch)
+        self.walk::<true, true>(tiled, linear, mip, slice, row_pitch, depth_pitch)
+            .map(|_| ())
     }
 
     /// The reverse of [`Layout::detile`]: linear rows into tiled memory.
@@ -679,12 +738,14 @@ impl Layout {
         row_pitch: usize,
         depth_pitch: usize,
     ) -> Result<(), Error> {
-        self.walk::<false>(linear, tiled, mip, slice, row_pitch, depth_pitch)
+        self.walk::<false, false>(linear, tiled, mip, slice, row_pitch, depth_pitch)
+            .map(|_| ())
     }
 
-    /// Copies contiguous runs in one direction between the two layouts.
+    /// Returns true if AVX2 handled the subresource. Tests also use the scalar
+    /// walk as an independent reference with the same bounds checks.
     #[allow(clippy::too_many_arguments)]
-    fn walk<const DETILE: bool>(
+    fn walk<const DETILE: bool, const FAST: bool>(
         &self,
         src: &[u8],
         dst: &mut [u8],
@@ -692,7 +753,7 @@ impl Layout {
         slice: u32,
         row_pitch: usize,
         depth_pitch: usize,
-    ) -> Result<(), Error> {
+    ) -> Result<bool, Error> {
         let m = self.mips.get(mip as usize).ok_or(Error::Invalid)?;
         let depth = m.depth;
         let first = if self.desc.dimension == Dimension::Tex3d {
@@ -734,13 +795,37 @@ impl Layout {
             for z in 0..depth {
                 let (s, _) = self.split(first + z);
                 let base = u64::from(s) * self.slice_size + m.offset;
+                // Only combine rows when both layouts are tightly packed. The
+                // gap between depth slices still belongs to the caller.
+                if DETILE && m.pitch == m.width && row_pitch == bytes {
+                    copy_run::<DETILE>(src, dst, base as usize, z as usize * depth_pitch, slice_len);
+                    continue;
+                }
                 for y in 0..m.height {
                     let linear_row = z as usize * depth_pitch + y as usize * row_pitch;
                     let tiled_row = base + u64::from(y) * u64::from(m.pitch) * n as u64;
                     copy_run::<DETILE>(src, dst, tiled_row as usize, linear_row, bytes);
                 }
             }
-            return Ok(());
+            return Ok(false);
+        }
+        #[cfg(target_arch = "x86_64")]
+        if DETILE
+            && FAST
+            && !self.thick
+            && self.desc.swizzle.0 < 16
+            // No complete micro-tile can fit in a smaller mip. The checked
+            // slice length above bounds this product even with padded rows.
+            && bytes * m.height as usize >= 256
+            && self.try_detile_avx2_validated(
+                &ValidatedRegion { m, first, depth, n },
+                src,
+                dst,
+                row_pitch,
+                depth_pitch,
+            )
+        {
+            return Ok(true);
         }
         // The row and depth contribute one common base to every column, so
         // the same contiguous runs repeat on every row, including mip tails.
@@ -837,15 +922,216 @@ impl Layout {
                 STRIP_BYTES.fetch_add(batched, std::sync::atomic::Ordering::Relaxed);
             }
         });
-        Ok(())
+        Ok(false)
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    // Keep micro-tile setup out of the scalar walk's stack frame.
+    #[inline(never)]
+    fn try_detile_avx2_validated(
+        &self,
+        region: &ValidatedRegion<'_>,
+        src: &[u8],
+        dst: &mut [u8],
+        row_pitch: usize,
+        depth_pitch: usize,
+    ) -> bool {
+        if !fast_detile_enabled() {
+            return false;
+        }
+        let ValidatedRegion { m, first, depth, n } = *region;
+        let kind = usize::from(self.desc.swizzle.display());
+        let Some((kernel, mw, mh)) = MicroTileKernel::pick(kind, self.desc.element_bytes) else {
+            return false;
+        };
+        if m.tail
+            .is_some_and(|t| !t.x.is_multiple_of(mw) || !t.y.is_multiple_of(mh))
+        {
+            return false;
+        }
+        let full_w = (m.width / mw) as usize;
+        let full_h = (m.height / mh) as usize;
+        if full_w == 0 || full_h == 0 {
+            return false;
+        }
+        let covered_w = full_w * mw as usize;
+        let covered_h = full_h * mh as usize;
+        let rem_w = m.width as usize - covered_w;
+        let rem_h = m.height as usize - covered_h;
+        let has_right = rem_w > 0;
+        let has_bottom = rem_h > 0;
+        let right_col = if has_right {
+            let off = self.column(m, covered_w as u32) as usize;
+            if !off.is_multiple_of(256) {
+                return false;
+            }
+            Some((off, rem_w * n))
+        } else {
+            None
+        };
+        thread_local! {
+            static COL_OFFS: std::cell::RefCell<Vec<usize>> =
+                const { std::cell::RefCell::new(Vec::new()) };
+        }
+        COL_OFFS.with(|cell| {
+            let mut tls = cell.try_borrow_mut();
+            let mut fallback = Vec::new();
+            let col_offs: &mut Vec<usize> = match &mut tls {
+                Ok(v) => v,
+                Err(_) => &mut fallback,
+            };
+            col_offs.clear();
+            let mut max_col = right_col.map_or(0, |(off, _)| off);
+            for tx_idx in 0..full_w {
+                let off = self.column(m, tx_idx as u32 * mw) as usize;
+                if !off.is_multiple_of(256) {
+                    return false;
+                }
+                max_col = max_col.max(off);
+                col_offs.push(off);
+            }
+            let total_strips = full_h + usize::from(has_bottom);
+            // Validate every strip (including optional right/bottom edge tiles)
+            // upfront before entering AVX2 stores so we never partially populate
+            // `dst` and fall back to scalar.
+            for z in 0..depth {
+                let (s, inner) = self.split(first + z);
+                let base = u64::from(s) * self.slice_size + m.offset;
+                for ty_idx in 0..total_strips {
+                    let row_base = (base + self.row(m, ty_idx as u32 * mh, inner)) as usize;
+                    if !row_base.is_multiple_of(256)
+                        || row_base
+                            .checked_add(max_col)
+                            .and_then(|o| o.checked_add(256))
+                            .is_none_or(|end| end > src.len())
+                    {
+                        return false;
+                    }
+                }
+            }
+            for z in 0..depth {
+                let (s, inner) = self.split(first + z);
+                let base = u64::from(s) * self.slice_size + m.offset;
+                let slice_dst = z as usize * depth_pitch;
+                for ty_idx in 0..full_h {
+                    let ty = ty_idx as u32 * mh;
+                    let row_base = (base + self.row(m, ty, inner)) as usize;
+                    let strip_dst = slice_dst + ty as usize * row_pitch;
+                    // SAFETY: `is_x86_feature_detected!("avx2")` was verified above;
+                    // upfront validation proved every `row_base + col + 256 <= src.len()`
+                    // (including `right_col`), and `walk` proved every strip
+                    // and partial right edge fits in `dst`.
+                    unsafe {
+                        let dst_ptr = dst.as_mut_ptr().add(strip_dst);
+                        if let Some((rcol, rem_w_bytes)) = right_col {
+                            match kernel {
+                                MicroTileKernel::S4x4_16B => avx2::detile_strip_with_right_4x4_16b_s(
+                                    src.as_ptr(), dst_ptr, row_base, col_offs, rcol, rem_w_bytes, row_pitch,
+                                ),
+                                MicroTileKernel::D4x4_16B => avx2::detile_strip_with_right_4x4_16b_d(
+                                    src.as_ptr(), dst_ptr, row_base, col_offs, rcol, rem_w_bytes, row_pitch,
+                                ),
+                                MicroTileKernel::D8x4_8B => avx2::detile_strip_with_right_8x4_8b_d(
+                                    src.as_ptr(), dst_ptr, row_base, col_offs, rcol, rem_w_bytes, row_pitch,
+                                ),
+                                MicroTileKernel::S8x8_4B => avx2::detile_strip_with_right_8x8_4b_s(
+                                    src.as_ptr(), dst_ptr, row_base, col_offs, rcol, rem_w_bytes, row_pitch,
+                                ),
+                                MicroTileKernel::D8x8_4B => avx2::detile_strip_with_right_8x8_4b_d(
+                                    src.as_ptr(), dst_ptr, row_base, col_offs, rcol, rem_w_bytes, row_pitch,
+                                ),
+                                MicroTileKernel::S16x16_1B => avx2::detile_strip_with_right_16x16_1b_s(
+                                    src.as_ptr(), dst_ptr, row_base, col_offs, rcol, rem_w_bytes, row_pitch,
+                                ),
+                            }
+                        } else {
+                            match kernel {
+                                MicroTileKernel::S4x4_16B => avx2::detile_strip_4x4_16b_s(
+                                    src.as_ptr(), dst_ptr, row_base, col_offs, row_pitch,
+                                ),
+                                MicroTileKernel::D4x4_16B => avx2::detile_strip_4x4_16b_d(
+                                    src.as_ptr(), dst_ptr, row_base, col_offs, row_pitch,
+                                ),
+                                MicroTileKernel::D8x4_8B => avx2::detile_strip_8x4_8b_d(
+                                    src.as_ptr(), dst_ptr, row_base, col_offs, row_pitch,
+                                ),
+                                MicroTileKernel::S8x8_4B => avx2::detile_strip_8x8_4b_s(
+                                    src.as_ptr(), dst_ptr, row_base, col_offs, row_pitch,
+                                ),
+                                MicroTileKernel::D8x8_4B => avx2::detile_strip_8x8_4b_d(
+                                    src.as_ptr(), dst_ptr, row_base, col_offs, row_pitch,
+                                ),
+                                MicroTileKernel::S16x16_1B => avx2::detile_strip_16x16_1b_s(
+                                    src.as_ptr(), dst_ptr, row_base, col_offs, row_pitch,
+                                ),
+                            }
+                        }
+                    }
+                }
+                if has_bottom {
+                    let ty = covered_h as u32;
+                    let row_base = (base + self.row(m, ty, inner)) as usize;
+                    let strip_dst = slice_dst + covered_h * row_pitch;
+                    // SAFETY: upfront validation proved `row_base + col + 256 <= src.len()`
+                    // for all `col_offs` and optional `right_col`, and `walk`
+                    // proved `rem_h` rows fit in `dst` without touching padding.
+                    unsafe {
+                        let dst_ptr = dst.as_mut_ptr().add(strip_dst);
+                        match kernel {
+                            MicroTileKernel::S4x4_16B => avx2::detile_bottom_strip_4x4_16b_s(
+                                src.as_ptr(), dst_ptr, row_base, col_offs, right_col, row_pitch, rem_h,
+                            ),
+                            MicroTileKernel::D4x4_16B => avx2::detile_bottom_strip_4x4_16b_d(
+                                src.as_ptr(), dst_ptr, row_base, col_offs, right_col, row_pitch, rem_h,
+                            ),
+                            MicroTileKernel::D8x4_8B => avx2::detile_bottom_strip_8x4_8b_d(
+                                src.as_ptr(), dst_ptr, row_base, col_offs, right_col, row_pitch, rem_h,
+                            ),
+                            MicroTileKernel::S8x8_4B => avx2::detile_bottom_strip_8x8_4b_s(
+                                src.as_ptr(), dst_ptr, row_base, col_offs, right_col, row_pitch, rem_h,
+                            ),
+                            MicroTileKernel::D8x8_4B => avx2::detile_bottom_strip_8x8_4b_d(
+                                src.as_ptr(), dst_ptr, row_base, col_offs, right_col, row_pitch, rem_h,
+                            ),
+                            MicroTileKernel::S16x16_1B => avx2::detile_bottom_strip_16x16_1b_s(
+                                src.as_ptr(), dst_ptr, row_base, col_offs, right_col, row_pitch, rem_h,
+                            ),
+                        }
+                    }
+                }
+            }
+            let batched = (depth as u64) * (m.width as u64) * (m.height as u64) * (n as u64);
+            if batched != 0 {
+                AVX2_BYTES.fetch_add(batched, std::sync::atomic::Ordering::Relaxed);
+            }
+            if col_offs.capacity() > 4096 {
+                col_offs.clear();
+                col_offs.shrink_to(4096);
+            }
+            true
+        })
     }
 }
 
 static STRIP_BYTES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
-/// Bytes actually detiled using the multi-row path since process start.
+static AVX2_BYTES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Active bytes processed by AVX2 micro-tile kernels, excluding row padding.
+pub fn avx2_detile_bytes() -> u64 {
+    AVX2_BYTES.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Bytes detiled using the multi-row path since process start.
+///
+/// The AVX2 micro-tile path counts all active bytes of a handled subresource
+/// (`width * height * element_bytes * depth`) because full, right-edge, and
+/// bottom-edge 256-byte micro-tiles all execute through the multi-row AVX2
+/// kernels. The scalar walk counts only paired 2- or 4-row strips
+/// (`(height & !1) * width * element_bytes * depth`), omitting the final row
+/// on odd heights.
 pub fn strip_bytes() -> u64 {
-    STRIP_BYTES.load(std::sync::atomic::Ordering::Relaxed)
+    STRIP_BYTES.load(std::sync::atomic::Ordering::Relaxed).wrapping_add(avx2_detile_bytes())
 }
 
 fn copy_strip<const N: usize, const ROWS: usize>(
@@ -1295,6 +1581,208 @@ mod tests {
             let mut mip = [0];
             layout.detile(&tiled, 1, 0, &mut mip, 1, 0).unwrap();
             assert_eq!(mip, [42]);
+        }
+    }
+
+    #[test]
+    fn linear_detile_respects_row_and_slice_padding_and_rejects_short_output() {
+        for (width, pitch) in [(64u32, 256usize), (63, 256), (64, 273)] {
+            let layout = Layout::new(&Desc {
+                dimension: Dimension::Tex3d,
+                width,
+                height: 7,
+                depth: 2,
+                mips: 1,
+                element_bytes: 4,
+                block: 1,
+                samples: 1,
+                swizzle: Swizzle::LINEAR,
+            }).unwrap();
+            let src: Vec<_> = (0..layout.size).map(|i| (i ^ (i >> 10)) as u8).collect();
+            let slice = pitch * 7 + 11;
+            let bytes = width as usize * 4;
+            let mut out = vec![0xcc; slice + pitch * 6 + bytes];
+            let mut expected = out.clone();
+            for z in 0..2 {
+                for y in 0..7 {
+                    let from = layout.offset(0, 0, y, z).unwrap() as usize;
+                    let to = z as usize * slice + y as usize * pitch;
+                    expected[to..to + bytes].copy_from_slice(&src[from..from + bytes]);
+                }
+            }
+            let short = out.len() - 1;
+            assert_eq!(
+                layout.detile(&src, 0, 0, &mut out[..short], pitch, slice),
+                Err(Error::TooSmall)
+            );
+            assert!(out.iter().all(|&v| v == 0xcc));
+            layout.detile(&src, 0, 0, &mut out, pitch, slice).unwrap();
+            assert_eq!(out, expected);
+        }
+    }
+
+    #[test]
+    fn fast_detile_from_honors_avx2_and_disable_override() {
+        use std::ffi::OsStr;
+        assert!(!fast_detile_from(None, false));
+        assert!(!fast_detile_from(Some(OsStr::new("1")), false));
+        assert!(!fast_detile_from(Some(OsStr::new("0")), true));
+        assert!(fast_detile_from(None, true));
+        assert!(fast_detile_from(Some(OsStr::new("1")), true));
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    #[test]
+    fn avx2_detile_partial_tiles_preserve_256b_padding_and_fallback_cleanly() {
+        if !fast_detile_enabled() {
+            return;
+        }
+        let cases = [
+            (63u32, 27u32, 4u32, 1u32, Swizzle::SW_64KB_D),
+            (63, 32, 4, 1, Swizzle::SW_64KB_D),
+            (127, 63, 4, 1, Swizzle::SW_64KB_D),
+            (64, 32, 4, 1, Swizzle::SW_64KB_D),
+            (128, 64, 4, 1, Swizzle::SW_64KB_D),
+            (2039, 1979, 16, 4, Swizzle::SW_64KB_S),
+            (2039, 1979, 16, 4, Swizzle::SW_64KB_D),
+        ];
+        for (w, h, elem_bytes, block, swizzle) in cases {
+            let l = Layout::new(&Desc {
+                dimension: Dimension::Tex2d,
+                width: w,
+                height: h,
+                depth: 1,
+                mips: 1,
+                element_bytes: elem_bytes,
+                block,
+                samples: 1,
+                swizzle,
+            })
+            .unwrap();
+            let m = l.mips[0];
+            let tiled: Vec<u8> = (0..l.size)
+                .map(|i| (i.wrapping_mul(0x9e37_79b9) >> 24) as u8)
+                .collect();
+            let row_bytes = m.width as usize * elem_bytes as usize;
+            let pitch = row_bytes.next_multiple_of(256);
+            let len = pitch * m.height as usize;
+            let mut fast = vec![0xccu8; len];
+            let mut scalar = vec![0xccu8; len];
+            let handled = l
+                .walk::<true, true>(&tiled, &mut fast, 0, 0, pitch, len)
+                .unwrap();
+            assert!(handled, "expected AVX2 handling for {w}x{h} {swizzle:?}");
+            l.walk::<true, false>(&tiled, &mut scalar, 0, 0, pitch, len)
+                .unwrap();
+            assert_eq!(fast, scalar, "mismatch (incl. padding) for {w}x{h} {swizzle:?}");
+        }
+
+        // A tiny mip must use the scalar path and preserve the padding.
+        let tiny = Layout::new(&Desc {
+            dimension: Dimension::Tex2d,
+            width: 4,
+            height: 4,
+            depth: 1,
+            mips: 1,
+            element_bytes: 4,
+            block: 1,
+            samples: 1,
+            swizzle: Swizzle::SW_64KB_D,
+        })
+        .unwrap();
+        let tiled = vec![0x55u8; tiny.size as usize];
+        let mut dst = vec![0xccu8; 256 * 4];
+        let dst_len = dst.len();
+        assert!(!tiny
+            .walk::<true, true>(&tiled, &mut dst, 0, 0, 256, dst_len)
+            .unwrap());
+        let mut reference = vec![0xccu8; dst_len];
+        tiny.walk::<true, false>(&tiled, &mut reference, 0, 0, 256, dst_len)
+            .unwrap();
+        assert_eq!(dst, reference);
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    #[test]
+    fn avx2_detile_matches_scalar_across_all_modes_and_sizes() {
+        if !fast_detile_enabled() {
+            return;
+        }
+        let swizzles = [
+            Swizzle::SW_256B_S,
+            Swizzle::SW_256B_D,
+            Swizzle::SW_4KB_S,
+            Swizzle::SW_4KB_D,
+            Swizzle::SW_64KB_S,
+            Swizzle::SW_64KB_D,
+        ];
+        for swizzle in swizzles {
+            for elem_bytes in [1u32, 2, 4, 8, 16] {
+                for (w, h, mips, depth) in [
+                    (256u32, 256u32, 9u32, 1u32),
+                    (128, 64, 7, 1),
+                    (73, 39, 7, 2),
+                    (17, 5, 4, 1),
+                    (3, 19, 3, 1),
+                ] {
+                    let block = if elem_bytes >= 8 { 4 } else { 1 };
+                    let tex_w = w * block;
+                    let tex_h = h * block;
+                    let max_mips = (32 - w.max(h).leading_zeros()).min(mips);
+                    let l = Layout::new(&Desc {
+                        dimension: Dimension::Tex2d,
+                        width: tex_w,
+                        height: tex_h,
+                        depth,
+                        mips: max_mips,
+                        element_bytes: elem_bytes,
+                        block,
+                        samples: 1,
+                        swizzle,
+                    })
+                    .unwrap();
+                    let tiled: Vec<u8> = (0..l.size)
+                        .map(|i| (i.wrapping_mul(0x9e37_79b9) >> 24) as u8)
+                        .collect();
+                    let n = elem_bytes as usize;
+                    for slice in 0..l.slices {
+                        for (mip, m) in l.mips.iter().enumerate() {
+                            let mip = mip as u32;
+                            let bytes = m.width as usize * n;
+                            let pitch = bytes + 13;
+                            let len = (m.height as usize - 1) * pitch + bytes;
+                            let mut fast = vec![0xccu8; len];
+                            let mut scalar = vec![0xccu8; len];
+                            let before = strip_bytes();
+                            let handled = l
+                                .walk::<true, true>(&tiled, &mut fast, mip, slice, pitch, len)
+                                .unwrap();
+                            l.walk::<true, false>(&tiled, &mut scalar, mip, slice, pitch, len)
+                                .unwrap();
+                            let kind = usize::from(swizzle.display());
+                            let expect_fast = !(elem_bytes == 1 && swizzle.display())
+                                && m.tail.is_none_or(|t| {
+                                    MicroTileKernel::pick(kind, elem_bytes).is_some_and(
+                                        |(_, mw, mh)| t.x.is_multiple_of(mw) && t.y.is_multiple_of(mh),
+                                    )
+                                })
+                                && MicroTileKernel::pick(kind, elem_bytes)
+                                    .is_some_and(|(_, mw, mh)| m.width >= mw && m.height >= mh);
+                            assert_eq!(
+                                handled, expect_fast,
+                                "dispatch mismatch {swizzle:?} b={elem_bytes} {w}x{h} d={depth} mip={mip}"
+                            );
+                            if handled {
+                                assert!(strip_bytes() > before);
+                                assert_eq!(
+                                    fast, scalar,
+                                    "data/padding mismatch {swizzle:?} b={elem_bytes} {w}x{h} d={depth} mip={mip}"
+                                );
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 }

@@ -76,6 +76,8 @@ After a merge, recheck related open PRs for conflicts and changed dependencies. 
 
 ## Verify the exact change
 
+For every game launch during review or verification, [run uncapped and verify the interval](../jaxe-performance/references/protocol.md#uncapped-game-tests).
+
 Use [$jaxe-regression](../jaxe-regression/SKILL.md). For hot paths, performance or default changes, apply [$jaxe-performance](../jaxe-performance/SKILL.md) even if titled "cleanup". Tie evidence to the tested revision, binary and effective settings. Recheck after changes to code, base, dependencies or packaging that could affect the result. Describe outstanding checks. An unverified optimization stays experimental. An explicit request to publish an incomplete result still requires an honest status.
 
 ## Author review

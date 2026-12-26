@@ -41,6 +41,7 @@ pub(crate) fn report() {
         texture_allocations = TEXTURES.load(Relaxed),
         decode_deferrals = THROTTLED.load(Relaxed),
         strip_bytes = jaxe_formats::texture::strip_bytes(),
+        avx2_detile_bytes = jaxe_formats::texture::avx2_detile_bytes(),
         idle_ready = IDLE.load(Relaxed),
         shader_retries = jaxe_shader::emit::reused_inputs(),
         cube_bypassed,
