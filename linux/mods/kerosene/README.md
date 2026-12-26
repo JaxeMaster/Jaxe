@@ -59,7 +59,7 @@ change back first, and a notice tells you when one was made all the same.
 It fetches Kerosene's source at the commit named in `build.sh`, applies `kerosene.patch` to it, adds `port/` and builds
 against `crates/jaxe-mod/include`. Kerosene itself isn't in this repository. It needs git, make and g++ 13 or newer.
 
-The tests are of the crash guard, spawning, a car's handling and plate (against made-up cars), saves, sounds, the clipboard, HTTPS and fonts, then the mod in a stand-in for
+The tests are of the crash guard, spawning, a car's handling and plate (against made-up cars, also through Kerosene's undo list), saves, sounds, the clipboard, HTTPS and fonts, then the mod in a stand-in for
 jaxe (`port/test/mock_host.cpp`) that opens the menu by key and pad, walks into a page and closes it. Two more in
 `port/Makefile` need something extra: `vise-test` an unpacked VISE Linux bundle, `hook-test` jaxe's own mod runtime.
 

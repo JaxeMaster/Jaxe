@@ -105,26 +105,37 @@ const char* findChassis() {
     g_c.chassisDesc = reinterpret_cast<uint8_t*>(desc), g_c.store = ByIdFn(s.at);
     return nullptr;
 }
-// The function under IS_VEHICLE_TYRE_BURST: mov ecx, [rax+0x9C]; call wheels; ..; mov rcx, rax; call wheel by tag, which starts
-// mov r8d, edx; lea eax, [r8-0x1E]. Every place in the game that has it must lead to the same two.
+// The function under IS_VEHICLE_TYRE_BURST: mov ecx, [rax+0x9C]; call wheels; ..; mov rcx, rax; call wheel by tag. About 14,500
+// places start like it, and 1.0.2.1 has wheel by tag twice: the same steps with one branch turned round. Either will do, but
+// both must be known byte for byte and get what the same function gives.
+bool wheelByTag(uintptr_t at) {
+    static const char kHead[] = "\x41\x89\xD0\x41\x8D\x40\xE2\x83\xF8\x15\x77\x21\x89\xC0\x0F\xB6\x84\x01\xC8\x00\x00\x00\x48\x3D\xFF\x00\x00\x00";
+    static const char kA[] = "\x74\x0C\x48\x8B\x89\x98\x00\x00\x00\x48\x8B\x04\xC1\xC3\x31\xC0\xC3", kB[] = "\x75\x03\x31\xC0\xC3\x48\x8B\x89\x98\x00\x00\x00\x48\x8B\x04\xC1\xC3";
+    constexpr size_t kN = sizeof kHead - 1, kM = sizeof kA - 1;
+    static_assert(sizeof kA == sizeof kB, "the same steps");
+    uint8_t is[kN + kM] = {};
+    return kj::host()->memory.read(at, is, sizeof is) && !memcmp(is, kHead, kN) && (!memcmp(is + kN, kA, kM) || !memcmp(is + kN, kB, kM));
+}
 const char* findWheels() {
-    std::vector<uintptr_t> at(4096);
+    std::vector<uintptr_t> at(1u << 15);
     const jaxe_host_api_t* h = kj::host();
     if (!h->natives_ext.find_pattern_all) return "jaxe can't search the game";
-    const size_t n = h->natives_ext.find_pattern_all(h->natives_ext.ctx, base(), h->title_image_size, JAXE_UTF8_LIT("8B 88 9C 00 00 00 E8 ? ? ? ?"), at.data(), at.size());
-    if (n > at.size()) return "too many places look like the wheel lookup";
+    const auto search = [&] { return h->natives_ext.find_pattern_all(h->natives_ext.ctx, base(), h->title_image_size, JAXE_UTF8_LIT("8B 88 9C 00 00 00 E8 ? ? ? ?"), at.data(), at.size()); };
+    size_t n = search();  // of all there are, also of those that didn't fit
+    if (n > at.size()) at.resize(n), n = std::min(search(), at.size());
     uintptr_t wheels = 0, wheelOf = 0;
     for (size_t i = 0; i < n; ++i) {
         const Bytes c(at[i]);
         const int p = AFTER(c, 11, 0x30, "\x48\x89\xC1\xE8");
         if (p < 0) continue;
-        uint8_t is[7] = {};
         const uintptr_t w = c.target(7), o = c.target(p);
-        if (!inImage(w) || !inImage(o) || !h->memory.read(o, is, 7) || memcmp(is, "\x41\x89\xD0\x41\x8D\x40\xE2", 7)) continue;
-        if (wheels && (wheels != w || wheelOf != o)) return "more than one function looks like the wheel lookup";
-        wheels = w, wheelOf = o;
+        if (!inImage(w) || !inImage(o) || !wheelByTag(o)) continue;
+        if (wheels && wheels != w) return "more than one function looks like the wheel lookup";
+        if (!wheels) wheels = w, wheelOf = o;
     }
     if (!wheels) return "the wheel lookup isn't there";
+    uint8_t is[12] = {};  // the typed getter of a vehicle's component, as the record store's
+    if (!h->memory.read(wheels, is, sizeof is) || memcmp(is, "\x89\xC8\x25\x00\x00\x3E\x00\x3D\x00\x00\x04\x00", sizeof is)) return "the wheels' function has changed";
     g_c.wheels = ByIdFn(wheels), g_c.wheelOf = WheelOfFn(wheelOf);
     return nullptr;
 }
@@ -207,12 +218,13 @@ bool chassisOk(int i, float v) {
     if (i == 1 || i == 6) return v >= 0.f && v <= 1.f;
     return v > 0.f && v < (i == kLock ? 1.571f : i == 5 ? 1000.f : 10.f);
 }
+// Only what the readers below take back: a value they refuse could never be reset.
 bool valueOk(Kind k, int i, uint32_t field, float v) {
     if (!std::isfinite(v)) return false;
     switch (k) {
         case Kind::Chassis: return chassisOk(i, v);
         case Kind::Grip: return v > 0.f && v < 10.f;
-        case Kind::Gear: return std::fabs(v) > 0.f && std::fabs(v) < 100.f;
+        case Kind::Gear: return i == 0 ? v < 0.f && v > -100.f : v > 0.f && v < 100.f;  // 0 is reverse
         case Kind::Physics: return field == VH_HANDLING_MASS ? v > 1.f && v < 1e6f : v > 0.f && v < 1e4f;
         default: return k == Kind::Data;
     }
@@ -278,8 +290,8 @@ struct Held {  // one field of one car
     uint8_t* comp = nullptr;  // its handling component then: another one now means another car
     Kind kind = Kind::None;
     float value = 0.f;
-    int count = 0;
-    Spot spots[kMaxWheels];
+    int now = 0, count = 0;  // the places it is at now come first, then ones it was at before
+    Spot spots[2 * kMaxWheels];
 };
 struct Copy { Vehicle car; uint8_t *model, *mine; };
 std::map<std::pair<uint8_t*, uint32_t>, Held> g_held;  // by component and field. Script thread only, all of these
@@ -310,6 +322,32 @@ int spotsOf(const Vehicle& v, uint8_t* comp, Kind kind, int i, uint32_t field, b
         n = 0;
     }
     return n;
+}
+// The places as they are now, before anything is written to them: one it had keeps the car's own value from before, one that
+// is new (a wheel or a physics block the game replaced) gives its own. One that went and comes back is the old one only while
+// it still has the value set here. False when nothing moved, or a place can't be read (h stays as it was then).
+bool follow(Held& h, float* const at[], int n) {
+    bool same = n == h.now;
+    for (int k = 0; same && k < n; ++k) same = h.spots[k].at == at[k];
+    if (same) return false;
+    float is[kMaxWheels] = {};
+    volatile bool ok = true;
+    __try {
+        for (int k = 0; k < n; ++k) is[k] = *at[k];
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        ok = false;
+    }
+    if (!ok) return false;
+    const Held was = h;
+    for (int k = 0; k < n; ++k) {
+        h.spots[k] = {at[k], is[k]};
+        for (int w = 0; w < was.count; ++w)
+            if (was.spots[w].at == at[k] && (w < was.now || is[k] == was.value)) h.spots[k].own = was.spots[w].own;
+    }
+    h.count = h.now = n;
+    for (int w = 0; w < was.count && h.count < 2 * kMaxWheels; ++w)
+        if (std::find(at, at + n, was.spots[w].at) == at + n) h.spots[h.count++] = was.spots[w];
+    return true;
 }
 void put(float* p, uint32_t field, float v) {
     __try {
@@ -486,17 +524,8 @@ BOOL vehicleHandlingSet(Vehicle v, uint32_t field, float value) {
     if (!n) return FALSE;
     Held h;
     if (again) h = it->second;
+    if (!follow(h, at, n) && !again) return FALSE;
     h.car = v, h.comp = comp, h.kind = kind, h.value = value;
-    if (!again || h.count != n || h.spots[0].at != at[0]) {
-        const Held was = h;
-        h.count = n;
-        for (int k = 0; k < n; ++k) {
-            h.spots[k].at = at[k];
-            h.spots[k].own = *at[k];
-            for (int w = 0; again && w < was.count; ++w)  // a place it had already keeps its own from before
-                if (was.spots[w].at == at[k]) h.spots[k].own = was.spots[w].own;
-        }
-    }
     g_held[key] = h;
     for (int k = 0; k < n; ++k) put(at[k], field, value);
     if (field == VH_HANDLING_MASS) publishMasses(), hookMass();
@@ -506,16 +535,17 @@ BOOL vehicleHandlingSet(Vehicle v, uint32_t field, float value) {
 void vehicleHandlingReset(Vehicle v) {
     if (!onScript()) return;
     for (auto it = g_held.begin(); it != g_held.end();) {
-        const Held& h = it->second;
+        Held h = it->second;
         if (v.valid() && !(h.car == v)) { ++it; continue; }
         const uint32_t field = it->first.second;
         int i;
         const Kind kind = kindOf(field, &i);
         float* at[kMaxWheels] = {};
-        // Only the places it had, on the car it was: a car that's gone, or came back as another object, is left alone.
+        // Only on the car it was: a car that's gone, or came back as another object, is left alone.
         const int n = componentOf(h.car) == h.comp ? spotsOf(h.car, h.comp, kind, i, field, false, at) : 0;
+        if (n) follow(h, at, n);  // a part replaced since the last frame keeps what it has
         for (int k = 0; k < n; ++k)
-            for (int w = 0; w < h.count; ++w)
+            for (int w = 0; w < h.now; ++w)
                 if (h.spots[w].at == at[k]) put(at[k], field, h.spots[w].own);
         it = g_held.erase(it);
     }
@@ -585,10 +615,8 @@ void tick() {
         if (h.kind == Kind::Grip || h.kind == Kind::Physics) {
             float* at[kMaxWheels] = {};
             const int n = spotsOf(h.car, h.comp, h.kind, 0, field, false, at);
-            for (int k = 0; k < n; ++k) {
-                if (h.kind == Kind::Physics && at[0] != h.spots[0].at) h.spots[0].at = at[0], masses = true;  // its physics moved
-                put(at[k], field, h.value);
-            }
+            if (n && follow(h, at, n)) masses |= field == VH_HANDLING_MASS;
+            for (int k = 0; k < n; ++k) put(at[k], field, h.value);
         }
         ++it;
     }

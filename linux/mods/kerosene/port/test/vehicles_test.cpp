@@ -1,5 +1,6 @@
 // vehicles.cpp against a made-up game: the routines' bytes where 1.0.2.1 has them, a car with every part it reads, a second
-// car, one that isn't there and one whose memory is gone.
+// car, one that isn't there and one whose memory is gone. Built a second time with KJ_ALL (undo_test) it has all of Kerosene in it,
+// and values go through src/undo.cpp as the Handling Tuner's do.
 #include "../host.h"
 #include <windows.h>
 #include "main.h"
@@ -39,7 +40,13 @@ uint8_t __fastcall has(uint32_t id) { return of(id) != nullptr; }
 uint8_t* __fastcall comp(uint32_t id) { return of(id)->comp; }
 uint8_t* __fastcall store(uint32_t id) { return of(id)->store; }
 uint8_t* __fastcall wheels(uint32_t id) { return of(id) ? of(id)->wheel[0] : nullptr; }
-uint8_t* __fastcall wheelOf(uint8_t* w, uint32_t tag) { return tag < 0x22 ? w + (tag - 0x1E) * 0xC00 : nullptr; }
+alignas(16) uint8_t g_spare[2][0xC00], g_block[0x300];  // a wheel and a physics block the game puts in a car's place
+uint8_t* g_swap[4];                                      // the first car's wheels that are others now
+uint8_t* __fastcall wheelOf(uint8_t* w, uint32_t tag) {
+    const uint32_t i = tag - 0x1E;
+    if (i >= 4) return nullptr;
+    return w == g_cars[0].wheel[0] && g_swap[i] ? g_swap[i] : w + i * 0xC00;
+}
 uint8_t* __fastcall render(uint32_t id) { return of(id) && of(id)->drawn ? of(id)->render : nullptr; }
 SafetyHookMidFn g_setMass = nullptr;
 uint64_t g_id, g_args[16], g_ret[16];
@@ -64,6 +71,13 @@ void make(int i) {
 bool near(float a, float b) { return std::fabs(a - b) < 1e-3f * std::max(1.f, std::fabs(b)); }
 }  // namespace
 
+#ifdef KJ_ALL
+#include "../../src/kerosene.h"
+#include "../../src/undo.h"
+#include "../../src/vhx.h"
+#include <unistd.h>
+extern "C" bool jaxe_mod_entry(const jaxe_host_api_t*, jaxe_mod_callbacks_t*);
+#else
 // What the rest of the mod gives vehicles.cpp
 namespace kj {
 const jaxe_host_api_t* host() { return &h; }
@@ -81,13 +95,18 @@ uint64_t* nativeCall() {
 }
 DWORD t_ms = 1000;
 ULONGLONG GetTickCount64() { return t_ms; }
+#endif
 
 int main() {
     installGuard();
     g_image = static_cast<uint8_t*>(mmap(nullptr, kImage, PROT_READ | PROT_WRITE | PROT_EXEC, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0));
-    stub(0x60000, (void*)&lookup), stub(0x60100, (void*)&has), stub(0x60200, (void*)&comp), stub(0x60300, (void*)&wheels), stub(0x60500, (void*)&render);
-    // the wheel by tag: its first bytes, then on to the made-up one
-    code(0x60400, LIT("\x41\x89\xD0\x41\x8D\x40\xE2")), stub(0x60407, (void*)&wheelOf);
+    stub(0x60000, (void*)&lookup), stub(0x60100, (void*)&has), stub(0x60200, (void*)&comp), stub(0x60500, (void*)&render);
+    // 1.0.2.1's own bytes for the wheels and its two copies of the wheel by tag; the made-up ones go over them once they've been read
+    code(0x60300, LIT("\x89\xC8\x25\x00\x00\x3E\x00\x3D\x00\x00\x04\x00\x75\x3A"));
+    const std::string head = LIT("\x41\x89\xD0\x41\x8D\x40\xE2\x83\xF8\x15\x77\x21\x89\xC0\x0F\xB6\x84\x01\xC8\x00\x00\x00\x48\x3D\xFF\x00\x00\x00");
+    code(0x60400, head + LIT("\x74\x0C\x48\x8B\x89\x98\x00\x00\x00\x48\x8B\x04\xC1\xC3\x31\xC0\xC3"));
+    code(0x60480, head + LIT("\x75\x03\x31\xC0\xC3\x48\x8B\x89\x98\x00\x00\x00\x48\x8B\x04\xC1\xC3"));
+    const auto madeUp = [] { stub(0x1943A10, (void*)&store), stub(0x60300, (void*)&wheels), stub(0x60400, (void*)&wheelOf), stub(0x60480, (void*)&wheelOf); };
     const uint32_t b = 0x4AABD90;
     code(b + 8, LIT("\x48\x8D\x4C\x24\x20\xE8")), call(b + 14, 0x60000);
     code(b + 0x20, LIT("\x8B\xB8\x9C\x00\x00\x00"));
@@ -104,7 +123,7 @@ int main() {
     code(0x53808B0, LIT("\xC5\xFA\x11\x49\x4C\xE9\x06\x00\x00\x00\xCC\xCC\xCC\xCC\xCC\xCC\xC5\xFA\x10\x41\x4C"));
     const uint32_t p = 0x1293F30;
     code(p, LIT("\x41\x57\x41\x56\x41\x54\x56\x57\x55\x53\x48\x81\xEC\xA0\x00\x00\x00")), code(p + 0x3A, LIT("\x48\x83\xBE\x48\x08\x00\x00\x00")), code(p + 0x8D, LIT("\xE8")), call(p + 0x8E, 0x60500);
-    for (uint32_t w : {0x90000u, 0x90400u}) code(w, LIT("\x8B\x88\x9C\x00\x00\x00\xE8")), call(w + 7, 0x60300), code(w + 0x18, LIT("\x48\x89\xC1\xE8")), call(w + 0x1C, 0x60400);
+    for (uint32_t w : {0x90000u, 0x90400u}) code(w, LIT("\x8B\x88\x9C\x00\x00\x00\xE8")), call(w + 7, 0x60300), code(w + 0x18, LIT("\x48\x89\xC1\xE8")), call(w + 0x1C, w == 0x90000 ? 0x60400 : 0x60480);
     make(0), make(1);
 
     h.size = sizeof h, h.title_base = uint64_t(g_image), h.title_image_size = uint32_t(kImage);
@@ -113,8 +132,78 @@ int main() {
     h.natives.on_script_thread = [] { return true; };
     h.memory.read = [](uintptr_t at, uint8_t* out, size_t n) { return memcpy(out, reinterpret_cast<void*>(at), n), true; };
     h.memory_ext.run_guarded = &runGuarded;
-    h.natives_ext.find_pattern_all = [](uintptr_t, uintptr_t, size_t, jaxe_utf8_t, uintptr_t* out, size_t) { return out[0] = uintptr_t(g_image + 0x90000), out[1] = uintptr_t(g_image + 0x90400), out[2] = uintptr_t(g_image + 0xA0000), size_t(3); };
+    h.natives_ext.find_pattern_all = [](uintptr_t, uintptr_t, size_t, jaxe_utf8_t, uintptr_t* out, size_t room) {
+        // As many places as the game has and more than fit at first, the wheel lookup's two after all the others.
+        constexpr size_t kAll = 70000;
+        for (size_t i = 0; i < std::min(room, kAll); ++i) out[i] = uintptr_t(g_image + (i == kAll - 2 ? 0x90000 : i == kAll - 1 ? 0x90400 : 0xA0000));
+        return kAll;
+    };
 
+#ifdef KJ_ALL
+    char dir[] = "/tmp/kjundoXXXXXX";
+    if (!mkdtemp(dir)) return 2;
+    h.abi_version = JAXE_MOD_ABI_VERSION, h.title_timestamp = 1794606036u;
+    h.mod_dir = h.data_dir = {reinterpret_cast<const uint8_t*>(dir), strlen(dir)}, h.mod_id = JAXE_UTF8_LIT("kerosene");
+    h.natives.exists = [](uint64_t) { return true; };
+    h.natives.invoke = [](uint64_t id, const uint64_t* a, size_t n, uint64_t* r, size_t) {
+        if (id == 0xD1F0E9882BD42914ull) r[0] = n && a[0] - 1 < 2 && g_cars[a[0] - 1].there;
+        return true;
+    };
+    h.memory.is_readable = [](uintptr_t, size_t) { return true; };
+    h.fibers.spawn = [](uintptr_t, void (*)(uintptr_t), uintptr_t) { return uint64_t(1); };
+    h.fibers.wait = [](uintptr_t, double) { return true; };
+    h.keyboard.scan_code = [](uintptr_t, uint8_t) { return decltype(h.keyboard.scan_code(0, 0))(0); };
+    h.code.near_alloc = [](uintptr_t, size_t, uint32_t) { return uint64_t(g_image + 0x40000); };
+    h.detours.install = [](uintptr_t, const jaxe_detour_desc_t*, uint64_t* out) { return *out = 1, uint32_t(JAXE_HOOK_OK); };
+    h.input_ext.set_pad_keys = [](uintptr_t, bool) {};
+    static jaxe_mod_callbacks_t cb{};
+    cb.size = sizeof cb;
+    if (!jaxe_mod_entry(&h, &cb)) return puts("FAILED: entry"), 1;
+    vhx::start();
+    kj::vehicles::tick();
+    for (int i = 0; i < 500 && log.find("are ready") == std::string::npos; ++i) usleep(10000);
+    usleep(20000);
+    madeUp();
+    const Vehicle a{1, 1}, other{2, 1};
+    double now = 1;
+    const auto frame = [&] { undo::tick(now += .016), kj::vehicles::tick(); };
+    const auto want = [&](const Vehicle& v, uint32_t field, float to) {
+        undo::Value x;
+        x.f[0] = to;
+        return undo::set(undo::kKerosene, undo::handling(v, field), x);
+    };
+    const auto wheel = [](int car, int w) { return get<float>(!car && g_swap[w] ? g_swap[w] : g_cars[car].wheel[w], 0xB08); };
+    for (int moved : {-1, 0, 2}) {
+        make(0), make(1), memset(g_swap, 0, sizeof g_swap);
+        bool ok = want(a, VH_HANDLING_GRIP, .5f) && want(a, VH_HANDLING_MASS, 3000.f) && want(a, VH_HANDLING_GEAR_RATIO(1), 3.f) && want(other, VH_HANDLING_GRIP, .7f);
+        frame();
+        if (moved >= 0) {
+            put(g_spare[0], 0xB08, 1.25f), g_swap[moved] = g_spare[0];
+            memcpy(g_block, g_cars[0].phys, sizeof g_block), put(g_block, 0x22C, 1750.f), put(g_block, 0x23C, 1.f / 1750.f), put(g_cars[0].link, 0x38, g_block);
+        }
+        frame(), frame();
+        for (int w = 0; w < 4; ++w) ok &= near(wheel(0, w), .5f);
+        uint8_t* const phys = moved >= 0 ? g_block : g_cars[0].phys;
+        ok &= near(get<float>(phys, 0x22C), 3000.f);
+        // The grip alone goes first: the others stay
+        ok &= undo::unset(undo::kKerosene, undo::handling(a, VH_HANDLING_GRIP));
+        frame(), frame();
+        for (int w = 0; w < 4; ++w) ok &= near(wheel(0, w), w == moved ? 1.25f : 1.f) && near(wheel(1, w), .7f);
+        ok &= near(get<float>(phys, 0x22C), 3000.f) && near(g_cars[0].gears[1], 3.f);
+        ok &= undo::unsetAll(undo::kKerosene, undo::handling(a, VH_HANDLING_MASS));
+        frame(), frame();
+        const float own = moved >= 0 ? 1750.f : 1565.f;
+        ok &= near(get<float>(phys, 0x22C), own) && near(get<float>(phys, 0x23C) * own, 1.f) && near(g_cars[0].gears[1], 2.36f);
+        for (int w = 0; w < 4; ++w) ok &= near(wheel(0, w), w == moved ? 1.25f : 1.f) && near(wheel(1, w), .7f);
+        undo::unsetAll(undo::kKerosene, undo::handling(other, VH_HANDLING_GRIP));
+        frame();
+        for (int w = 0; w < 4; ++w) ok &= near(wheel(1, w), 1.f);
+        expect(ok, moved < 0 ? "through the undo list: grip, mass and gears come back" : moved ? "and with a wheel and the physics replaced" : "and with the first wheel replaced");
+    }
+    puts(g_bad ? "undo_test: FAILED" : "undo_test: ok");
+    fflush(stdout);
+    _exit(g_bad != 0);
+#else
     const Vehicle a{1, 1}, other{2, 1}, none{5, 1}, gone{9, 1};
     float v = 0;
     expect(!vehicleHandlingGet(a, VH_HANDLING_MASS, &v), "nothing before the routines are found");
@@ -122,7 +211,7 @@ int main() {
     for (int i = 0; i < 500 && log.empty(); ++i) usleep(10000);
     usleep(20000);
     expect(log.find("are ready") != std::string::npos, "every routine is found");
-    stub(s, (void*)&store);
+    madeUp();
 
     Car& c = g_cars[0];
     const struct { uint32_t field; float own, to; } kSet[] = {{VH_HANDLING_MASS, 1565.f, 3000.f}, {VH_HANDLING_GRIP, 1.f, .5f}, {VH_HANDLING_BRAKE_FORCE, .45f, .9f}, {VH_HANDLING_STEERING_LOCK, .735f, 1.f},
@@ -169,6 +258,63 @@ int main() {
     kj::vehicles::tick(), vehicleHandlingReset(Vehicle{});
     expect(near(get<float>(c.phys, 0x22C), 1565.f) && near(get<float>(c.wheel[0], 0xB08), 1.f), "a new car in a gone one's place is left alone");
 
+    // A part the game replaces while its value is held. undo: Kerosene's undo list writes the first wheel's own grip, then resets.
+    const auto grip = [&](int w) { return get<float>(g_swap[w] ? g_swap[w] : c.wheel[w], 0xB08); };
+    for (int first : {2, 0})
+        for (bool ticked : {true, false})
+            for (bool undo : {false, true}) {
+                make(0), make(1), memset(g_swap, 0, sizeof g_swap);
+                put(g_spare[0], 0xB08, 1.25f);
+                bool ok = vehicleHandlingSet(a, VH_HANDLING_GRIP, .5f) && vehicleHandlingSet(other, VH_HANDLING_GRIP, .7f);
+                g_swap[first] = g_spare[0];
+                if (ticked) kj::vehicles::tick(), ok &= near(grip(first), .5f);
+                if (undo) ok &= vehicleHandlingSet(a, VH_HANDLING_GRIP, 1.f);
+                vehicleHandlingReset(a);
+                for (int w = 0; w < 4; ++w) ok &= near(grip(w), w == first ? 1.25f : 1.f) && near(get<float>(g_cars[1].wheel[w], 0xB08), .7f);
+                vehicleHandlingReset(other);
+                for (int w = 0; w < 4; ++w) ok &= near(get<float>(g_cars[1].wheel[w], 0xB08), 1.f);
+                char what[120];
+                snprintf(what, sizeof what, "wheel %d replaced, %s, %s: every wheel gets its own grip back", first, ticked ? "seen by a frame" : "not seen yet", undo ? "undone" : "reset");
+                expect(ok, what);
+            }
+    make(0), memset(g_swap, 0, sizeof g_swap), put(g_spare[0], 0xB08, 1.25f), put(g_spare[1], 0xB08, .8f);
+    vehicleHandlingSet(a, VH_HANDLING_GRIP, .5f);
+    g_swap[1] = g_spare[0], kj::vehicles::tick(), g_swap[1] = g_spare[1], g_swap[3] = g_spare[0], kj::vehicles::tick(), g_swap[1] = nullptr, kj::vehicles::tick();
+    vehicleHandlingReset(a);
+    expect(near(grip(0), 1.f) && near(grip(1), 1.f) && near(grip(2), 1.f) && near(grip(3), 1.25f), "wheels that move and come back keep their own too");
+    memset(g_swap, 0, sizeof g_swap);
+    for (bool ticked : {true, false})
+        for (bool undo : {false, true}) {
+            make(0), make(1), memcpy(g_block, c.phys, sizeof g_block);
+            put(g_block, 0x22C, 1750.f), put(g_block, 0x23C, 1.f / 1750.f);
+            bool ok = vehicleHandlingSet(a, VH_HANDLING_MASS, 3000.f) && vehicleHandlingSet(other, VH_HANDLING_MASS, 900.f);
+            put(c.link, 0x38, g_block);
+            if (ticked) {
+                kj::vehicles::tick();
+                r.rcx = uint64_t(g_block + 0x22C - 0x4C), r.xmm1.f32[0] = 1750.f;
+                if (g_setMass) g_setMass(r);
+                ok &= near(get<float>(g_block, 0x22C), 3000.f) && near(get<float>(g_block, 0x23C), 1.f / 3000.f) && r.xmm1.f32[0] == 3000.f;
+            }
+            if (undo) ok &= vehicleHandlingSet(a, VH_HANDLING_MASS, 1565.f);
+            vehicleHandlingReset(a);
+            ok &= near(get<float>(g_block, 0x22C), 1750.f) && near(get<float>(g_block, 0x23C) * 1750.f, 1.f);
+            ok &= near(get<float>(g_cars[1].phys, 0x22C), 900.f) && near(get<float>(g_cars[1].phys, 0x23C) * 900.f, 1.f);
+            vehicleHandlingReset(other);
+            ok &= near(get<float>(g_cars[1].phys, 0x22C), 1565.f) && near(get<float>(g_cars[1].phys, 0x23C) * 1565.f, 1.f);
+            char what[120];
+            snprintf(what, sizeof what, "physics replaced, %s, %s: the block gets its own mass and inverse back", ticked ? "seen by a frame" : "not seen yet", undo ? "undone" : "reset");
+            expect(ok, what);
+        }
+
+    make(0);
+    bool refused = true;
+    for (float bad : {2.f, 0.f, -0.f, -100.f, NAN, -INFINITY}) refused &= !vehicleHandlingSet(a, VH_HANDLING_GEAR_RATIO(0), bad);
+    for (int g = 1; g < 7; ++g) refused &= !vehicleHandlingSet(a, VH_HANDLING_GEAR_RATIO(g), -2.f) && !vehicleHandlingSet(a, VH_HANDLING_GEAR_RATIO(g), 0.f);
+    expect(refused && !memcmp(c.gears, before.gears, sizeof c.gears) && vehicleHandlingGet(a, VH_HANDLING_GEAR_COUNT, &v) && v == 7.f, "a gear ratio of the wrong sign is refused, and the gears still read");
+    expect(vehicleHandlingSet(a, VH_HANDLING_GEAR_RATIO(0), -4.f) && vehicleHandlingSet(a, VH_HANDLING_GEAR_RATIO(1), 3.f) && near(c.gears[0], -4.f) && near(c.gears[1], 3.f), "ratios of the right sign are set");
+    vehicleHandlingReset(a);
+    expect(!memcmp(c.gears, before.gears, sizeof c.gears), "and reset");
+
     char text[9];
     expect(!vehiclePlateSet(a, "TOO LONG 9") && !vehiclePlateSet(a, "A-B") && !vehiclePlateSet(a, ""), "plates that can't be are refused");
     expect(vehiclePlateSet(a, "kero 1") && !vehiclePlateGet(a, text, 9), "a plate waits for a car that isn't drawn yet");
@@ -181,4 +327,5 @@ int main() {
     expect(g_siren == 0 && !g_setMass, "all of it is off when the mod goes");
     puts(g_bad ? "vehicles_test: FAILED" : "vehicles_test: ok");
     return g_bad != 0;
+#endif
 }

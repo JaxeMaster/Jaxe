@@ -43,6 +43,9 @@ out/guard_test: test/guard_test.cpp guard.cpp test/run_guarded.h
 out/vehicles_test: test/vehicles_test.cpp vehicles.cpp guard.cpp host.h test/run_guarded.h
 	$(CXX) $(FLAGS) -I$(JAXE_SDK) test/vehicles_test.cpp vehicles.cpp guard.cpp -o $@ -pthread
 
+out/undo_test: test/vehicles_test.cpp $(OBJS)
+	$(CXX) $(FLAGS) -DKJ_ALL -I$(JAXE_SDK) test/vehicles_test.cpp $(OBJS) -o $@ -pthread -ldl
+
 out/services_test: test/services_test.cpp services.cpp fonts.cpp fonts.h
 	$(CXX) $(FLAGS) -I$(JAXE_SDK) test/services_test.cpp services.cpp fonts.cpp -o $@ -pthread
 
@@ -58,10 +61,11 @@ vise-test: out/vise_test
 FONT ?= $(firstword $(shell fc-list -f '%{file}\n' 2>/dev/null | grep -i '\.ttf$$'))
 out/spawn_test: test/spawn_test.cpp $(OBJS)
 	$(CXX) $(FLAGS) -I$(JAXE_SDK) test/spawn_test.cpp $(OBJS) -o $@ -pthread -ldl
-check: all out/mock_host out/guard_test out/services_test out/spawn_test out/vehicles_test
+check: all out/mock_host out/guard_test out/services_test out/spawn_test out/vehicles_test out/undo_test
 	./out/spawn_test
 	./out/guard_test
 	./out/vehicles_test
+	./out/undo_test
 	./out/services_test $(FONT)
 	./out/mock_host $(MOD)
 

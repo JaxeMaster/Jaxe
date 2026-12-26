@@ -2876,7 +2876,7 @@ index 4a280f8..c132178 100644
      studio::tick(now);  // 0.13.5: the Theme Studio saves, follows Undo / Redo keys, shows changes made elsewhere
  }
 diff --git a/src/undo.cpp b/src/undo.cpp
-index db8e432..8bb5b73 100644
+index db8e432..4cc154c 100644
 --- a/src/undo.cpp
 +++ b/src/undo.cpp
 @@ -19,6 +19,9 @@
@@ -2898,6 +2898,20 @@ index db8e432..8bb5b73 100644
  template <class F>
  __declspec(noinline) bool safely(const F& f) {
      __try {
+@@ -366,7 +369,12 @@ void handlingOff(const Key& k, int) {
+         i -= int(before - g_list.size());  // the refused ones went, and they were here or before
+     }
+     if (grip && topOf(gripKey(k)) < 0) {
+-        if (grip->lost) gripSet(*grip, grip->own);
++#ifdef KEROSENE_JAXE
++        forget(g_grips, grip);  // jaxe/vehicles.cpp gives each wheel its own back, and a wheel the game replaced has another than g.own
++        grip = nullptr;
++#endif
++        if (!grip);
++        else if (grip->lost) gripSet(*grip, grip->own);
+         else forget(g_grips, grip);
+     }
+     // This car's other fields are done too. The last one is this one: run() takes it off.
 diff --git a/src/updates.cpp b/src/updates.cpp
 index ac7ee0e..249a860 100644
 --- a/src/updates.cpp
