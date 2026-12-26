@@ -1,10 +1,22 @@
 #![allow(dead_code)]
 
 //! Environment-variable feature flags for GPU CPU-overhead optimizations.
-//! Every optimization defaults to ON; set `<FLAG>=0` or `<FLAG>=off` to
-//! disable it for A/B testing without rebuilding.
+//! Established optimizations default to ON. Set `<FLAG>=0` or `<FLAG>=off` to
+//! disable one for A/B testing without rebuilding. Trials default to OFF.
 
 use std::sync::OnceLock;
+
+/// Independent experiments require an explicit opt-in. Read once per process.
+#[inline]
+pub(crate) fn trial(cell: &OnceLock<bool>, var: &str) -> bool {
+    *cell.get_or_init(|| {
+        let on = std::env::var(var).is_ok_and(|v| v.trim() == "1");
+        if on {
+            tracing::info!("GPU experiment enabled ({var})");
+        }
+        on
+    })
+}
 
 #[inline]
 pub(crate) fn env_bool(cell: &OnceLock<bool>, var: &str, label: &str) -> bool {
