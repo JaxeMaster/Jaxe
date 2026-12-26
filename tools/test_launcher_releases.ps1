@@ -152,7 +152,8 @@ function Invoke-WebRequest($Url, $OutFile, [switch]$UseBasicParsing, $Headers, $
     if ($script:disconnected) { throw 'Connection closed' }
     if (!$OutFile) {
         if ($Url -ne 'https://example.invalid/SHA256SUMS.txt') { throw 'Unexpected checksum request' }
-        return @{ Content = [Text.Encoding]::UTF8.GetBytes("$sum  jaxe-v2026.12.06.13.zip") }
+        $manifest = "$sum  jaxe-v2026.12.06.13.zip`n$('b' * 64) *jaxe-scan-v2026.12.06.13.png`n"
+        return @{ Content = [Text.Encoding]::UTF8.GetBytes($manifest) }
     }
     [IO.File]::Copy($archive, $OutFile)
     if ($script:startDuringDownload) { $script:running = $true }
@@ -161,6 +162,9 @@ function Get-Process { if ($script:running) { [pscustomobject]@{ Id = 42 } } }
 function Show-Msg($text,$buttons,$icon) { $script:message = $text }
 $script:failRestart = $false
 function Start-Process($FilePath,$WorkingDirectory,[switch]$PassThru) {
+    if ([IO.File]::Exists("$Root\jaxe-launcher.exe") -ne [IO.File]::Exists("$source\jaxe-launcher.exe")) {
+        throw 'Launcher selection at restart does not match the package'
+    }
     if ($script:exitEarly) {
         $fake = [pscustomobject]@{ ExitCode = 1 }
         $fake | Add-Member ScriptMethod WaitForExit { $true }
@@ -177,6 +181,7 @@ function Start-Process($FilePath,$WorkingDirectory,[switch]$PassThru) {
 
 $old = New-Release '2026.12.06.13' 'jaxe-v2026.12.06.13'
 $new = New-Release '2026.12.17.10'
+$new.assets += [pscustomobject]@{ name = 'jaxe-scan-v2026.12.17.10.png' }
 $draft = New-Release '2026.12.18.1'; $draft.draft = $true
 $preview = New-Release '2026.12.19.1'; $preview.prerelease = $true
 $wrong = New-Release '2026.12.12.1' 'v2026.12.12.2'
@@ -211,6 +216,7 @@ try {
     Write-Fixture "$Root\bin\shader-replace\only-new" 'new shader'
     Write-Fixture "$source\bin\shader-replace\only-old" 'old shader'
     Write-Fixture "$Root\bin\scripts\mod" 'custom'
+    Write-Fixture "$Root\jaxe-launcher.exe" 'previous launcher'
     Add-Type -AssemblyName System.IO.Compression.FileSystem
     [IO.Compression.ZipFile]::CreateFromDirectory("$testDir\package",$archive)
     $asset = $old.assets[0]
@@ -271,6 +277,7 @@ try {
     if ($message -notlike '*previous version was restored*exited during startup*') { throw "Early exit recovery failed. $message" }
     Assert-Text 'bin\jaxe.exe' 'current'
     Assert-Text 'bin\shader-replace\only-new' 'new shader'
+    Assert-Text 'jaxe-launcher.exe' 'previous launcher'
     # The fallback server publishes a separate checksum list and can have other ZIPs first.
     $sum = $asset.digest.Substring(7)
     $asset.digest = $null
@@ -290,8 +297,15 @@ try {
     if (Get-ChildItem -LiteralPath $Root -Force -Filter '.jaxe-update*') { throw 'Update left a lock or staging files' }
     Assert-Text 'bin\scripts\mod' 'custom'
     foreach ($name in $keep) { Assert-Text $name 'player' }
+    if ([IO.File]::Exists("$Root\jaxe-launcher.exe")) { throw 'A classic-only update kept the old launcher active' }
+    $savedLauncher = @(Get-ChildItem -LiteralPath "$Root\backups" -Filter 'jaxe-launcher-*.bak')
+    if ($savedLauncher.Count -ne 1 -or [IO.File]::ReadAllText($savedLauncher[0].FullName) -ne 'previous launcher') {
+        throw 'Missing backup of the old launcher'
+    }
     # The current launcher holds the transaction open until the window acknowledges startup.
     Write-Fixture "$source\jaxe.ps1" 'JAXE_LAUNCHER_READY'
+    Write-Fixture "$source\jaxe-launcher.exe" 'new launcher'
+    Write-Fixture "$Root\jaxe Launcher.exe" 'left behind'
     $archive = Join-Path $testDir 'ready.zip'
     [IO.Compression.ZipFile]::CreateFromDirectory("$testDir\package",$archive)
     $ready = New-Release '2026.12.20.1'
@@ -300,6 +314,26 @@ try {
     Install-Update $ready
     if ($restarts -ne 2 -or $env:JAXE_LAUNCHER_READY) { throw "Window acknowledgement failed. $message" }
     Assert-Text 'version.txt' '2026.12.20.1'
+    Assert-Text 'jaxe Launcher.exe' 'left behind'
+    Assert-Text 'jaxe-launcher.exe' 'new launcher'
+    # A downgrade can include both starters. Never copy the retired EXE back.
+    Write-Fixture "$source\jaxe Launcher.exe" 'legacy'
+    $archive = Join-Path $testDir 'legacy.zip'
+    [IO.Compression.ZipFile]::CreateFromDirectory("$testDir\package",$archive)
+    $legacy = New-Release '2026.12.19.1'
+    $legacy.assets[0].digest = 'sha256:' + (Get-FileHash $archive).Hash
+    $legacy.assets[0].size = (Get-Item $archive).Length
+    Install-Update $legacy
+    if ($restarts -ne 3) { throw "Downgrade with both starters failed. $message" }
+    Assert-Text 'jaxe Launcher.exe' 'left behind'
+    Assert-Text 'version.txt' '2026.12.19.1'
+    [IO.File]::Delete("$Root\jaxe Launcher.exe")
+    Install-Update $legacy
+    if ($restarts -ne 4 -or [IO.File]::Exists("$Root\jaxe Launcher.exe")) { throw 'Restored a missing EXE' }
+    [IO.File]::Delete("$source\jaxe Launcher.cmd")
+    try { Install-LauncherFiles $source '1.0'; throw 'Accepted EXE-only package' }
+    catch { if ($_.Exception.Message -notlike '*missing jaxe Launcher.cmd*') { throw } }
+    Assert-Text 'version.txt' '2026.12.19.1'
     'Release tags, Play checks, download integrity, fallback checksum, file rollback, startup acknowledgement and downgrade passed'
 } finally {
     if ((Split-Path $testDir -Parent) -eq $env:TEMP -and (Split-Path $testDir -Leaf) -like 'jx-release-*') {

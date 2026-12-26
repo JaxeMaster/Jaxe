@@ -187,7 +187,8 @@ impl Write for Line {
     fn write(&mut self, line: &[u8]) -> std::io::Result<usize> {
         if self.at_once {
             flush();
-            std::io::stderr().write_all(line)?;
+            // An error here would make the subscriber print it, and panic.
+            let _ = std::io::stderr().write_all(line);
         } else {
             lock().0.push_back(line.to_vec());
             CAME.notify_one();

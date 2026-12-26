@@ -1,6 +1,6 @@
 // jaxe Launcher.exe: starts jaxe.ps1 from the same folder in Windows PowerShell, with its console hidden.
 // The launcher itself stays in jaxe.ps1, so updates that replace jaxe.ps1 need no new exe.
-// Build: tools/launcher-exe/build.ps1 (writes release/jaxe Launcher.exe)
+// Local comparison only: tools/launcher-exe/build.ps1 -Out <folder>
 using System;
 using System.Diagnostics;
 using System.IO;

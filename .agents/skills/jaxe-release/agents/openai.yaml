@@ -1,0 +1,4 @@
+interface:
+  display_name: "Release Jaxe"
+  short_description: "Verify Jaxe packages and review antivirus findings before release"
+  default_prompt: "Use $jaxe-release to check the selected Jaxe build and its scan results before publication."

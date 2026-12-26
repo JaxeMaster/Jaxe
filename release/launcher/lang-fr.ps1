@@ -64,6 +64,7 @@ play.detect|D\u00e9tecter les meilleurs r\u00e9glages pour ce PC
 play.tune|Optimiser pour ces FPS (lance le jeu)
 play.tuneStopped|Le r\u00e9glage automatique s\u2019est arr\u00eat\u00e9 faute de mesures de FPS en jeu. Les param\u00e8tres du lanceur sont inchang\u00e9s. Lancez le jeu normalement et chargez une sauvegarde avant de r\u00e9essayer.
 play.tuneNote|L'optimisation lance un benchmark : le jeu red\u00e9marre plusieurs fois tout seul (jusqu'\u00e0 25 min).
+ui.polarisAuto|Compatibilit\u00e9 Polaris automatique (exp\u00e9rimentale).
 ui.profLowNote|D\u00e9tails r\u00e9duits sous 10 Go de VRAM ou 15 Go de RAM et sur certains GPU mobiles.
 ui.smallCard|M\u00e9moire vid\u00e9o limit\u00e9e. Series S peut r\u00e9duire la consommation.
 ui.seriesSNoFg|Series S sans g\u00e9n\u00e9ration d\u2019images
@@ -250,6 +251,16 @@ help.ShadowDistance|Bas r\u00e9duit la distance. Auto suit le jeu.
 help.ShadowCascades|Limite les cascades. Auto suit le jeu.
 tool.Cache Storage|Stockage du cache
 tooldesc.Cache Storage|Mesurer les caches et mettre un groupe \u00e0 la corbeille.
+tool.Delete Mod|Supprimer un mod
+tooldesc.Delete Mod|Mettre un fichier DLL ou ASI \u00e0 la corbeille. Pour les mods communautaires, utiliser la page Mods.
+btn.deleteMod|Supprimer
+msg.compileCanceled|La compilation des shaders a \u00e9t\u00e9 annul\u00e9e. Le compilateur n\u2019a pas d\u00e9marr\u00e9.
+msg.retiredRadioBusy|Impossible de retirer les anciens fichiers de Spotify Radio. Fermez les programmes qui utilisent le dossier Jaxe et r\u00e9essayez.
+msg.addonBlocked|Windows a bloqu\u00e9 {0} ({1}). Les t\u00e9l\u00e9chargements automatiques de ce mod sont suspendus. Gardez la protection activ\u00e9e et consultez l\u2019historique de votre antivirus.
+msg.deleteAddon|D\u00e9sactiver {0} et supprimer ses fichiers install\u00e9s ?
+msg.closeModGame|Fermez d\u2019abord le jeu.
+msg.noModFiles|Aucun mod DLL ou ASI trouv\u00e9.
+msg.deleteMod|Mettre ce fichier \u00e0 la corbeille ? Les mods g\u00e9r\u00e9s peuvent revenir au lancement.
 tool.Mod Order|Ordre des mods
 tooldesc.Mod Order|Cochez les mods, s\u00e9parez les d\u00e9pendances par des virgules et changez l\u2019ordre avec les fl\u00e8ches.
 lbl.PauseFps|FPS en pause
@@ -267,6 +278,9 @@ msg.shaderStall|Aucune progression depuis 60 secondes. Utilisez {0} pour r\u00e9
 msg.waitGpuUpdate|Attendez la fin de la v\u00e9rification du GPU, puis r\u00e9essayez pour mettre \u00e0 jour le moteur.
 msg.benchSave|Test arr\u00eat\u00e9. Impossible de pr\u00e9parer la sauvegarde SARC0015. Extrayez le paquet complet avec bench/save dans un dossier accessible en \u00e9criture et v\u00e9rifiez le dossier du jeu.
 msg.viseMultiplayer|VISE a \u00e9t\u00e9 ignor\u00e9 car le fichier de compatibilit\u00e9 multijoueur est absent. D\u00e9sactivez le multijoueur ou r\u00e9installez la version compl\u00e8te de Jaxe pour utiliser le menu.
+msg.viseBusy|Impossible de retirer VISE pour le multijoueur. Fermez les programmes qui utilisent ses fichiers et r\u00e9essayez.
+msg.visePatchMismatch|Aucun correctif multijoueur ne correspond \u00e0 cette version de VISE. D\u00e9sactivez le multijoueur pour utiliser le menu.
+msg.viseMinimum|VISE {0} ou sup\u00e9rieur requis. Mettez VISE \u00e0 jour dans Outils.
 msg.viseConflict|VISE a \u00e9t\u00e9 ignor\u00e9. Jaxe n\u2019a pas pu v\u00e9rifier bin\\{0} et l\u2019a laiss\u00e9 intact. Si ce fichier appartient \u00e0 un autre mod, d\u00e9sactivez VISE ou d\u00e9placez le fichier hors de bin avant d\u2019utiliser VISE.
 msg.shaderOffer|Les param\u00e8tres des shaders ont chang\u00e9. Pr\u00e9parer les shaders connus maintenant pour r\u00e9duire les saccades ? Sinon, le jeu les pr\u00e9parera au besoin.
 msg.shaderReset|Tout le cache a \u00e9t\u00e9 sauvegard\u00e9 dans {0}. Le jeu le reconstruira au besoin. Le prochain d\u00e9marrage peut \u00eatre plus long.
@@ -344,6 +358,7 @@ g.On foot|\u00c0 pied
 g.In a vehicle|En v\u00e9hicule
 g.Everywhere|Partout
 g.Safe drilling and light revs|Per\u00e7age de coffres et acc\u00e9l\u00e9ration l\u00e9g\u00e8re
+g.Hold W to start the engine. At the rev gauge, W raises the revs and S lowers them. Release both to hold.|Maintenez W pour d\u00e9marrer. Sur le compte-tours, W augmente le r\u00e9gime et S le r\u00e9duit. Rel\u00e2chez les deux touches pour maintenir le r\u00e9gime.
 g.Hold the letter O for half throttle while driving or 50% RT on foot.|Maintenez la lettre O pour acc\u00e9l\u00e9rer \u00e0 50 % au volant ou enfoncer RT \u00e0 50 % \u00e0 pied.
 g.Keep holding O. Press 9 for less or 0 for more.|Gardez O enfonc\u00e9. Appuyez sur 9 pour r\u00e9duire la pression ou sur 0 pour l\u2019augmenter.
 g.Hold U for 50% LT. Press 7 for less or 8 for more.|Maintenez U pour enfoncer LT \u00e0 50 %. R\u00e9duisez la pression avec 7 ou augmentez-la avec 8.
@@ -442,4 +457,7 @@ log.mods|\u00c9DITION LAUNCHER PERSONNALIS\u00c9 (PAR RAPPORT \u00c0 JAXE D'ORIG
 tool.Copy Launch Info|Copier diagnostic
 tooldesc.Copy Launch Info|Copie dans le presse-papiers votre GPU/VRAM d\u00e9tect\u00e9, le profil actif, la r\u00e9solution, l'upscaler et les variables JAXE_* pour le d\u00e9pannage.
 msg.launchInfoCopied|Infos de lancement copi\u00e9es dans le presse-papiers !
+msg.image32|Jaxe n\u00e9cessite une image de jeu 64 bits compatible. V\u00e9rifiez le dossier de jeu choisi. Le fichier est en 32 bits.
+msg.cacheFull|Le disque du cache est plein (erreur Windows 112). Lib\u00e9rez de l\u2019espace sur le disque contenant le cache de Jaxe et r\u00e9essayez.
+msg.rx6000Package|Le paquet RX 6000 est incomplet. Jaxe utilisera le dernier moteur avec les shaders standard. V\u00e9rifiez la connexion et l\u2019espace libre. Le t\u00e9l\u00e9chargement sera relanc\u00e9 au prochain d\u00e9marrage du jeu.
 '@

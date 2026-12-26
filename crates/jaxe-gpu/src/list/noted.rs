@@ -30,6 +30,9 @@ use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 
 use crate::descriptor::RtvRecord;
+use crate::mesh_emu::pairs;
+
+mod mesh_pair;
 
 /// Words after which a stream is handed to the threads while the title still
 /// records (some sixty calls).
@@ -69,6 +72,8 @@ pub(super) struct Stream {
     /// The words of the calls since the last hand-over. Only the thread that
     /// records the list (or submits it, once closed) touches them.
     open: UnsafeCell<Vec<u64>>,
+    // Recording thread only, just like open. Zero after a chunk boundary.
+    candidate_end: std::cell::Cell<usize>,
     line: Mutex<Line>,
     ended: Condvar,
 }
@@ -132,6 +137,7 @@ fn note(this: This, run: Run, fill: impl FnOnce(&mut Vec<u64>)) {
 
 /// Gives the open words to the threads.
 fn hand_over(this: This, s: &Arc<Stream>) {
+    s.candidate_end.set(0);
     // SAFETY: the recording thread's own.
     let words = std::mem::take(unsafe { &mut *s.open.get() });
     if words.is_empty() {
@@ -196,6 +202,7 @@ pub(crate) fn drain(this: This) {
         return;
     }
     let s = stream(this);
+    s.candidate_end.set(0);
     // SAFETY: the recording thread's own.
     let words = std::mem::take(unsafe { &mut *s.open.get() });
     if !words.is_empty() {
@@ -231,6 +238,9 @@ pub(crate) fn submitted(lists: &[This]) {
 /// The report line, over `frames` frames.
 pub(crate) fn line(frames: f64) {
     if on() && frames > 0.0 {
+        if pairs::mode() != pairs::Mode::Off {
+            pairs::report();
+        }
         let [calls, own, us] = std::array::from_fn(|i| COUNTS[i].swap(0, Relaxed) as f64 / frames);
         tracing::info!(
             "noted lists (JAXE_NOTED_LISTS), a frame: {calls:.0} calls written down and made, {own:.1} streams made by the submitting thread, {:.2} ms in submissions until all were made",
@@ -803,6 +813,24 @@ const fn table(newer: bool) -> [*const (); 160] {
 }
 pub(super) static FUNCTIONS: Table<160> = Table(table(false));
 pub(super) static NEWER_FUNCTIONS: Table<160> = Table(table(true));
+
+const fn pair_table(newer: bool) -> Table<160> {
+    let mut f = table(newer);
+    f[if newer { newer_slot(59) } else { 59 }] = mesh_pair::indirect as *const ();
+    Table(f)
+}
+
+pub(super) static PAIR_FUNCTIONS: Table<160> = pair_table(false);
+pub(super) static NEWER_PAIR_FUNCTIONS: Table<160> = pair_table(true);
+
+pub(super) fn functions(newer: bool) -> &'static Table<160> {
+    match (newer, pairs::mode()) {
+        (false, pairs::Mode::Off) => &FUNCTIONS,
+        (true, pairs::Mode::Off) => &NEWER_FUNCTIONS,
+        (false, _) => &PAIR_FUNCTIONS,
+        (true, _) => &NEWER_PAIR_FUNCTIONS,
+    }
+}
 
 #[cfg(test)]
 mod tests {

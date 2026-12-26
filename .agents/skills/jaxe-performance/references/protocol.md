@@ -1,5 +1,14 @@
 # Jaxe performance protocol
 
+## Uncapped game tests
+
+Run every live game test uncapped unless the user explicitly requests a cap. This includes reproductions, smoke tests, visual checks, warmups and every measured arm. Use an isolated test profile and leave the player's settings unchanged.
+
+- For the CLI set `JAXE_FRAME_RATE=0` and `JAXE_VSYNC=0` explicitly. Omitting the frame rate can preserve the title's 60 FPS interval. Set `JAXE_LOADING_FPS=0`, `JAXE_PAUSE_FPS=0` and `JAXE_BACKGROUND_FPS=0` to remove phase limits. Keep the game in focus. `JAXE_PRESENT_CAP` controls resolution, so leave it at the matched display setting.
+- In the launcher select **Uncapped**, turn VSync and the loading, pause and background limits off, then check the effective settings after presets and saved overrides. Record the final launch profile for each run.
+- Verify the engine's `frame interval: asked by the title` entries show `interval=1ms` throughout the test and the log never reports `present: waits for the screen's refresh`. The `asked` value can still be 16.667 ms. Check for driver or external frame limiters. FPS alone cannot prove the cap is off.
+- Flag a capped or unverifiable run and exclude it from uncapped performance claims. Keep its evidence and respect the user's launch limit before repeating a test.
+
 ## Lock the experiment
 
 - Save an experiment note outside Git before looking at B. Include hypothesis, target and minimum gain, change and fallback, source SHA plus local patch, executable SHA-256, feature flags, assets, OS, CPU/topology, RAM, GPU/VRAM, driver, storage, power mode, game build, fixture, camera/input timeline, duration and sampler. Record effective settings including console, internal and output resolution, RT, detail, mods, FG, upscaling, refresh, cap, VSync and cache state. Verify these against the run log. Save a hash of the settings and evidence with each run.

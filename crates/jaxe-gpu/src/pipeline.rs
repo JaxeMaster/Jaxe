@@ -243,6 +243,17 @@ impl Shader {
             }
             if let Ok(t) = &done {
                 // Once per successfully resolved shader, including translation cache hits.
+                if !t.replaced
+                    && self.stage == "compute"
+                    && let Ok(hash) = u64::from_str_radix(&self.hash, 16)
+                    && let Some(passes) = jaxe_shader::emit::rx6000_gather_passes(hash)
+                {
+                    tracing::info!(
+                        hash = %self.hash,
+                        passes,
+                        "RX 6000 classified gather optimizer requested (JAXE_RX6000_GATHER_OPT)"
+                    );
+                }
                 // A custom replacement has its own discard behavior.
                 if !t.replaced
                     && self.stage == "pixel"
@@ -270,7 +281,7 @@ impl Shader {
                     if jaxe_shader::emit::amd_lod_fix(hash) {
                         tracing::info!(
                             hash = %self.hash,
-                            "Radeon shader guard: LOD dither disabled (JAXE_AMD_LOD_FIX=1)"
+                            "Radeon shader guard: LOD dither disabled (JAXE_AMD_LOD_FIX)"
                         );
                     }
                 }
@@ -703,6 +714,14 @@ pub(crate) fn host_pipeline<'a>(this: This) -> Option<&'a host::HostPipeline> {
         return None;
     }
     make::ready(&pipeline(this).host)
+}
+
+/// Inspect without queuing a build, waiting or changing the first-use record.
+pub(crate) fn published_host<'a>(this: This) -> Option<&'a host::HostPipeline> {
+    if this.is_null() {
+        return None;
+    }
+    pipeline(this).host.published()
 }
 
 /// A worker-qualified non-mesh RET-B replacement for AMD weapon reticles.

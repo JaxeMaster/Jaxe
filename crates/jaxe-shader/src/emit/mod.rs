@@ -99,15 +99,21 @@
 mod alike;
 mod bitcode;
 pub(crate) mod by_hash;
+pub use by_hash::gather_opt::{passes as rx6000_gather_passes, set_rx6000_gather_opt};
 pub use by_hash::glass_opt::passes as rx6000_glass_passes;
 pub use by_hash::quad_edges::selected as rx6000_quad_edges;
-pub use by_hash::{amd_lod_fix, code_key, fog_coordinate, rules_for, set_host_rdna3};
+pub use by_hash::{
+    amd_lod_fix, code_key, fog_coordinate, rdna3_lod_trial, rules_for, set_host_rdna3,
+};
 mod container;
 mod counted;
 #[cfg(feature = "host")]
 pub mod host;
 mod live_lanes;
 mod lower;
+mod mesh_emu;
+pub use mesh_emu::{INDIRECT_SLOT_MAP_FLAG, MeshEmu, MeshOutput, mesh_position_guard_enabled, unpack_vertex_shader};
+pub use shader::MESH_EMU_SPACE;
 pub use lower::reused_inputs;
 pub mod optics;
 mod made;
@@ -118,6 +124,17 @@ mod relay;
 mod sampler;
 mod shader;
 pub mod sites;
+
+static POLARIS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Select non-DXR translation before any shader workers start.
+pub fn set_polaris() {
+    POLARIS.store(true, std::sync::atomic::Ordering::Release);
+}
+
+pub fn polaris() -> bool {
+    POLARIS.load(std::sync::atomic::Ordering::Acquire)
+}
 mod threading;
 pub mod validator;
 mod wave;
@@ -959,6 +976,9 @@ pub struct HostShader {
     /// lie in place of a view ([`BYTES_IN_HEAP`]): the program makes only
     /// raw handles of it, which take the dword either way, or none.
     pub slot_views: Vec<(u8, u32)>,
+    /// Populated when a mesh program (`HwStage::Ms`) was translated as a
+    /// compute shader for GPUs without hardware mesh shaders.
+    pub mesh_emu: Option<MeshEmu>,
 }
 
 /// The entry of [`HostShader::slot_views`] that stands for every entry of
@@ -1100,6 +1120,7 @@ pub fn quad_mask_ps(first: &[u8]) -> Result<HostShader, ShaderError> {
         constant_reads: Vec::new(),
         slot_views: Vec::new(),
         lds_meetings: [0; 2],
+        mesh_emu: None,
     })
 }
 
@@ -1393,7 +1414,16 @@ fn translate_built(
     let hash = by_hash::hash(c);
     let host = live_quads_host();
     let mode = kills_go_on();
-    if guard_pixel_lanes() && live_kills(p) != 0 {
+    let guarded_kills = if guard_pixel_lanes() { live_kills(p) } else { 0 };
+    if guarded_kills != 0 {
+        // Keep quad neighbors for the texture derivatives after both cuts.
+        // The guarded translation still selects live descriptor lanes and
+        // rejects pixels at helper retirement. Retry the usual guard on error.
+        if guarded_kills == 2 && by_hash::defer_alpha_clip(hash)
+            && let Ok(shader) = lower::with_kills_going_on(|| translate_pixel_guarded(c, native, p))
+        {
+            return Ok(shader);
+        }
         if rx6000_quad_edges(hash)
             && let Some(shader) = by_hash::quad_edges::translate(c, native, hash)
         {
@@ -1600,7 +1630,17 @@ fn emit_forms(
             return local.map(|(shader, _)| shader);
         }
     }
-    let original = emit_program(c, native, p, st, io, res);
+    // Only the two named compute programs can request this mask. Keep
+    // wave selection and all retries on the normal path after the attempt.
+    let hash = by_hash::current_hash();
+    let program = || emit_program(c, native, p, st, io, res);
+    let original = if native.stage == HwStage::Cs
+        && let Some(passes) = by_hash::gather_opt::passes(hash)
+    {
+        by_hash::glass_opt::with_passes(hash, passes, program).or_else(|_| program())
+    } else {
+        program()
+    };
     // A console wave64 compute program on a host that runs the console's waves (64 lanes,
     // AMD) refused where not every lane runs: once more without its early-outs, then
     // without its skips, as the 32-lane forms below do. Both forms are the program as it
@@ -2113,6 +2153,7 @@ fn emit_for_binding(
         lds_meetings: l.lds_meetings,
         constant_reads: l.constant_reads,
         slot_views: l.slot_views,
+        mesh_emu: l.mesh_emu,
     };
     Ok((shader, wave_size))
 }

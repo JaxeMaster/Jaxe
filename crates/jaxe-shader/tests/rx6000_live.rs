@@ -8,6 +8,7 @@ use jaxe_shader::emit::{
 };
 use std::{collections::HashMap, fs, process::Command};
 
+const CARPET: (&str, &str) = ("4e12d1e7c112dfc2", "a5650efaef2741c6");
 const ALPHA: [&str; 9] = [
     "f1406e86aae17e7e",
     "0fbc5c91bdab02d2",
@@ -58,6 +59,8 @@ fn rx6000_live_views_reach_the_driver() {
         let hash = blake3::hash(input).to_hex();
         let id = &hash[..16];
         if ALPHA.contains(&id)
+            || id == CARPET.0
+            || id == CARPET.1
             || EDGES.iter().any(|&(mesh, _)| id == mesh)
             || id == "16400b2f082a2006"
             || FALLBACK.contains(&id)
@@ -94,6 +97,7 @@ fn rx6000_live_views_reach_the_driver() {
     let control = checked("012a82c089afd62f", false);
     let prior = checked(ALPHA[0], false);
     let keys = EDGES.map(|(_, ps)| emit::rules_for(samples[ps]));
+    let carpet_key = emit::rules_for(samples[CARPET.1]);
     let windows = emit::rules_for(samples["b37565055f2f7d3b"]);
     let plain_key = emit::rules_for(samples["012a82c089afd62f"]);
     let base_mask = emit::shader_opt();
@@ -116,6 +120,17 @@ fn rx6000_live_views_reach_the_driver() {
         emit::rx6000_glass_passes(0xb375_6505_5f2f_7d3b).is_some()
     );
     assert_eq!(plain_key, emit::rules_for(samples["012a82c089afd62f"]));
+    assert_ne!(carpet_key, emit::rules_for(samples[CARPET.1]));
+    let carpet_mesh = checked(CARPET.0, false);
+    for masked in [false, true] {
+        let pixel = checked(CARPET.1, masked);
+        assert!(emit::live_quads_fell_back().is_none());
+        assert_eq!(emit::live_quads_lowered(), [0, 2]);
+        let asm = dump(&pixel.dxil);
+        assert!(asm.contains("call i32 @dx.op.waveReadLaneAt.i32"));
+        assert!(asm.contains("call void @dx.op.discard(i32 82, i1 true)"));
+        host.mesh_pipeline(&carpet_mesh, &pixel).unwrap();
+    }
     for ((mesh, ps), key) in EDGES.into_iter().zip(keys) {
         let mesh = checked(mesh, false);
         for masked in [false, true] {

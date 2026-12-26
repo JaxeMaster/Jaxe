@@ -14,9 +14,15 @@ if ($Wpf) {
         [IO.File]::WriteAllText("$fixture\winpos.json", '{"Ui":"wpf","WinX":-30000,"WinY":400,"WinW":1480,"WinH":900}')
         # Trim before Show(), skip desktop integration, and let failures reach the test.
         $source = & "$PSScriptRoot\Export-Launcher.ps1" -Launcher $Launcher
-        $source = $source.Substring(0, $source.IndexOf('$script:uiWin.Show()'))
+        # The hide-while-playing callback also calls Show() inline.
+        $show = [regex]::Matches($source, '(?m)^\$script:uiWin\.Show\(\)\r?$')
+        if ($show.Count -ne 1) { throw 'Expected one launcher startup Show call.' }
+        $source = $source.Substring(0, $show[0].Index)
         $handler = $source.IndexOf('$script:uiApp.Add_DispatcherUnhandledException')
-        $source = $source.Remove($handler, $source.IndexOf('$script:ready = $true', $handler) - $handler)
+        if ($handler -lt 0) { throw 'Missing launcher dispatcher handler.' }
+        $ready = $source.IndexOf('$script:ready = $true', $handler)
+        if ($ready -lt 0) { throw 'Missing launcher ready marker.' }
+        $source = $source.Remove($handler, $ready - $handler)
         $source = $source -replace '(?m)^if \(-not \$NoGui\) \{ \[void\]\[jaxeLauncher.Con\]::ShowWindow.*', ''
         $source = $source.Replace('New-DesktopShortcut $s', '').Replace('function Get-Hardware {', "function Get-Hardware { function Get-CimInstance { throw 'Invalid namespace' }`n")
         $source = $source.Replace('try { Update-GameRunning } catch { }', '')

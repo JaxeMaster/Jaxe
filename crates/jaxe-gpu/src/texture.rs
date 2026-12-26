@@ -161,7 +161,8 @@ pub(crate) fn alias(list: &HostList, placed: This, source: This) -> bool {
     // read). The copy stands where the title reads the view: the source in
     // a layout shaders read it in, which holds a copy's read
     // (`crate::barriers`); the view's own texture is one the title does
-    // not track, in the common layout, which holds the copy's write.
+    // not track. With legacy barriers HostList::uses moves that internal
+    // texture out of COMMON for this copy and back to shader read on use.
     let written = crate::resource::host_side(source)
         .is_some_and(|(copy, _)| list.uses(source, &copy, COPY_SOURCE));
     if !first && !written {

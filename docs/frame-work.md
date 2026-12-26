@@ -9,7 +9,7 @@ The following group defaults on. Set `JAXE_FRAME_WORK=0` to disable the group. S
 | Area | Eligibility and limits | Evidence |
 | --- | --- | --- |
 | Shader barriers | Known graphics-only history following a full ordering point allows a draw producer scope. Mixed or unknown history, indirect arguments and other access patterns retain the wider scope. Requires stage tracking. | `draw`, `compute`, `mixed`, `unknown`, `indirect`, `other` |
-| RT reconstruction | Eliminate adjacent equivalent static BLAS jobs within one rehydration call. Destination, geometry, flags, transforms and decode inputs must match. No cross-frame reuse. | `static_blas` |
+| RT reconstruction | Eliminate adjacent equivalent static BLAS jobs within one rehydration call. Destination, geometry, flags, transforms and decode inputs must match. A separate [cross-call check](scene-diagnostics.md) requires a completed build and unchanged inputs. | `static_blas` for adjacent jobs, `static_reuse` for completed builds |
 | Release | A bounded worker accepts already retired objects. A full queue releases synchronously. | `async_release`, `sync_fallback` |
 | BC7 | Cache exclusive single-slice stream reads of 64 KiB to 4 MiB using source bytes, relocated mip offsets and destination footprints. Multi-slice writes retain the direct path. Shares the existing 64 MiB cache. `JAXE_BC7_ROWS=0` disables it. | `mip_hits`, `mip_misses` |
 | Memory pressure | Account for cold mirrors pending retirement before requesting another trim. Idle window candidates are checked again after upgrading the lock. | `pressure_credit`, `idle_evictions` |

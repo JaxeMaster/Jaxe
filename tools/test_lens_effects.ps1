@@ -25,7 +25,7 @@ foreach ($node in $ast.FindAll({param($n)
     if (($node -is [Management.Automation.Language.FunctionDefinitionAst] -and
             $node.Name -notin 'Test-WindowsHdr','Get-UltrawideSize','Show-Tier') -or
         ($node -is [Management.Automation.Language.AssignmentStatementAst] -and
-            $node.Left.Extent.Text -match '^\$(Defaults|Linked\w+|FlareChoices|help)$')) {
+            $node.Left.Extent.Text -match '^\$(Defaults|Linked\w+|FlareChoices|help|ModCatalog)$')) {
         . ([scriptblock]::Create($node.Extent.Text))
     }
 }
@@ -158,10 +158,16 @@ if ($script:lensSection.Wrap.DesiredSize.Height -le 0) { throw 'Empty section' }
 # RX 6000 Auto uses the current executable with a separate shader directory.
 # A stale stamp or an explicit rollback still selects the legacy executable.
 $alternate = $ExeRx6000
-$ExeRx6000 = [IO.Path]::GetTempFileName()
-$Rx6000Stamp = [IO.Path]::GetTempFileName()
+$originalBin = $Bin
+$Bin = Join-Path $env:TEMP ([guid]::NewGuid().ToString())
+$ExeRx6000 = Join-Path $Bin 'jaxe-rx6000.exe'
+$Rx6000Stamp = Join-Path $Bin 'jaxe-rx6000.ver'
+$shaders = Join-Path $Bin 'shader-replace-rx6000'
 $Rx6000Ver = '3'
 try {
+    [void][IO.Directory]::CreateDirectory($shaders)
+    [IO.File]::WriteAllText("$shaders\fixture.compute.dxil",'fixture')
+    [IO.File]::WriteAllText($ExeRx6000,'fixture')
     $hw.Gen = 'RDNA2'
     $s.Engine = 'Auto'
     [IO.File]::WriteAllText($Rx6000Stamp, $Rx6000Ver)
@@ -183,16 +189,8 @@ try {
     Show-Tier
     if ($script:flareVisible -or $boxes.LensEffects.IsEnabled -or
         (Get-Launch $hw $s).Env.JAXE_STARBURST) { throw 'Legacy engine received lens controls' }
-} finally {
-    Remove-Item -LiteralPath $ExeRx6000, $Rx6000Stamp
-    $ExeRx6000 = $alternate
     $hw.Gen = 'RDNA4'
-}
-$s.Engine = 'RX 6000 build'
-# Pretend the alternate package is present. Get-Launch only needs its path.
-$alternate = $ExeRx6000
-try {
-    $ExeRx6000 = $ExeMain
+    $s.Engine = 'RX 6000 build'
     $boxes.D_reflection_quality.SelectedIndex = 4
     if (!$gi.IsEnabled -or $gi.SelectedIndex -ne 0) { throw 'Legacy engine incorrectly locked GI' }
     $boxes.D_reflection_quality.SelectedIndex = 0
@@ -200,7 +198,12 @@ try {
     foreach ($key in $performance) {
         if ($legacy.Env.Contains($key)) { throw "Legacy package received $key" }
     }
-} finally { $ExeRx6000 = $alternate }
-Update-LensEffectsView
+    Update-LensEffectsView
+} finally {
+    Remove-Item -LiteralPath "$shaders\fixture.compute.dxil", $ExeRx6000, $Rx6000Stamp -ErrorAction SilentlyContinue
+    Remove-Item -LiteralPath $shaders, $Bin -ErrorAction SilentlyContinue
+    $Bin = $originalBin
+    $ExeRx6000 = $alternate
+}
 if ($boxes.LensEffects.IsEnabled -or $script:uiRows.LensEffects.Hint.Text -notmatch 'Newest') { throw 'Missing engine guidance' }
 'WPF lens controls, presets, launch mapping, custom restore and engine guidance passed'

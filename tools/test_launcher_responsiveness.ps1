@@ -57,6 +57,12 @@ try {
     $script:gameTimer.Stop()
     $script:padTimer.Stop()
     $script:nrAutoPrompted = $true
+    # A WPF callback queued behind a Tune wait must run before the timeout.
+    $script:tuneChild = [pscustomobject]@{ HasExited = $false }
+    $script:tuneChild | Add-Member ScriptMethod WaitForExit { param($ms) [Threading.Thread]::Sleep($ms); $false }
+    [void]$script:uiWin.Dispatcher.BeginInvoke([Action]{ $script:tuneChild.HasExited = $true })
+    Wait-TuneStep $script:tuneChild 1000
+    Assert-Ui $script:tuneChild.HasExited 'Tune must continue dispatching WPF events'
     function Show-Msg { throw "Unexpected message $args" }
     function Show-AmdNrDownloadDialog { throw 'Unexpected download dialog' }
 
@@ -78,10 +84,10 @@ try {
             Assert-Ui ($script:i18n[$lang][$key] -and (T $key) -eq $script:i18n[$lang][$key]) "Missing $key in $lang"
         }
         if ($lang -eq 'English') { continue } # Dialog defaults are inline.
-        foreach ($caption in 'Preview Launch','Save Profiles','Resume Previous Launch','Export Bindings','Import Bindings','Mod Order','Cache Storage') {
+        foreach ($caption in 'Preview Launch','Save Profiles','Resume Previous Launch','Export Bindings','Import Bindings','Mod Order','Delete Mod','Cache Storage') {
             Assert-Ui ((TL "tool.$caption" '') -and (TL "tooldesc.$caption" '')) "Missing $caption in $lang"
         }
-        foreach ($key in 'msg.shaderReady','msg.shaderEmpty','msg.shaderOffer','msg.shaderReset','msg.pickCache','msg.cacheMoved',
+        foreach ($key in 'btn.deleteMod','msg.deleteAddon','msg.closeModGame','msg.noModFiles','msg.deleteMod','msg.shaderReady','msg.shaderEmpty','msg.shaderOffer','msg.shaderReset','msg.pickCache','msg.cacheMoved',
                          'ui.cacheMeasuring','ui.unknown','ui.cacheTotal','ui.cacheShaders','ui.cacheDetails') {
             Assert-Ui (TL $key '') "Missing $key in $lang"
         }
@@ -113,7 +119,25 @@ try {
     $script:toolDialog.Foot.Children[2].RaiseEvent([Windows.RoutedEventArgs]::new([Windows.Controls.Button]::ClickEvent))
     $rules = Get-ModRules "$fixture\mods\order.ini" @("$fixture\mods")
     Assert-Ui (@($rules.Keys)[0] -eq 'example.asi' -and $rules['example.asi'][1] -eq 'base.dll' -and !$rules['base.dll'][0]) 'Order or dependencies lost'
-    [IO.File]::Delete("$fixture\mods\base.dll")
+    function Click-ModButton($button) {
+        $button.RaiseEvent([Windows.RoutedEventArgs]::new([Windows.Controls.Button]::ClickEvent))
+    }
+    function Test-AddonGameOpen { $script:gameOpen }
+    function Show-Msg($text) { $script:prompt = $text; $script:answer }
+    $script:answer = 'No'
+    $card = $script:uiToolCards | Where-Object { $_.Title.Text -eq 'Delete Mod' }
+    Assert-Ui ($null -ne $card) 'Missing Delete Mod tool'
+    Click-ModButton $card.Card
+    $list = $script:toolDialog.Body.Children[0]
+    Assert-Ui ($list.Items.Count -eq 2) 'Expected only plugin files'
+    $list.SelectedItem = "$fixture\mods\base.dll"
+    $delete = $script:toolDialog.Foot.Children[0]
+    Click-ModButton $delete
+    Assert-Ui ($script:prompt.Contains($list.SelectedItem) -and [IO.File]::Exists($list.SelectedItem)) 'Cancel must preserve the named file'
+    $script:answer = 'Yes'
+    Click-ModButton $delete
+    Assert-Ui (![IO.File]::Exists("$fixture\mods\base.dll") -and [IO.File]::Exists("$fixture\mods\example.asi") -and [IO.File]::Exists("$fixture\mods\order.ini")) 'Wrong plugin removed'
+    function Show-Msg { throw "Unexpected message $args" }
     [IO.File]::Delete("$fixture\mods\order.ini")
     $script:toolDialog = $null
     [void][IO.Directory]::CreateDirectory("$fixture\jaxe\cache\images")
@@ -162,7 +186,19 @@ try {
     $visible = @($script:uiPages | Where-Object { $_.Panel.Visibility -eq 'Visible' })
     Assert-Ui ($visible.Count -eq 1 -and $visible[0] -eq $pGr) 'Only the chosen page should remain after search'
     $motion = $script:uiNoAnim
+    $unset = [Windows.DependencyProperty]::UnsetValue
+    $color = [Windows.Controls.TextBlock]::ForegroundProperty
+    $script:uiNoAnim = $false
+    $pDe.Nav.IsChecked = $true
+    $run = $pDe.NavText.Foreground
+    Assert-Ui ($run.HasAnimatedProperties -and $pGr.NavText.ReadLocalValue($color) -ne $run) 'Picking a tab should run its name through the accent colours'
+    Select-Page $pDe.Index
+    Assert-Ui (![object]::ReferenceEquals($pDe.NavText.Foreground, $run)) 'Picking a tab again should restart the run'
+    # Animations do not advance in this hidden window, so end the runs by hand.
+    foreach ($p in $pDe, $pGr) { $p.NavText.ClearValue($color) }
     $script:uiNoAnim = $true
+    $pGr.Nav.IsChecked = $true
+    Assert-Ui ($pGr.NavText.ReadLocalValue($color) -eq $unset) 'Reduced motion should leave the tab name alone'
     Select-Page $pGr.Index
     $border = $script:uiRows.Upscaler.Border
     Set-RowHover $border 1
@@ -170,8 +206,26 @@ try {
     Set-RowHover $border 0
     Assert-Ui ($border.Background.Opacity -eq 0) 'Reduced motion hover exit'
     $script:uiNoAnim = $motion
+    $boxes.Taa.SelectedIndex = 1
     $boxes.Upscaler.SelectedIndex = 2
+    Read-Form
+    Save-Settings $s
+    $reloaded = Load-Settings
+    $effective = Get-Launch $hw $reloaded
+    Assert-Ui ($reloaded.Taa -eq 'Default' -and $effective.Env.JAXE_UPSCALER -eq 'fsr' -and
+        $effective.Game.fsr_version -ne 'off') 'Manual FSR must replace incompatible native TAA after restart'
     Assert-Ui ($s.Upscaler -eq 'FSR' -and $boxes.UpscaleQuality.IsEnabled) 'Update dependent setting'
+    $boxes.Taa.SelectedIndex = 4
+    Read-Form
+    Assert-Ui ($s.Upscaler -eq 'Off' -and (Get-Launch $hw $s).Game.taa -eq '0') 'TAA Off selected last wins'
+    $boxes.Upscaler.SelectedIndex = 3
+    Read-Form
+    Assert-Ui ($s.Taa -eq 'Default' -and (Get-Launch $hw $s).Env.JAXE_UPSCALER -eq 'xess') 'Manual XeSS replaces TAA Off'
+    $boxes.Taa.SelectedIndex = 3
+    $boxes.Upscaler.SelectedIndex = 2
+    Read-Form
+    Assert-Ui ($s.Taa -eq 'On (TAA 2)' -and (Get-Launch $hw $s).Game.taa -eq '2') 'Manual FSR preserves compatible TAA'
+    $boxes.Taa.SelectedIndex = 0
     Initialize-SettingRow $script:uiRows.FrameGen
     $boxes.FrameGen.SelectedIndex = 5
     Assert-Ui (!$boxes.AmdNrFgMode -and $s.AmdNrFgMode -eq 'XeFG 3x') 'Linked value on a hidden row'
@@ -283,6 +337,36 @@ try {
     }
     Read-Form
     Assert-Ui ($s.StreamBudget -eq '4321 MB' -and $s.Language -eq $LangRu) 'Settings changed while opening pages'
+    function Show-Msg($text) { $script:prompt = $text; $script:answer }
+    $dir = "$AddonDir\AddProne"
+    [void][IO.Directory]::CreateDirectory("$dir\files\mods")
+    [void][IO.Directory]::CreateDirectory("$dir\yours")
+    [IO.File]::WriteAllText("$dir\yours\backup", 'mine')
+    [IO.File]::WriteAllText("$dir\version.txt", 'v1')
+    [IO.File]::WriteAllText("$dir\files\mods\prone-firing.asi", 'plugin')
+    Assert-Ui (Set-Addon AddProne $true) 'Fixture deployment failed'
+    Update-AddonButton AddProne
+    $delete = $script:deleteButtons.AddProne
+    Assert-Ui ($delete.Visibility -eq 'Visible') 'Missing community Delete button'
+    $script:gameOpen = $true
+    Click-ModButton $delete
+    Assert-Ui ((Get-AddonVersion AddProne) -eq 'v1') 'Game-open guard failed'
+    $script:gameOpen = $false
+    $script:answer = 'No'
+    Click-ModButton $delete
+    Assert-Ui ($s.AddProne -eq 'On' -and (Get-AddonVersion AddProne)) 'Cancel changed community mod'
+    $script:answer = 'Yes'
+    $lock = [IO.File]::OpenRead("$fixture\mods\prone-firing.asi")
+    try {
+        Click-ModButton $delete
+        Assert-Ui ((Get-AddonVersion AddProne) -and $delete.Visibility -eq 'Visible') 'Locked file must allow retry'
+    } finally { $lock.Dispose() }
+    Click-ModButton $delete
+    Read-Form
+    Assert-Ui ($s.AddProne -eq 'Off' -and (Get-Content $Ini) -contains 'AddProne=Off') 'Deleted mod would reinstall'
+    Assert-Ui (!(Get-AddonVersion AddProne) -and ![IO.File]::Exists("$fixture\mods\prone-firing.asi") -and $delete.Visibility -eq 'Collapsed') 'Managed mod still installed'
+    Assert-Ui ([IO.File]::Exists("$dir\yours\backup")) 'Lost manual backup'
+    function Show-Msg { throw "Unexpected message $args" }
     $ok = Invoke-Background { $true } @() 5 -DelayBusy
     Assert-Ui ($ok -and !$script:bgBusy -and $uiBusy.Visibility -eq 'Collapsed') 'Local checks must release the launcher'
     Assert-Ui ((Get-NeuralDigest "$fixture\RELEASE.md") -eq (Get-Sha256 "$fixture\RELEASE.md")) 'Background package digest'

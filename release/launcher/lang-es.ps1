@@ -64,6 +64,7 @@ play.detect|Detectar mejores ajustes para este PC
 play.tune|Ajustar fps (ejecuta el juego)
 play.tuneStopped|El ajuste autom\u00e1tico se detuvo porque no hubo suficientes mediciones de FPS durante la partida. Se conservan los ajustes del lanzador. Inicia el juego normalmente y carga una partida antes de volver a intentarlo.
 play.tuneNote|Ajustar ejecuta una prueba: el juego se reinicia solo varias veces (hasta 25 min).
+ui.polarisAuto|Compatibilidad autom\u00e1tica con Polaris (experimental).
 ui.profLowNote|Se reduce el detalle con menos de 10 GB de VRAM o 15 GB de RAM y en ciertas GPU port\u00e1tiles.
 ui.smallCard|Memoria de v\u00eddeo limitada. Series S puede reducir su uso.
 ui.seriesSNoFg|Series S sin generaci\u00f3n de fotogramas
@@ -250,6 +251,16 @@ help.ShadowDistance|Bajo reduce la distancia de sombras. Auto usa el juego.
 help.ShadowCascades|Limita las cascadas del sol. Auto usa el juego.
 tool.Cache Storage|Almacenamiento de cach\u00e9
 tooldesc.Cache Storage|Mide cada cach\u00e9 y env\u00eda un grupo a la papelera.
+tool.Delete Mod|Eliminar mod
+tooldesc.Delete Mod|Env\u00eda un DLL o ASI a la Papelera. Elimina los mods de la comunidad desde Mods.
+btn.deleteMod|Eliminar
+msg.compileCanceled|Se cancel\u00f3 la compilaci\u00f3n de sombreadores. El compilador no se inici\u00f3.
+msg.retiredRadioBusy|No se pudieron eliminar los archivos anteriores de Spotify Radio. Cierra los programas que usan la carpeta de Jaxe y vuelve a intentarlo.
+msg.addonBlocked|Windows bloque\u00f3 {0} ({1}). Las descargas autom\u00e1ticas de este mod est\u00e1n en pausa. Mant\u00e9n activa la protecci\u00f3n y consulta el historial del antivirus.
+msg.deleteAddon|\u00bfDesactivar {0} y eliminar sus archivos instalados?
+msg.closeModGame|Cierra el juego primero.
+msg.noModFiles|No hay mods DLL ni ASI.
+msg.deleteMod|\u00bfEnviar el archivo a la Papelera? Los mods gestionados pueden volver al jugar.
 tool.Mod Order|Orden de mods
 tooldesc.Mod Order|Activa los mods, escribe los requisitos separados por comas y ordena con las flechas.
 lbl.PauseFps|FPS en pausa
@@ -267,6 +278,9 @@ msg.shaderStall|Sin progreso durante 60 segundos. Usa {0} para reintentar. Si vu
 msg.waitGpuUpdate|Espera a que termine la comprobaci\u00f3n de la GPU y vuelve a intentarlo para actualizar el motor.
 msg.benchSave|Prueba detenida. No se pudo preparar la partida SARC0015. Extrae el paquete completo con bench/save en una carpeta con permisos de escritura y comprueba la carpeta del juego.
 msg.viseMultiplayer|Se omiti\u00f3 VISE porque falta el archivo de compatibilidad multijugador. Desactiva el multijugador o restaura la versi\u00f3n completa de Jaxe para usar el men\u00fa.
+msg.viseBusy|No se pudo quitar VISE para el multijugador. Cierra los programas que usan sus archivos y vuelve a intentarlo.
+msg.visePatchMismatch|Esta versi\u00f3n de VISE no tiene un parche multijugador compatible. Desactiva el multijugador para usar el men\u00fa.
+msg.viseMinimum|Se requiere VISE {0} o posterior. Actualiza VISE en Herramientas.
 msg.viseConflict|Se omiti\u00f3 VISE. Jaxe no pudo verificar bin\\{0} y lo dej\u00f3 intacto. Si pertenece a otro mod, desactiva VISE o mueve el archivo fuera de bin antes de usar VISE.
 msg.shaderOffer|Han cambiado los ajustes de shaders. \u00bfQuieres preparar ahora los shaders conocidos para reducir los tirones? Si lo omites, el juego los preparar\u00e1 cuando los necesite.
 msg.shaderReset|Se ha guardado toda la cach\u00e9 en {0}. El juego la reconstruir\u00e1 seg\u00fan sea necesario. El pr\u00f3ximo inicio puede tardar m\u00e1s.
@@ -344,6 +358,7 @@ g.On foot|A pie
 g.In a vehicle|En veh\u00edculo
 g.Everywhere|En todas partes
 g.Safe drilling and light revs|Taladrar cajas fuertes y acelerar suavemente
+g.Hold W to start the engine. At the rev gauge, W raises the revs and S lowers them. Release both to hold.|Mant\u00e9n W para arrancar. Cuando aparezca el tac\u00f3metro, W sube las revoluciones y S las baja. Suelta ambas teclas para mantenerlas.
 g.Hold the letter O for half throttle while driving or 50% RT on foot.|Mant\u00e9n pulsada la letra O para acelerar al 50 % al conducir o usar RT al 50 % a pie.
 g.Keep holding O. Press 9 for less or 0 for more.|Sin soltar O, pulsa 9 para reducir o 0 para aumentar la presi\u00f3n.
 g.Hold U for 50% LT. Press 7 for less or 8 for more.|Mant\u00e9n U para usar LT al 50 %. Pulsa 7 para reducir o 8 para aumentar la presi\u00f3n.
@@ -443,4 +458,7 @@ log.mods|EDICI\u00d3N DE LAUNCHER PERSONALIZADO (FRENTE A JAXE ORIGINAL)\n------
 tool.Copy Launch Info|Copiar info inicio
 tooldesc.Copy Launch Info|Copia al portapapeles tu GPU/VRAM detectada, el perfil activo, la resoluci\u00f3n, el escalador y las variables JAXE_* para diagnosticar problemas.
 msg.launchInfoCopied|\u00a1Informaci\u00f3n de inicio copiada al portapapeles!
+msg.image32|Jaxe requiere una imagen de juego compatible de 64 bits. Revisa la carpeta del juego seleccionada. El archivo es de 32 bits.
+msg.cacheFull|La unidad de la cach\u00e9 est\u00e1 llena (error 112 de Windows). Libera espacio en la unidad donde est\u00e1 la cach\u00e9 de Jaxe y vuelve a intentarlo.
+msg.rx6000Package|El paquete RX 6000 est\u00e1 incompleto. Jaxe usar\u00e1 el motor m\u00e1s reciente con los shaders est\u00e1ndar. Comprueba la conexi\u00f3n y el espacio disponible. La descarga se reintentar\u00e1 al iniciar el juego.
 '@

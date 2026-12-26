@@ -258,16 +258,14 @@ pub(crate) fn presented_besides(pictures: u32) {
 }
 
 /// The frame line's figures of its last second, as f32 bits (NaN before
-/// the first): the card's busy share and estimated busy time per title frame.
+/// the first): the card's busy share and the mean time per title frame.
 static BUSY: AtomicU32 = AtomicU32::new(u32::MAX);
-static GPU_MS: AtomicU32 = AtomicU32::new(u32::MAX);
+static FRAME_MS: AtomicU32 = AtomicU32::new(u32::MAX);
 
 /// The frame line's figures of the second just counted (`host`'s meter).
 pub(crate) fn second(busy_percent: f64, frame_ms: f64) {
     BUSY.store((busy_percent as f32).to_bits(), Ordering::Relaxed);
-    // Estimate from the same interval as GPU busy, per title frame.
-    let gpu_ms = (frame_ms * busy_percent / 100.0) as f32;
-    GPU_MS.store(gpu_ms.to_bits(), Ordering::Relaxed);
+    FRAME_MS.store((frame_ms as f32).to_bits(), Ordering::Relaxed);
 }
 
 pub(super) use sampler::cpu_name;
@@ -280,7 +278,7 @@ mod sampler {
 
     use super::super::{Band, Panel, Row, Span, Tone};
     use super::super::{sensors::Readings, threads};
-    use super::{BUSY, CLOCKS, CPU_TEMP, GPU_MS, Ordering, PRESENTS, STATES, TOGGLES, toggles};
+    use super::{BUSY, CLOCKS, CPU_TEMP, FRAME_MS, Ordering, PRESENTS, STATES, TOGGLES, toggles};
     use super::{
         CPU, ERRORS, FPS, FRAME_GEN, FRAME_GRAPH, GPU, GPU_TEMP, LOWS, PIPELINES, POOLS, RAM,
         RENDER, STUTTER, SYSTEM,
@@ -614,13 +612,21 @@ mod sampler {
         }
     }
 
-    /// What holds the frame rate back, if the last second says so plainly: the card busy throughout, or one
-    /// thread taking a whole core.
-    fn limit(busy: f32, busiest: Option<f32>) -> Option<&'static str> {
-        if busy >= 95.0 {
-            Some("GPU is the limit")
-        } else if busy.is_finite() && busiest.is_some_and(|b| b >= 90.0) {
-            Some("CPU is the limit")
+    /// Only show a hint when the load points one way. Allow 3% for pacing
+    /// jitter. The meter counts base frames even with frame generation on.
+    fn limit(busy: f32, busiest: f32, frame_ms: f32, interval: Duration) -> Option<&'static str> {
+        let cap_ms = interval.as_secs_f32() * 1000.0;
+        if !(0.0..=100.0).contains(&busy)
+            || !(0.0..=100.0).contains(&busiest)
+            || !frame_ms.is_finite()
+            || frame_ms <= cap_ms * 1.03
+        {
+            return None;
+        }
+        if busy >= 95.0 && busiest < 90.0 {
+            Some(jaxe_core::i18n::text("perf.likely_gpu"))
+        } else if busy < 90.0 && busiest >= 90.0 {
+            Some(jaxe_core::i18n::text("perf.likely_cpu"))
         } else {
             None
         }
@@ -857,7 +863,7 @@ mod sampler {
         (values.join("  "), tone)
     }
 
-    fn hardware_rows(rows: &mut Vec<Row>, readings: Readings, mask: u32) {
+    fn hardware_rows(rows: &mut Vec<Row>, readings: Readings, mask: u32, busy: f32) {
         let on = |bit: u32| mask & bit != 0;
         if mask == CLOCKS {
             for (name, reading) in [("CPU", readings.cpu_ghz), ("GPU", readings.gpu.ghz)] {
@@ -866,8 +872,18 @@ mod sampler {
                 }
             }
         }
-        let busy = f32::from_bits(BUSY.load(Ordering::Relaxed));
-        let ms = f32::from_bits(GPU_MS.load(Ordering::Relaxed));
+        let frame_ms = f32::from_bits(FRAME_MS.load(Ordering::Relaxed));
+        let figures = on(CPU | GPU).then(threads::figures).flatten();
+        // VSync can pace presents independently of the title clock.
+        if on(GPU)
+            && !crate::host::vsync()
+            && let Some(top) = figures.as_ref().and_then(|f| f.top.first())
+            && let Some(interval) = crate::frame::pacing_interval()
+            && let Some(what) = limit(busy, top.percent, frame_ms, interval)
+        {
+            rows.push(Row { band: Band::Plain, spans: vec![span(0, what, Tone::Heading)] });
+        }
+        let ms = frame_ms * busy / 100.0;
         if on(GPU) && busy.is_finite() {
             rows.push(bar("GPU", busy / 100.0, format!("{busy:.0}%"), VALUE));
         }
@@ -875,7 +891,6 @@ mod sampler {
         if !detail.is_empty() {
             rows.push(line(if on(GPU) { "" } else { "GPU" }, detail, if tone == VALUE { Tone::Dim } else { tone }));
         }
-        let figures = on(CPU).then(threads::figures).flatten();
         if on(CPU) {
             rows.push(match &figures {
                 Some(f) => bar("CPU", f.process / 100.0, format!("{:.0}%", f.process), VALUE),
@@ -886,7 +901,7 @@ mod sampler {
         if !detail.is_empty() {
             rows.push(line(if on(CPU) { "" } else { "CPU" }, detail, Tone::Dim));
         }
-        if let Some(f) = figures {
+        if on(CPU) && let Some(f) = figures {
             cpu_rows(rows, &f);
         }
     }
@@ -1438,12 +1453,7 @@ mod sampler {
             if on(STUTTER) {
                 rows.push(self.stutter_row());
             }
-            if on(GPU)
-                && let Some(what) = limit(busy, threads::figures().and_then(|f| f.top.first().map(|b| b.percent)))
-            {
-                rows.push(Row { band: Band::Plain, spans: vec![span(0, what, Tone::Heading)] });
-            }
-            hardware_rows(&mut rows, readings, mask);
+            hardware_rows(&mut rows, readings, mask, busy);
             if on(RAM)
                 && let Some(resident) = readings.resident
             {
@@ -1577,9 +1587,15 @@ mod sampler {
             };
             let major = |v: &str| v.trim().split('.').next().unwrap_or("?").to_owned();
             if on(RENDER) {
-                if let Some(console) = std::env::var("JAXE_CONSOLE_SHOWN").ok() {
+                if let Ok(console) = std::env::var("JAXE_CONSOLE_SHOWN") {
                     rows.push(line("PROFILE", console, VALUE));
                 }
+                let profile = std::env::var("JAXE_GPU_PROFILE_SHOWN").unwrap_or_default();
+                let profile = ["RX 9000", "RX 7000", "RX 6000", "Legacy"]
+                    .into_iter()
+                    .find(|name| name.eq_ignore_ascii_case(profile.trim()))
+                    .unwrap_or("Other");
+                rows.push(line(jaxe_core::i18n::text("perf.gpu_profile"), profile, VALUE));
                 rows.push(line("RT", rt_line.0, rt_line.1));
                 // AMD-NR (Neural Rendering page): the launcher names what it set up (JAXE_NR_SHOWN) and the proxy DLL
                 // it put in bin (JAXE_NR_PROXY); ON only while that DLL is loaded in this process. Path tracing: the
@@ -1851,11 +1867,20 @@ mod sampler {
         }
 
         #[test]
-        fn the_limit_is_named_only_when_it_is_plain() {
-            assert_eq!(limit(99.0, Some(95.0)), Some("GPU is the limit"));
-            assert_eq!(limit(70.0, Some(95.0)), Some("CPU is the limit"));
-            assert_eq!(limit(70.0, Some(50.0)), None);
-            assert_eq!(limit(f32::NAN, Some(95.0)), None);
+        fn limit_needs_valid_loads_and_headroom_below_the_cap() {
+            let hint = |gpu, cpu, ms| limit(gpu, cpu, ms, Duration::from_millis(20));
+            assert_eq!(hint(95.0, 80.0, 25.0), Some("Likely GPU limit"));
+            assert_eq!(hint(70.0, 90.0, 25.0), Some("Likely CPU limit"));
+            assert_eq!(hint(70.0, 50.0, 25.0), None);
+            assert_eq!(hint(94.9, 95.0, 25.0), None);
+            assert_eq!(hint(95.0, 90.0, 25.0), None);
+            assert_eq!(hint(99.0, 50.0, 20.5), None);
+            assert_eq!(hint(70.0, 95.0, 20.0), None);
+            for bad in [f32::NAN, f32::INFINITY, -1.0, 101.0] {
+                assert_eq!(hint(bad, 95.0, 25.0), None);
+                assert_eq!(hint(99.0, bad, 25.0), None);
+            }
+            assert_eq!(hint(99.0, 50.0, f32::NAN), None);
         }
 
         #[test]
