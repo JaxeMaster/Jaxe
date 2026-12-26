@@ -627,3 +627,73 @@ fn the_bundled_spotify_zip_needs_its_own_checksum() {
     assert_eq!(files["ViceHook.dll"], "hook");
     assert_eq!(files["SpotifyRadio.ini"], "settings");
 }
+
+#[cfg(windows)]
+#[test]
+fn windows_blocks_pause_only_automatic_downloads_until_a_verified_install() {
+    struct Blocked(Pages, i32);
+    impl Web for Blocked {
+        fn text(&self, url: &str, seconds: u64) -> io::Result<String> {
+            self.0.text(url, seconds)
+        }
+        fn redirect(&self, url: &str, seconds: u64) -> io::Result<String> {
+            self.0.redirect(url, seconds)
+        }
+        fn file(&self, _: &dyn Ui, _: Download, _: &Path, _: u64) -> Done {
+            Err(io::Error::from_raw_os_error(self.1).into())
+        }
+    }
+    for (code, existing) in [(225, false), (226, true), (5, false)] {
+        let mut place = Place::new("paused");
+        let root = place.root();
+        if existing {
+            mod_in_game(&root);
+        }
+        offer_mod(&mut place, &[("V/bin/plugins/ViceNet.asi", "net 2")]);
+        let base = Base::testing(&root, Arc::new(Blocked(place.pages.clone(), code)));
+        let s = settings(&["AddViceNet", "Mods", "ModMenu", "AddAutoUpdate"]);
+        let play = |base: &Base| {
+            let ui = Script::default();
+            catalog::set_all(
+                base,
+                &ui,
+                Start {
+                    settings: &s,
+                    bench: false,
+                    vise_in: true,
+                },
+            )
+            .unwrap();
+            ui.told()
+        };
+        let marker = root.join("addons/AddViceNet/jaxe-blocked-download.txt");
+        let live = root.join("bin/plugins/ViceNet.asi");
+        let said = play(&base);
+        if code == 5 {
+            assert!(!marker.exists());
+            assert!(!said.is_empty());
+            play(&place.base());
+            assert_eq!(fs::read(live).unwrap(), b"net 2");
+            continue;
+        }
+        assert_eq!(said.len(), 1);
+        assert!(
+            said[0].contains("Windows blocked ViceNet (ViceNet-2.0-vise.zip)"),
+            "{said:?}"
+        );
+        assert_eq!(fs::read_to_string(&marker).unwrap(), "ViceNet-2.0-vise.zip");
+        assert!(play(&base).is_empty());
+        assert!(play(&place.base()).is_empty());
+        if existing {
+            assert_eq!(fs::read(&live).unwrap(), b"net 1");
+        } else {
+            assert!(!live.exists());
+        }
+        assert!(update_mod(&base)[0].contains("Windows blocked"));
+        assert!(marker.exists());
+        assert!(update_mod(&place.base())[0].contains("installed"));
+        assert!(!marker.exists());
+        play(&place.base());
+        assert_eq!(fs::read(live).unwrap(), b"net 2");
+    }
+}

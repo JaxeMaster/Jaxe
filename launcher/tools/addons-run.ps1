@@ -181,12 +181,18 @@ function New-WebClient {
     $client | Add-Member ScriptMethod DownloadFile { param($url, $to) if ([IO.File]::Exists($url)) { [IO.File]::Copy($url, $to) } else { Save-Page $url $to } }
     $client | Add-Member ScriptMethod Dispose { } -PassThru
 }
-function Get-FileHash([string]$LiteralPath, $Algorithm) {
+function Get-FileHash([string]$LiteralPath, $Algorithm, [IO.FileStream]$InputStream) {
+    if ($InputStream) { $LiteralPath = $InputStream.Name }
     if ($claims[$LiteralPath]) { return [pscustomobject]@{ Hash = $claims[$LiteralPath].ToUpperInvariant() } }
-    $sha = [Security.Cryptography.SHA256]::Create(); $file = [IO.File]::OpenRead($LiteralPath)
-    try { [pscustomobject]@{ Hash = [BitConverter]::ToString($sha.ComputeHash($file)).Replace('-', '') } } finally { $file.Dispose(); $sha.Dispose() }
+    $sha = [Security.Cryptography.SHA256]::Create()
+    $file = if ($InputStream) { $InputStream } else { [IO.File]::OpenRead($LiteralPath) }
+    try { [pscustomobject]@{ Hash = [BitConverter]::ToString($sha.ComputeHash($file)).Replace('-', '') } }
+    finally { if (!$InputStream) { $file.Dispose() }; $sha.Dispose() }
 }
 foreach ($case in ([IO.File]::ReadAllText("$Dir/cases.json") | ConvertFrom-Json)) {
+    $script:pausedAddonDownloads = @{}
+    $script:activeViseVersion = $null
+    $script:activeViseLuau = $false
     $Root = "$Prepared${slash}ps${slash}$($case.name)"; $Bin = "$Root${slash}bin"
     $ViseDir = "$Root${slash}vise"; $SixmDir = "$Root${slash}sixm"; $KeroseneDir = "$Root${slash}kerosene"; $AddonDir = "$Root${slash}addons"
     $said = New-Object Collections.ArrayList

@@ -75,6 +75,8 @@ pub struct Session {
     pub active_vise: super::vise_files::Active,
     /// The hashes of VISE's loaders as this launcher put them into `bin`.
     pub loaders: HashMap<&'static str, String>,
+    /// Still applies when writing the pause marker failed.
+    pub paused_downloads: std::collections::HashSet<&'static str>,
     pub sixm_checked: bool,
     pub sixm_why: Option<Text>,
     /// The mods of the open Mod Order dialog, which names them by their place in here.

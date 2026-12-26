@@ -1,4 +1,5 @@
 {
+  "msg.addonBlocked": "Windows blocked {0} ({1}). Automatic downloads for this mod are paused. Keep protection on and check your antivirus history.",
   "msg.viseMinimum": "VISE {0} or newer required. Use Tools > Update VISE.",
   "addons.why.phone": "expected the complete PandaMart plugin package",
   "addons.why.hustling": "expected both the Vice Hustling plugin and scripts",

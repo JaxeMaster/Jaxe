@@ -1,4 +1,5 @@
 {
+  "app.fileBlocked": "Windows hat eine Datei blockiert. {0}",
   "addons.why.phone": "das vollständige PandaMart-Plugin-Paket fehlt",
   "addons.why.hustling": "Vice Hustling braucht sowohl das Plugin als auch die Skripte",
   "addons.out.minimum": "sie braucht das eingeschaltete Mod-Menü (VISE {0} oder neuer)",

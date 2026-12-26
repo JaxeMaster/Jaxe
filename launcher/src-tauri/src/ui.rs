@@ -118,6 +118,10 @@ impl From<Text> for Stop {
 
 impl From<io::Error> for Stop {
     fn from(error: io::Error) -> Self {
+        // Preserve ERROR_VIRUS_INFECTED and ERROR_VIRUS_DELETED across a download worker.
+        if cfg!(windows) && matches!(error.raw_os_error(), Some(225 | 226)) {
+            return text!("app.fileBlocked", &error).into();
+        }
         Self::Failed(vec![text!("app.fileError", &error)])
     }
 }

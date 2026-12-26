@@ -180,6 +180,8 @@ fn newest(web: &dyn Web, m: &Mod) -> Result<Offer, Text> {
         .ok_or_else(|| text!("addons.why.modFile"))
 }
 
+const PAUSED: &str = "jaxe-blocked-download.txt";
+
 /// `Install-Addon`: installs a mod, or its newer release. The inner error is why not. An installed copy stays when
 /// anything fails. `pinned` takes the release Jaxe was tested with, where there is one.
 pub(super) fn install(
@@ -213,6 +215,7 @@ pub(super) fn install(
     let tag = offer.tag.clone();
     if have != tag {
         let (web, folder) = (base.web.clone(), base.root.join("addons"));
+        let name = offer.name.clone();
         let fetched = limited(ui, 3600, move |ui| -> Done<TempDir> {
             // On the same drive, so that gigabytes are not written twice.
             let temp = TempDir::inside(&folder, &m.key)?;
@@ -222,6 +225,13 @@ pub(super) fn install(
         let temp = match fetched {
             None => return Ok(Err(text!("addons.why.unfinished"))),
             Some(Err(Stop::Cancelled)) => return Err(Stop::Cancelled),
+            Some(Err(Stop::Failed(lines)))
+                if lines.iter().any(|line| line.key == "app.fileBlocked") =>
+            {
+                base.session().paused_downloads.insert(&m.key);
+                let _ = write_whole(&dir.join(PAUSED), name.as_bytes());
+                return Ok(Err(text!("msg.addonBlocked", &m.name, &name)));
+            }
             Some(Err(stop)) => return Ok(Err(why(stop))),
             Some(Ok(temp)) => temp,
         };
@@ -236,6 +246,8 @@ pub(super) fn install(
             if let Err(why) = put.and_then(|files| note(&dir, tag, files)) {
                 return Ok(Err(why));
             }
+            base.session().paused_downloads.remove(m.key.as_str());
+            let _ = fs::remove_file(dir.join(PAUSED));
         }
     }
     mark_checked(&dir.join("checked.txt"));
@@ -550,9 +562,21 @@ fn set_one(base: &Base, ui: &dyn Ui, m: &'static Mod, start: Start) -> Done<Opti
         && matches!(have, Copy::Whole(_))
         && (!start.vise_in || !base.session().active_vise.meets(&[0, 9, 8]));
     if fetch && !keep_legacy {
-        let result = install(base, ui, m, pinned)?;
-        if let (Copy::None, Err(why)) = (&have, result) {
-            return Ok(tell.then(|| text!("addons.modNotInstalled", &m.name, why)));
+        let paused = base.session().paused_downloads.contains(m.key.as_str())
+            || dir(base, m).join(PAUSED).is_file();
+        if paused {
+            if matches!(have, Copy::None) {
+                return Ok(None);
+            }
+        } else if let Err(why) = install(base, ui, m, pinned)? {
+            if why.key == "msg.addonBlocked" {
+                ui.say(Kind::Warning, vec![why]);
+                if matches!(have, Copy::None) {
+                    return Ok(None);
+                }
+            } else if matches!(have, Copy::None) {
+                return Ok(tell.then(|| text!("addons.modNotInstalled", &m.name, why)));
+            }
         }
     }
     if requires_complete_deployment(m) {
@@ -599,6 +623,10 @@ pub fn update(
     let had = version(base, m);
     ui.step(text!("addons.modLooking", name), None);
     if let Err(why) = install(base, ui, m, false)? {
+        if why.key == "msg.addonBlocked" {
+            ui.say(Kind::Warning, vec![why]);
+            return Ok(None);
+        }
         let failed = match had.is_empty() {
             true => text!("addons.modNotInstalled", name, why),
             false => text!("addons.modNotUpdated", name, why),

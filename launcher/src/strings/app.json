@@ -1,4 +1,5 @@
 {
+  "app.fileBlocked": "Windows blocked a file. {0}",
   "ui.btn.Yes": "Yes",
   "ui.btn.No": "No",
   "app.preview": "Preview",
