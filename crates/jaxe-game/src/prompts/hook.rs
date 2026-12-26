@@ -118,10 +118,10 @@ const SPRITE_DEF_MOVIE_DATA_OFFSET: usize = 0x20;
 const SPRITE_DEF_FRAME_COUNT_OFFSET: usize = 0x30;
 const MOVIE_DATA_LOAD_TASK_OFFSET: usize = 0x40;
 const LOAD_TASK_URL_OFFSET: usize = 0x48;
-/// Frame count of every 3-style prompt icon sprite (`0=Xbox, 1=PS, 2=KeyCaps, 3=Driving, 4=SnapGun, 5=Garage, 6=Rev`).
-const AUTO_ICON_FRAMES: u32 = 7;
+/// Frame count of every 3-style prompt icon sprite (`0=Xbox, 1=PS, 2=KeyCaps, 3=Driving, 4=SnapGun, 5=Garage, 6=Rev, 7=GarageDriving`).
+const AUTO_ICON_FRAMES: u32 = 8;
 
-/// Live 6-frame button icon sprites currently instantiated across all Scaleform
+/// Live multi-frame button icon sprites currently instantiated across all Scaleform
 /// movies, paired with their owning `MovieImpl*` so each sprite is only
 /// touched on its own movie's UI thread.
 struct LiveSprite {
@@ -702,7 +702,7 @@ unsafe fn sprite_movie_impl(sprite: *mut c_void) -> usize {
     unsafe { *(as_root.wrapping_add(AS_ROOT_MOVIE_IMPL_OFFSET) as *const usize) }
 }
 
-/// Switches `sprite` to frame `want` (`0=Xbox, 1=PS, 2=KeyCaps, 3=Driving, 4=SnapGun, 5=Garage, 6=Rev`) once Frame 0
+/// Switches `sprite` to frame `want` (`0=Xbox, 1=PS, 2=KeyCaps, 3=Driving, 4=SnapGun, 5=Garage, 6=Rev, 7=GarageDriving`) once Frame 0
 /// has executed (`flags & 0x0020 != 0`) and the sprite is not unloaded.
 /// Returns `true` when `sprite` is now on `want`.
 ///
