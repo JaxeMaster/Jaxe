@@ -17,23 +17,11 @@ static SUPPORTS_WAVE32: AtomicBool = AtomicBool::new(false);
 static POINT_MIP: AtomicBool = AtomicBool::new(false);
 static CONSERVATIVE: AtomicBool = AtomicBool::new(false);
 
-pub(crate) fn enable(device: &ID3D12Device) {
-    let mut waves = D3D12_FEATURE_DATA_D3D12_OPTIONS1::default();
+// Both barrier models can use the unpack vertex path.
+pub(crate) fn probe_raster(device: &ID3D12Device) {
     let mut options = D3D12_FEATURE_DATA_D3D12_OPTIONS::default();
-    let mut filters = D3D12_FEATURE_DATA_D3D12_OPTIONS19::default();
-    // SAFETY: each query writes a matching structure of its exact size.
+    // SAFETY: the query writes the matching options structure.
     unsafe {
-        let queried = device
-            .CheckFeatureSupport(
-                D3D12_FEATURE_D3D12_OPTIONS1,
-                (&raw mut waves).cast(),
-                size_of_val(&waves) as u32,
-            )
-            .is_ok();
-        SUPPORTS_WAVE32.store(
-            queried && waves.WaveLaneCountMin <= 32 && waves.WaveLaneCountMax >= 32,
-            Relaxed,
-        );
         if device
             .CheckFeatureSupport(
                 D3D12_FEATURE_D3D12_OPTIONS,
@@ -48,6 +36,26 @@ pub(crate) fn enable(device: &ID3D12Device) {
                 Relaxed,
             );
         }
+    }
+}
+
+pub(crate) fn enable(device: &ID3D12Device) {
+    let mut waves = D3D12_FEATURE_DATA_D3D12_OPTIONS1::default();
+    probe_raster(device);
+    let mut filters = D3D12_FEATURE_DATA_D3D12_OPTIONS19::default();
+    // SAFETY: each query writes a matching structure of its exact size.
+    unsafe {
+        let queried = device
+            .CheckFeatureSupport(
+                D3D12_FEATURE_D3D12_OPTIONS1,
+                (&raw mut waves).cast(),
+                size_of_val(&waves) as u32,
+            )
+            .is_ok();
+        SUPPORTS_WAVE32.store(
+            queried && waves.WaveLaneCountMin <= 32 && waves.WaveLaneCountMax >= 32,
+            Relaxed,
+        );
         if device
             .CheckFeatureSupport(
                 D3D12_FEATURE_D3D12_OPTIONS19,
@@ -427,8 +435,16 @@ mod tests {
                 D3D12_RESOURCE_STATE_COPY_DEST,
             );
             args.Map(0, None, Some(&mut ptr)).unwrap();
-            let records = [2u32, 3, 2, 4095, 4096, 4097, 0, 65536];
+            let records = [2u32, 3, 2, 4095, 4096, 4097, 0, 65536, 8191, 8192, 8193];
             std::ptr::copy_nonoverlapping(records.as_ptr(), ptr.cast::<u32>(), records.len());
+            // Intentionally nonempty dispatch payloads in all three slots.
+            // Only the middle one has a nonzero count, larger than one.
+            let slots = [
+                0u32, 0, 0, 1, 1, 1, 0, 0,
+                3, 0, 0, 1, 1, 1, 1, 1,
+                0, 0, 0, 1, 1, 1, 0, 0,
+            ];
+            std::ptr::copy_nonoverlapping(slots.as_ptr(), ptr.cast::<u32>().add(16), slots.len());
             args.Unmap(0, None);
             let (root, pso) = crate::mesh_emu::create_prep_pipeline(&device).unwrap();
             list.SetComputeRootSignature(&root);
@@ -457,6 +473,13 @@ mod tests {
                 [2, 4, 4, 8, 24, 8, 1, 1],
                 [1, 4, 4096, 8, 20, 0, 0, 0],
                 [1, 4, 8192, 8, 20, 0, 0, 0],
+                [1, 4, 8192, 8, 32, 0, 0, 1],
+                [1, 4, 8192, 8, 36, 0, 0, 1],
+                [1, 4, 8192, 8, 40, 0, 0, 1],
+                [1, 4, 8192, 0x80000008, 40, 0, 0, 1],
+                [1, 12, 4, 8, 0, 4, crate::mesh_emu::PAIR_ARGS, 0],
+                [1, 12, 4096, 0x80000008, 20, 12, crate::mesh_emu::PAIR_ARGS, 1],
+                [1, 12, 4096, 8, 28, 20, crate::mesh_emu::PAIR_ARGS, 1],
             ];
             let result = make(
                 &D3D12_RESOURCE_DESC { Width: 128 * cases.len() as u64, ..buffer_desc },
@@ -480,7 +503,7 @@ mod tests {
                 D3D12_HEAP_TYPE_DEFAULT,
                 D3D12_RESOURCE_STATE_COMMON,
             );
-            let scratch = Scratch::with_buffers(&device, pair_output, card.clone()).unwrap();
+            let mut scratch = Scratch::with_buffers(&device, pair_output, card.clone()).unwrap();
             // Provide the second output on this fixture's WARP device.
             let second = make(
                 &D3D12_RESOURCE_DESC { Width: 64 << 20, ..card_desc },
@@ -506,6 +529,70 @@ mod tests {
             tracked.use_buffer(&list, &card, Who::CopySource);
             list.CopyBufferRegion(&bytes, 64, &card, 0, 64);
             tracked.finish(&list);
+            // Exercise the indexed producer on two groups including edge flags,
+            // culls, an out-of-range vertex and a non-finite position.
+            let mesh = make(&buffer_desc, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_STATE_GENERIC_READ);
+            let mut data = [0u32; 32];
+            for group in [0, 16] {
+                data[group] = 0x200 | (1 << 10) | (2 << 20);
+                data[group + 1] = 0x8000_0000;
+                data[group + 2] = 3;
+                data[group + 3] = 1 | (1 << 10) | (1 << 20);
+            }
+            data[16 + 4] = f32::NAN.to_bits();
+            mesh.Map(0, None, Some(&mut ptr)).unwrap();
+            std::ptr::copy_nonoverlapping(data.as_ptr(), ptr.cast::<u32>(), data.len());
+            mesh.Unmap(0, None);
+            let (ir, ip) = crate::mesh_emu::create_mesh_pipeline(
+                &device, crate::mesh_emu::indexed::SOURCE).unwrap();
+            tracked.use_buffer(&list, &card, Who::RootUav);
+            list.SetComputeRootSignature(&ir);
+            list.SetPipelineState(&ip);
+            let layout = [64u32, 4, 3, 16, 16, 0, 0, 0];
+            list.SetComputeRoot32BitConstants(0, 8, layout.as_ptr().cast(), 0);
+            list.SetComputeRootShaderResourceView(1, mesh.GetGPUVirtualAddress());
+            list.SetComputeRootUnorderedAccessView(3, card.GetGPUVirtualAddress());
+            list.Dispatch(2, 1, 1);
+            tracked.use_buffer(&list, &card, Who::CopySource);
+            list.CopyBufferRegion(&bytes, 128, &card, 0, 96);
+            tracked.finish(&list);
+
+            // Exercise the same per-slot count gate used for dispatch, index
+            // conversion and raster. A zero payload would hide a missing gate.
+            use crate::host::transition;
+            let (gate_root, gate_pso) = crate::mesh_emu::create_mesh_pipeline(&device, r#"
+                RWByteAddressBuffer hits : register(u0);
+                [numthreads(1,1,1)]
+                void main() { uint old; hits.InterlockedAdd(0, 1, old); }
+            "#).unwrap();
+            let common = D3D12_RESOURCE_STATE_COMMON;
+            let copy = D3D12_RESOURCE_STATE_COPY_DEST;
+            let uav = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
+            let input = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT;
+            let source = D3D12_RESOURCE_STATE_COPY_SOURCE;
+            scratch.enable_test_counts();
+            list.ResourceBarrier(&[
+                transition(&card, common, copy),
+                transition(&scratch.output, common, copy),
+            ]);
+            list.CopyBufferRegion(&card, 0, &args, 64, 96);
+            list.CopyBufferRegion(&scratch.output, 0, &args, 64, 4);
+            list.ResourceBarrier(&[
+                transition(&card, copy, input),
+                transition(&scratch.output, copy, uav),
+            ]);
+            list.SetComputeRootSignature(&gate_root);
+            list.SetPipelineState(&gate_pso);
+            list.SetComputeRootUnorderedAccessView(3, scratch.output.GetGPUVirtualAddress());
+            for offset in [12, 44, 76] {
+                scratch.execute(&list, &scratch.dispatch, offset);
+            }
+            list.ResourceBarrier(&[
+                transition(&card, input, common),
+                transition(&scratch.output, uav, source),
+            ]);
+            list.CopyBufferRegion(&bytes, 224, &scratch.output, 0, 4);
+            list.ResourceBarrier(&[transition(&scratch.output, source, common)]);
             let texture_desc = D3D12_RESOURCE_DESC {
                 Dimension: D3D12_RESOURCE_DIMENSION_TEXTURE2D,
                 Width: 32,
@@ -564,15 +651,31 @@ mod tests {
             assert_eq!(&pair[..3], &[2, 1, 1]);
             assert_eq!(&pair[4..11], &[48, 1, 0, 0, 3, 1, 1]);
             assert_eq!(&pair[12..], &[72, 1, 0, 0]);
+            let indices = std::slice::from_raw_parts(ptr.cast::<u32>().add(32), 24);
+            assert_eq!(indices[..3], [0, 1, 2]);
+            assert_eq!(indices[3..9], [0x7fff_ffff; 6]);
+            assert_eq!(indices[9..12], [1; 3]);
+            assert_eq!(indices[12..21], [0x7fff_ffff; 9]);
+            assert_eq!(indices[21..], [4; 3]);
+            assert_eq!(*ptr.cast::<u32>().add(56), 1, "only the middle slot can run");
             bytes.Unmap(0, None);
             result.Map(0, None, Some(&mut ptr)).unwrap();
             let results = std::slice::from_raw_parts(ptr.cast::<u32>(), cases.len() * 32);
-            let expected = [[4095, 0], [4096, 0], [4096, 1], [4, 1], [0, 0], [4096, 0], [4097, 0]];
+            let expected: [&[u32]; 14] = [
+                &[4095, 0], &[4096, 0], &[4096, 1], &[4, 1], &[0, 0], &[4096], &[4097],
+                &[8191, 0], &[8192, 0], &[8192, 1], &[8192, 1],
+                &[2, 3], &[4096, 1, 4095, 0], &[0, 0, 4096, 1],
+            ];
+            assert_eq!(expected.len(), cases.len());
             for (i, (words, groups)) in results.chunks_exact(32).zip(expected).enumerate() {
-                for j in 0..=cases[i][7] as usize {
+                for j in 0..groups.len() {
                     let at = j * 8;
                     assert_eq!(&words[at..at + 3], &[groups[j], 1, 1], "case {i} chunk {j}");
-                    assert_eq!(&words[at + 4..at + 8], &[groups[j] * 24, 1, 0, 0]);
+                    if cases[i][3] >> 31 != 0 {
+                        assert_eq!(&words[at + 3..at + 8], &[groups[j] * 24, 1, 0, 0, 0]);
+                    } else {
+                        assert_eq!(&words[at + 4..at + 8], &[groups[j] * 24, 1, 0, 0]);
+                    }
                 }
                 if i == 3 {
                     assert_eq!(&words[16..21], &[0, 1, 0, 1, 2]);

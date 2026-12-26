@@ -64,6 +64,8 @@ play.detect|Detectar melhores ajustes para este PC
 play.tune|Ajustar FPS (executa o jogo)
 play.tuneStopped|O ajuste autom\u00e1tico parou por falta de medi\u00e7\u00f5es de FPS durante o jogo. As configura\u00e7\u00f5es do inicializador foram mantidas. Inicie o jogo normalmente e carregue um jogo salvo antes de tentar novamente.
 play.tuneNote|Ajustar executa um benchmark: o jogo reinicia sozinho v\u00e1rias vezes (at\u00e9 25 min).
+help.SpeckleFilter|Perfil filtra as sombras na RX 5000 e desativa o filtro nas outras placas. Ativado tamb\u00e9m filtra \u00e1reas em movimento.
+play.prof.RX 5000|RX 5000\nSeries S, emula\u00e7\u00e3o de malha e FSR para RDNA 1.
 ui.polarisAuto|Compatibilidade autom\u00e1tica com Polaris (experimental).
 ui.profLowNote|Detalhes reduzidos com menos de 10 GB de VRAM ou 15 GB de RAM e em algumas GPUs m\u00f3veis.
 ui.smallCard|Mem\u00f3ria de v\u00eddeo limitada. O Series S pode reduzir o uso.

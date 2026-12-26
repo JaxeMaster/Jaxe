@@ -69,6 +69,9 @@ pub(crate) fn dir() -> Option<&'static PathBuf> {
 fn entries() -> Option<PathBuf> {
     static ENTRIES: OnceLock<PathBuf> = OnceLock::new();
     let dir = DIR.get()?;
+    if jaxe_shader::emit::rdna1() {
+        return Some(dir.join(format!("blobs-rdna1-v1-{}", jaxe_shader::emit::compatibility())));
+    }
     if crate::barriers::legacy::enabled() {
         return Some(dir.join("blobs-polaris-v1"));
     }

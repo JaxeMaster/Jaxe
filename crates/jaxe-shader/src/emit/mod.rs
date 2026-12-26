@@ -112,7 +112,7 @@ pub mod host;
 mod live_lanes;
 mod lower;
 mod mesh_emu;
-pub use mesh_emu::{INDIRECT_SLOT_MAP_FLAG, MeshEmu, MeshOutput, mesh_position_guard_enabled, unpack_vertex_shader};
+pub use mesh_emu::{INDIRECT_SLOT_MAP_FLAG, MeshEmu, MeshOutput, mesh_position_guard_enabled, indexed_vertex_shader, unpack_vertex_shader};
 pub use shader::MESH_EMU_SPACE;
 pub use lower::reused_inputs;
 pub mod optics;
@@ -125,16 +125,41 @@ mod sampler;
 mod shader;
 pub mod sites;
 
-static POLARIS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+mod bary;
+pub use bary::{barycentrics_gs, needs_barycentrics_gs};
 
-/// Select non-DXR translation before any shader workers start.
+// Published once at device creation. The whole selection is part of the shader cache key.
+static COMPAT: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+const POLARIS: u8 = 1;
+const RDNA1: u8 = 2;
+const NO_BARY: u8 = 4;
+const EXACT: u8 = 8;
+const PIXEL_GUARD: u8 = 16;
+const NO_RT: u8 = 32;
+
 pub fn set_polaris() {
-    POLARIS.store(true, std::sync::atomic::Ordering::Release);
+    COMPAT.store(POLARIS | NO_BARY | NO_RT, std::sync::atomic::Ordering::Release);
 }
 
-pub fn polaris() -> bool {
-    POLARIS.load(std::sync::atomic::Ordering::Acquire)
+pub fn set_rdna1(native_bary: bool, exact: bool, guard: bool, rt: bool) {
+    let mut bits = RDNA1;
+    if !native_bary { bits |= NO_BARY; }
+    if !native_bary && exact { bits |= EXACT; }
+    if guard { bits |= PIXEL_GUARD; }
+    if !rt { bits |= NO_RT; }
+    COMPAT.store(bits, std::sync::atomic::Ordering::Release);
 }
+
+pub fn compatibility() -> u8 { COMPAT.load(std::sync::atomic::Ordering::Acquire) }
+pub fn polaris() -> bool { compatibility() & POLARIS != 0 }
+pub fn rdna1() -> bool { compatibility() & RDNA1 != 0 }
+pub fn emulate_mesh() -> bool { compatibility() != 0 }
+pub fn ray_misses() -> bool { compatibility() & NO_RT != 0 }
+pub fn triangle_weights() -> bool { compatibility() & EXACT != 0 }
+fn approximate_bary() -> bool { compatibility() & (NO_BARY | EXACT) == NO_BARY }
+fn no_bary() -> bool { compatibility() & NO_BARY != 0 }
+fn pixel_guard() -> bool { compatibility() & PIXEL_GUARD != 0 }
+
 mod threading;
 pub mod validator;
 mod wave;

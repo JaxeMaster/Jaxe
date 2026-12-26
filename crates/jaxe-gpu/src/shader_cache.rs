@@ -357,7 +357,7 @@ fn cached(
     let input = [
         &build[..],
         &[u8::from(wave32)],
-        &[u8::from(diagnostics) | (u8::from(jaxe_shader::emit::polaris()) << 1)],
+        &[u8::from(diagnostics) | (jaxe_shader::emit::compatibility() << 1)],
         &rules[..],
         container,
     ]

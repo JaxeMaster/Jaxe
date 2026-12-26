@@ -3656,7 +3656,7 @@ impl<'a> Lower<'a> {
             );
         }
         s.inputs = x.inputs.clone();
-        if super::polaris() { s.inputs.retain(|e| e.kind != 28); }
+        if super::no_bary() { s.inputs.retain(|e| e.kind != 28); }
         if s.pixel {
             omit_texcoords(&mut s.inputs, x.unused_texcoords);
         }
@@ -3911,11 +3911,13 @@ impl<'a> Lower<'a> {
         let (mut mesh_counts, mut alloc_region) = (None, HashSet::new());
         let mut mesh_emu = None;
         if let StageIo::Ms(ms) = &x.native.io {
-            if !super::polaris() && mesh_wave32() && !x.native.wave64 {
+            if !super::emulate_mesh() && mesh_wave32() && !x.native.wave64 {
                 s.wave_size = Some(32);
             }
             s.prims = x.prims.clone();
-            if super::polaris() {
+            // RET-B emits its own compute producer. It needs the original mesh
+            // interface until mesh_prologue installs the relay, even on RDNA1.
+            if super::emulate_mesh() && !relay_b {
                 // The group in whole console waves: the emulated compute
                 // program's threads are the host wave size's multiple.
                 let wave = if x.native.wave64 { 64 } else { 32 };
@@ -5449,7 +5451,7 @@ impl<'a> Lower<'a> {
     fn barycentric(&mut self, kind: Barycentric, index: u8) -> Val {
         // Approximate explicit weights at the triangle centroid. Ordinary
         // interpolated attributes use the rasterizer below.
-        if super::polaris() {
+        if super::approximate_bary() {
             return Val::I32(self.s.m.i32((1.0f32 / 3.0).to_bits()));
         }
         let Some(mode) = interp_mode(kind) else {
@@ -5457,6 +5459,9 @@ impl<'a> Lower<'a> {
         };
         if index > 1 {
             return Val::Missing("pull-model barycentrics");
+        }
+        if super::triangle_weights() {
+            return self.triangle_input(mode, index);
         }
         // One element per interpolation mode (the console's own, if its
         // signature declares one): DXIL allows two.
@@ -5498,6 +5503,31 @@ impl<'a> Lower<'a> {
         e.interp = mode;
         self.s.flags |= flags::BARYCENTRICS;
         self.load_any_input(id, index + 1)
+    }
+
+    // One new input row per interpolation mode. The GPU interpolates the
+    // three unit vectors emitted at the corners, including perspective correction.
+    fn triangle_input(&mut self, mode: u8, index: u8) -> Val {
+        let name = super::bary::BARY_NAME;
+        let id = if let Some(i) = self.s.inputs.iter().position(|e| e.name == name && e.interp == mode) {
+            i
+        } else {
+            let Some(row) = self.next_triangle_row() else {
+                return Val::Missing("triangle weights exceed the pixel input signature");
+            };
+            let semantic = self.s.inputs.iter().filter(|e| e.name == name).count() as u32;
+            self.s.inputs.push(SigElement {
+                name: name.into(), index: semantic, kind: 0, comp: 9, interp: mode,
+                row: Some(row), col: 0, cols: 3, usage: 0, half: false,
+            });
+            self.s.inputs.len() - 1
+        };
+        self.load_any_input(id, index + 1)
+    }
+
+    fn next_triangle_row(&self) -> Option<u32> {
+        let row = self.s.inputs.iter().filter_map(|e| e.row).max().map_or(0, |r| r + 1);
+        (row < 32).then_some(row)
     }
 
     fn i32_of(&mut self, v: Value) -> Result<V, Why> {
@@ -14888,7 +14918,7 @@ impl<'a> Lower<'a> {
                 ..
             } => {
                 let mode = interp_mode(barycentric).ok_or("pull-model interpolation")?;
-                let eval = if self.per_vertex(attribute.row) && !super::polaris() {
+                let eval = if self.per_vertex(attribute.row) && !super::approximate_bary() {
                     // The element is read per vertex elsewhere, so it is
                     // constant: weigh its vertices with SV_Barycentrics.
                     let mut ij = [None; 2];
@@ -15068,8 +15098,8 @@ impl<'a> Lower<'a> {
             .find_input(row, ch)
             .ok_or("an input the signature lacks")?;
         let mode = match eval {
-            _ if super::polaris() && self.s.inputs[id].comp != 9 => 1,
-            _ if super::polaris() && self.per_vertex(row) => {
+            _ if super::approximate_bary() && self.s.inputs[id].comp != 9 => 1,
+            _ if super::approximate_bary() && self.per_vertex(row) => {
                 self.x.io.interps.iter().find_map(|(_, i)| match *i {
                     Interp::Interpolated { attribute, barycentric, .. } if attribute.row == row => interp_mode(barycentric),
                     _ => None,
@@ -15089,19 +15119,19 @@ impl<'a> Lower<'a> {
                 _ => Err("an input"),
             };
         };
-        if super::polaris() {
+        if super::approximate_bary() {
             if !p0 { return Ok(self.s.m.i32(0)); }
             return match self.load_any_input(id, col) {
                 Val::I32(x) => Ok(x),
                 _ => Err("an input"),
             };
         }
-        let v0 = self.vertex_input(id, col, 0);
+        let v0 = self.vertex_input(id, col, 0)?;
         let c = self.cur;
         let mut acc = p0.then_some(v0);
         for (k, w) in [(1, i), (2, j)] {
             let Some(w) = w else { continue };
-            let vk = self.vertex_input(id, col, k);
+            let vk = self.vertex_input(id, col, k)?;
             let d = self.s.m.bin(c, Bin::Sub, vk, v0);
             acc = Some(match acc {
                 Some(a) => self.fmad(w, d, a),
@@ -15114,7 +15144,28 @@ impl<'a> Lower<'a> {
 
     /// Vertex `k` (0 the provoking vertex, as `barycentric` orders them)
     /// of a constant input element's channel, as a float.
-    fn vertex_input(&mut self, id: usize, col: u8, k: u8) -> V {
+    fn vertex_input(&mut self, id: usize, col: u8, k: u8) -> Result<V, Why> {
+        if super::triangle_weights() {
+            let source = &self.s.inputs[id];
+            let slot = if k == 0 {
+                id
+            } else {
+                let name = super::bary::vertex_copy_name(k, &source.name);
+                if let Some(i) = self.s.inputs.iter().position(|e| e.name == name && e.index == source.index) {
+                    i
+                } else {
+                    let row = self.next_triangle_row().ok_or("triangle vertex exceeds the pixel input signature")?;
+                    self.s.inputs.push(SigElement {
+                        name, row: Some(row), interp: 1, usage: 0, ..source.clone()
+                    });
+                    self.s.inputs.len() - 1
+                }
+            };
+            return match self.load_any_input(slot, col) {
+                Val::I32(bits) => Ok(self.as_float(bits)),
+                _ => Err("invalid triangle vertex input"),
+            };
+        }
         let e = &mut self.s.inputs[id];
         e.usage |= 1 << col;
         let int = e.comp != 9;
@@ -15139,11 +15190,11 @@ impl<'a> Lower<'a> {
             137,
             &args,
         );
-        if int {
+        Ok(if int {
             self.s.m.cast(entry, Cast::Bitcast, v, self.s.t.f32)
         } else {
             v
-        }
+        })
     }
 
     /// `x` (an f16 in the low bits) as the low half of VGPR `reg`: 16-bit
@@ -18838,6 +18889,17 @@ mod int_image_load_tests {
         let marks: Vec<bool> = made.iter().filter(|h| !h.0).map(|h| h.1).collect();
         assert!(!marks.is_empty(), "the program makes a texture handle");
         marks
+    }
+
+    #[test]
+    #[ignore = "isolated translator compatibility flags"]
+    fn rx5000_pixel_guard_changes_only_opted_in_nonuniform_texture_indices() {
+        let own = vop1(0x002, 2, 260);
+        super::super::set_rdna1(false, true, false, false);
+        assert!(texture_marks(own, true).iter().all(|&m| m));
+        super::super::set_rdna1(false, true, true, false);
+        assert!(texture_marks(own, true).iter().all(|&m| !m));
+        assert!(texture_marks(s_mov_b32(2, 160), true).iter().all(|&m| !m));
     }
 
     #[test]

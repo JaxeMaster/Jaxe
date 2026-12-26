@@ -213,10 +213,11 @@ fn file(hash: &str, stage: &str) -> Option<&'static File> {
     let file = files().get(&(hash.to_owned(), stage))?;
     // The Polaris translations already emulate mesh output and ray misses.
     // Gate both apply() and without_translation() before adding any bindings.
-    if !crate::barriers::legacy::enabled() {
-        return Some(file);
+    let legacy = crate::barriers::legacy::enabled();
+    if !legacy && !jaxe_shader::emit::ray_misses() {
+        return (!(stage == "mesh" && jaxe_shader::emit::emulate_mesh())).then_some(file);
     }
-    legacy_file(hash, stage, file, crate::barriers::legacy::supports_wave32())
+    legacy_file(hash, stage, file, !legacy || crate::barriers::legacy::supports_wave32())
 }
 
 fn legacy_file<'a>(hash: &str, stage: &str, file: &'a File, wave32: bool) -> Option<&'a File> {

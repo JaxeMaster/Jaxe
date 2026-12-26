@@ -3028,7 +3028,7 @@ fn create() -> windows::core::Result<Host> {
             }
         }
         // The high-performance adapter with enhanced barriers (#852).
-        let (device, dynamic_depth_bias, legacy) = select_host_device()?;
+        let (device, dynamic_depth_bias, legacy, rdna1) = select_host_device()?;
         // A hardware probe and normal Play must never force the fallback.
         // An explicitly requested drive in a bench build exercises the same
         // initialization as Auto on a device missing enhanced barriers.
@@ -3045,8 +3045,16 @@ fn create() -> windows::core::Result<Host> {
         };
         if legacy {
             crate::barriers::legacy::enable(&device);
-            jaxe_shader::emit::set_polaris();
-            tracing::warn!("Polaris experimental legacy D3D12 barriers selected");
+            if rdna1.is_none() {
+                jaxe_shader::emit::set_polaris();
+                tracing::warn!("Polaris experimental legacy D3D12 barriers selected");
+            }
+        }
+        if let Some(profile) = rdna1 {
+            if !legacy {
+                crate::barriers::legacy::probe_raster(&device);
+            }
+            profile.apply(legacy);
         }
         // The rest of the making takes a few ms where the driver is well ([`DeviceMade`]).
         let making = std::time::Instant::now();
@@ -3203,7 +3211,7 @@ fn create() -> windows::core::Result<Host> {
         // RDNA: an AMD card running waves of both 32 and 64 lanes (GCN runs 64 only). The card's own
         // float instructions give the console's results there (v_max_f32 keeps the order of -0 and
         // +0), so the shaders are translated with them.
-        let rdna = !legacy
+        let rdna = (!legacy || rdna1.is_some())
             && is_amd
             && wave_widths_known
             && o1.WaveLaneCountMin == 32
@@ -3218,7 +3226,7 @@ fn create() -> windows::core::Result<Host> {
         }
         // AMD RDNA 2 under Windows, by what its driver lacks: byte offset views
         // (`D3D12_OPTIONS22.CreateByteOffsetViewsSupported`, see `crate::byteviews`).
-        let rdna2 = is_amd && !legacy && {
+        let rdna2 = is_amd && !legacy && rdna1.is_none() && {
             let mut options = [0i32; 4];
             device
                 .CheckFeatureSupport(
@@ -3438,7 +3446,7 @@ fn fallback_checks_the_device_luid_and_rejects_warp() -> windows::core::Result<(
 /// that lacks `D3D12_OPTIONS12.EnhancedBarriersSupported`. Falls back to the
 /// default adapter if `IDXGIFactory6` enumeration yields none.
 pub(crate) unsafe fn create_host_device() -> windows::core::Result<(ID3D12Device, bool)> {
-    unsafe { select_host_device() }.map(|(device, bias, _)| (device, bias))
+    unsafe { select_host_device() }.map(|(device, bias, _, _)| (device, bias))
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -3462,18 +3470,22 @@ fn polaris_smoke_requires_an_explicit_drive_and_respects_opt_out() {
     assert!(!force_polaris_drive(Some("1"), Some("1"), Some("off")));
 }
 
+mod rdna1;
+
 fn adapter_route(
     vendor: u32,
     name: &str,
     result: &windows::core::Result<bool>,
     allow: bool,
 ) -> Route {
+    renderer_route(result, allow && polaris(vendor, name))
+}
+
+fn renderer_route(result: &windows::core::Result<bool>, fallback: bool) -> Route {
     match result {
         Ok(bias) => Route::Native(*bias),
         Err(e)
-            if allow
-                && polaris(vendor, name)
-                && e.code() == DXGI_ERROR_UNSUPPORTED
+            if fallback && e.code() == DXGI_ERROR_UNSUPPORTED
                 && e.message() == MISSING_BARRIERS =>
         {
             Route::Fallback
@@ -3486,6 +3498,17 @@ fn legacy_list_available(device: &ID3D12Device) -> bool {
     crate::allocators::closed_list(crate::allocators::DIRECT, device)
         .and_then(|list| list.cast::<ID3D12GraphicsCommandList7>())
         .is_ok()
+}
+
+#[test]
+fn rx5000_uses_legacy_only_for_explicitly_missing_barriers() {
+    let absent = check_barrier_support(Ok(false)).map(|_| false);
+    let failed = Err(windows::core::Error::new(DXGI_ERROR_UNSUPPORTED, "probe failed"));
+    assert_eq!(renderer_route(&absent, true), Route::Fallback);
+    assert_eq!(renderer_route(&absent, false), Route::Reject);
+    assert_eq!(renderer_route(&failed, true), Route::Reject);
+    assert_eq!(renderer_route(&Ok(false), true), Route::Native(false));
+    assert_eq!(renderer_route(&Ok(true), true), Route::Native(true));
 }
 
 #[test]
@@ -3540,7 +3563,7 @@ fn polaris_auto_excludes_newer_and_non_amd_cards() {
 }
 
 // Probe and Play share preference order. Only Play publishes the chosen backend.
-unsafe fn select_host_device() -> windows::core::Result<(ID3D12Device, bool, bool)> {
+unsafe fn select_host_device() -> windows::core::Result<(ID3D12Device, bool, bool, Option<rdna1::Profile>)> {
     let mut fallback = None;
     let allow_legacy = !matches!(
         std::env::var("JAXE_POLARIS_AUTO").as_deref(),
@@ -3602,11 +3625,16 @@ unsafe fn select_host_device() -> windows::core::Result<(ID3D12Device, bool, boo
             match created {
                 Ok(dev) => {
                     let result = enhanced_barriers(&dev);
-                    let route = adapter_route(vendor, &name, &result, allow_legacy);
+                    let profile = desc.as_ref().and_then(|d| rdna1::probe(&dev, d, &name));
+                    let route = if profile.is_some() {
+                        renderer_route(&result, true)
+                    } else {
+                        adapter_route(vendor, &name, &result, allow_legacy)
+                    };
                     if let Route::Native(bias) = route {
                         tracing::info!(adapter = %name, vendor = format_args!("{vendor:#06x}"),
                             vram_mb, "host device: selected high-performance adapter");
-                        return Ok((dev, bias, false));
+                        return Ok((dev, bias, false, profile));
                     }
                     if route == Route::Fallback
                         && fallback.is_none()
@@ -3617,8 +3645,8 @@ unsafe fn select_host_device() -> windows::core::Result<(ID3D12Device, bool, boo
                         })
                         && legacy_list_available(&dev)
                     {
-                        tracing::info!(adapter = %name, "host device: holding Polaris fallback");
-                        fallback = Some(dev);
+                        tracing::info!(adapter = %name, "host device: holding legacy fallback");
+                        fallback = Some((dev, profile));
                         continue;
                     }
                     let e = result.unwrap_err();
@@ -3639,8 +3667,8 @@ unsafe fn select_host_device() -> windows::core::Result<(ID3D12Device, bool, boo
             }
         }
     }
-    if let Some(device) = fallback {
-        return Ok((device, false, true));
+    if let Some((device, profile)) = fallback {
+        return Ok((device, false, true, profile));
     }
     let mut device: Option<ID3D12Device> = None;
     unsafe { D3D12CreateDevice(None, D3D_FEATURE_LEVEL_12_0, &mut device) }
@@ -3651,26 +3679,24 @@ unsafe fn select_host_device() -> windows::core::Result<(ID3D12Device, bool, boo
     // The fallback is real hardware. Its feature check is more specific
     // than a previous adapter's failure (possibly even a software device).
     let result = enhanced_barriers(&device);
-    if allow_legacy && result.is_err() {
-        // Factory6 enumeration may be unavailable on older Windows builds.
-        let desc = unsafe {
-            CreateDXGIFactory2::<IDXGIFactory4>(DXGI_CREATE_FACTORY_FLAGS(0))?
-                .EnumAdapterByLuid::<IDXGIAdapter1>(device.GetAdapterLuid())?
-                .GetDesc1()?
-        };
+    let mut profile = None;
+    // Factory6 enumeration may be unavailable on older Windows builds.
+    let desc = unsafe {
+        CreateDXGIFactory2::<IDXGIFactory4>(DXGI_CREATE_FACTORY_FLAGS(0))
+            .and_then(|f| f.EnumAdapterByLuid::<IDXGIAdapter1>(device.GetAdapterLuid()))
+            .and_then(|a| a.GetDesc1())
+    };
+    if let Ok(desc) = desc {
         let name = String::from_utf16_lossy(&desc.Description);
-        if adapter_route(
-            desc.VendorId,
-            name.trim_end_matches(char::from(0)),
-            &result,
-            true,
-        ) == Route::Fallback
+        let name = name.trim_end_matches(char::from(0));
+        profile = rdna1::probe(&device, &desc, name);
+        if renderer_route(&result, profile.is_some() || (allow_legacy && polaris(desc.VendorId, name))) == Route::Fallback
             && legacy_list_available(&device)
         {
-            return Ok((device, false, true));
+            return Ok((device, false, true, profile));
         }
     }
-    Ok((device, result?, false))
+    Ok((device, result?, false, profile))
 }
 
 const MISSING_BARRIERS: &str =

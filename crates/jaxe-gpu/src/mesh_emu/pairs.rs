@@ -1,4 +1,4 @@
-//! Adjacent, single-record indirect calls on a legacy list. Observation and
+//! Adjacent, single-record indirect calls on a direct list. Observation and
 //! execution both use the same filter. Never delay a call across a list cut.
 use super::Scratch;
 use crate::host::transition;
@@ -22,14 +22,19 @@ fn select(legacy: bool, value: Option<&str>) -> Mode {
 }
 
 pub(crate) fn mode() -> Mode {
-    if !crate::barriers::legacy::enabled() {
+    let setting = if jaxe_shader::emit::rdna1() {
+        if !super::fast_mesh() { return Mode::Off; }
+        "JAXE_RDNA1_PAIRS"
+    } else if crate::barriers::legacy::enabled() {
+        "JAXE_POLARIS_PAIRS"
+    } else {
         return Mode::Off;
-    }
+    };
     static MODE: OnceLock<Mode> = OnceLock::new();
     *MODE.get_or_init(|| {
-        let mode = select(true, std::env::var("JAXE_POLARIS_PAIRS").ok().as_deref());
+        let mode = select(true, std::env::var(setting).ok().as_deref());
         if mode != Mode::Off {
-            tracing::info!(?mode, "Polaris mesh pairing requested for noted lists");
+            tracing::info!(?mode, "mesh pairing requested for noted lists");
         }
         mode
     })
@@ -51,20 +56,19 @@ pub(crate) fn audited(mesh: &str, pixel: &str) -> bool {
     )
 }
 
-// The input is two single dispatch records in one buffer. Only X is
-// consumed. Require both complete records, including the unused fields.
-pub(crate) fn records(base: u64, size: u64, offsets: [u64; 2]) -> Option<[u64; 2]> {
-    if base == 0 || base % 4 != 0 || offsets[0].abs_diff(offsets[1]) < 12 {
+// Each title resource has its own bounds even when two views alias.
+// Only X is read, but both complete records must be disjoint.
+pub(crate) fn records(inputs: [(u64, u64, u64); 2]) -> Option<[u64; 2]> {
+    let [Some(a), Some(b)] = inputs.map(|(base, size, at)| {
+        base.checked_add(size)?;
+        if base == 0 || base % 4 != 0 || at % 4 != 0 || size.saturating_sub(at) < 12 {
+            return None;
+        }
+        base.checked_add(at)
+    }) else {
         return None;
-    }
-    base.checked_add(size)?;
-    if offsets
-        .iter()
-        .any(|&at| at % 4 != 0 || size.saturating_sub(at) < 12)
-    {
-        return None;
-    }
-    Some(offsets.map(|at| base + at))
+    };
+    (a.abs_diff(b) >= 12).then_some([a, b])
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -77,19 +81,56 @@ pub(crate) enum Result {
     Bind,
     Observed,
     Paired,
+    Partial,
+    RetrySecond,
 }
 
-static COUNTS: [AtomicU64; 7] = [const { AtomicU64::new(0) }; 7];
-pub(crate) static SINGLE: AtomicU64 = AtomicU64::new(0);
+impl Result {
+    /// Calls already started on the list. Only retry the untouched suffix.
+    pub(crate) fn consumed(self) -> usize {
+        match self {
+            Self::Paired | Self::Partial => 2,
+            Self::RetrySecond => 1,
+            _ => 0,
+        }
+    }
+}
+
+static COUNTS: [AtomicU64; 9] = [const { AtomicU64::new(0) }; 9];
+pub(crate) static REUSED: AtomicU64 = AtomicU64::new(0);
+static SINGLES: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
+
+/// Partition the existing counter without another atomic per indirect.
+pub(crate) fn single(words: &[u64], end: usize) {
+    // A recorded entry begins with a function and its exclusive end.
+    let bucket = if end == 0 {
+        0
+    } else if end == words.len() {
+        1
+    } else if words.get(end + 1) == Some(&(words.len() as u64)) {
+        2
+    } else {
+        3
+    };
+    SINGLES[bucket].fetch_add(1, Relaxed);
+}
+
 pub(crate) fn count(result: Result) {
     COUNTS[result as usize].fetch_add(1, Relaxed);
 }
 
 pub(crate) fn report() {
-    let [state, pipeline, arguments, scratch, bind, observed, paired] =
+    let [state, pipeline, arguments, scratch, bind, observed, paired, partial, retry_second] =
         COUNTS.each_ref().map(|n| n.swap(0, Relaxed));
+    let [no_candidate, adjacent, one_between, multiple_between] =
+        SINGLES.each_ref().map(|n| n.swap(0, Relaxed));
     tracing::info!(
-        single_records = SINGLE.swap(0, Relaxed),
+        single_records = no_candidate + adjacent + one_between + multiple_between,
+        no_candidate,
+        adjacent,
+        one_between,
+        multiple_between,
+        reused_mesh_slices = REUSED.swap(0, Relaxed),
         state,
         pipeline,
         arguments,
@@ -97,6 +138,8 @@ pub(crate) fn report() {
         bind,
         observed,
         paired,
+        partial,
+        retry_second,
         "Polaris adjacent mesh pairs in interval"
     );
 }
@@ -133,6 +176,7 @@ impl Scratch {
         mut bind: impl FnMut(Phase) -> bool,
     ) -> bool {
         let cap = self.capacity(layout.group_bytes);
+        if self.passes(cap) != 1 { return false; }
         let Some(second) = self.pair_output() else { return false };
         if cap == 0 || !bind(Phase::Prepare) {
             return false;
@@ -220,13 +264,17 @@ mod tests {
 
     #[test]
     fn single_records_need_alignment_bounds_and_disjoint_ranges() {
-        assert_eq!(records(16, 24, [0, 12]), Some([16, 28]));
-        assert_eq!(records(16, 32, [20, 4]), Some([36, 20]));
+        assert_eq!(records([(16, 12, 0), (80, 16, 4)]), Some([16, 84]));
+        assert_eq!(records([(16, 12, 0), (80, 12, 4)]), None);
+        assert_eq!(records([(16, 12, 0), (20, 12, 0)]), None);
+        let same = |base, size, offsets: [u64; 2]| records(offsets.map(|at| (base, size, at)));
+        assert_eq!(same(16, 24, [0, 12]), Some([16, 28]));
+        assert_eq!(same(16, 32, [20, 4]), Some([36, 20]));
         for bad in [[0, 8], [0, 0], [1, 16], [0, 24], [0, u64::MAX]] {
-            assert_eq!(records(16, 32, bad), None);
+            assert_eq!(same(16, 32, bad), None);
         }
-        assert_eq!(records(16, 23, [0, 12]), None);
-        assert_eq!(records(u64::MAX - 15, 32, [0, 12]), None);
+        assert_eq!(same(16, 23, [0, 12]), None);
+        assert_eq!(same(u64::MAX - 15, 32, [0, 12]), None);
     }
 
     #[test]
