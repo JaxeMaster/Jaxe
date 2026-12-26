@@ -49,9 +49,15 @@ Jaxe detects your hardware and recommends a starting profile. Tune the picture f
 Jaxe includes the launcher and engine. **You’ll need your own copy of a compatible game.**
 
 1. Open the [latest release](https://github.com/JaxeMaster/Jaxe/releases/latest). Under **Assets**, download the `jaxe-v*.zip` package. Skip the **Source code** archives.
-2. Extract the entire ZIP into a new, writable folder. Keep `bin\` beside `jaxe.ps1` and run **`jaxe Launcher.exe`**. If your version does not include it, run **`jaxe Launcher.cmd`**.
+2. Extract the entire ZIP into a new, writable folder. Keep `bin\` beside `jaxe.ps1` and run **`jaxe Launcher.cmd`**.
 3. Use **Choose game folder** to select the folder with `MicrosoftGame.Config` and the game’s `.exe`.
 4. Start with the profile marked **Your card**. Check **Launch with** at the bottom, then press **Play**.
+
+To check your download, open **Virus scan** in the release notes and compare the SHA-256
+in the VirusTotal report with `Get-FileHash .\jaxe-v*.zip` in PowerShell. Use the row for
+the ZIP you downloaded. The dated image summarizes that scan. The live results can change.
+
+If an older update or desktop shortcut still opens `jaxe Launcher.exe`, start `jaxe Launcher.cmd` from a fresh release folder. Keep blocked files quarantined. For a [launcher report](https://github.com/JaxeMaster/Jaxe/issues/536), include the version, exact detection name and affected filename without personal paths. If Windows blocked an optional mod, include its name and version too.
 
 Allow extra time on first launch and after driver updates. [Compiling shaders in advance](#shaders) is optional.
 
@@ -192,6 +198,7 @@ On Ryzen PCs with 8–16 logical processors, the current engine starts with CPU 
 <summary><strong>VRAM, Radeon profiles and lighting</strong></summary>
 
 - Leave **Graphics → Memory and stability → Memory management** on **Auto** to manage texture streaming against the Windows GPU budget on discrete GPUs. Auto uses the reported VRAM capacity to choose a starting pool and adjusts detail under pressure. The expanded policy is experimental. Below 8 GB, **Play → Series S without frame generation** offers a lower-memory option. Profile keeps Series X until you choose otherwise.
+- Choosing **FSR** or **XeSS** switches incompatible **Native TAA** or **TAA Off** back to **Default**. With frame generation off, choosing either native mode last turns upscaling off.
 - With **Series S** and **Upscaler → Game**, choose **1080p** to use the game's built-in FSR4. At other explicit resolutions Jaxe keeps the selected output size and uses the game's temporal upscaler. Jaxe's own FSR and XeSS options remain available.
 - For **PS5 Pro**, choose **Graphics → Console profile → PS5 Pro** and restart, or use `--console ps5-pro` with `jaxe run`. Jaxe loads the game's built-in Pro graphics preset, including ray-traced sun, local and distant light shadows, while keeping the Series X hardware model. The change is in memory only. The older RX 6000 executable falls back to Series X and keeps your choice for the newest engine.
 - Leave **Detail** choices on **Profile** to use the Pro settings. Explicit overrides still apply. The lighter tier keeps its texture and hair memory limits. Resolution, upscaling and frame generation stay independent. Start at 1080p or 1440p because native 4K can run out of graphics memory. To switch back, choose **Profile** and restart.
@@ -289,9 +296,12 @@ Close the game and compiler. **Tools → Repair Pipelines** checks the lengths a
 - **Mods → Mods (mods folder)** loads `.dll` and `.asi` files from `mods\` at startup. Only install mods you trust.
 - **Tools → Mod Order** lists DLLs and ASIs loaded directly by Jaxe. Check the ones to enable, move them with the arrows and enter prerequisite filenames separated by commas. The launcher writes `mods/order.ini`. For example, `map.asi=on,base.dll` requires `base.dll` to load first. Missing, disabled, failed and circular dependencies block their dependents. ViceHook still manages its own plugins.
 - **Community mods** on the **Mods** page are off by default, except [Prone Firing](https://github.com/StuartVoid/prone-firing) (<kbd>F3</kbd>) and [Spotify Radio](https://github.com/Geovannisz/Spotify-Radio-Bridge) (only while the Spotify desktop app is installed; it takes the WKTT station's place). Both come preinstalled and work without VISE. The others have an **Install** button. Turn one on and Jaxe downloads it from its author's GitHub release and checks the file. Each has its own **Update** button. **Update community mods by themselves** checks at Play. All of them stay out while **Multiplayer** is on.
+- If Windows reports a security block while fetching a community mod, Jaxe pauses automatic downloads for that mod. Check the affected file in your antivirus history and leave protection on. Once the alert has been resolved, a successful manual **Install** or **Update** clears the pause.
   - Need **Mod menu** (VISE) on: [VI Emotes](https://github.com/skicarver522/VI-Emotes), [The Contractor](https://github.com/ZazaTsar/the-contractor), [Leonida Exchange](https://github.com/Geovannisz/leonida-exchange), [ViceNet](https://github.com/trevaun23/ViceNET), [Vice Hustling](https://github.com/Sylvester404/VICEHUSTLING), [ViceGarage](https://github.com/vicegarage/vicegarage). **If the game saves without ViceGarage, cars and boats kept in its lots are gone for good.** Jaxe asks before it starts without it.
-  - Load from the mods folder without VISE: [Protagonist Swap](https://github.com/Sweet-Victory/protagonist-swap-mod), [PandaMart](https://github.com/Leering/PandaMart) (its phone icon needs VISE).
-- **Kerosene** and **FasterMP** require **Mods (mods folder)**. Multiplayer disables both VISE and Kerosene unless the patched VISE core is installed.
+  - [Protagonist Swap](https://github.com/Sweet-Victory/protagonist-swap-mod) and older [PandaMart](https://github.com/Leering/PandaMart) releases load from the mods folder. **PandaMart v8** uses **Mod menu** with VISE 0.9.8 or newer. Back up saves before upgrading. Move any manually installed phonemod DLL or ASI out of the mods folders first. The launcher copies existing INI settings to the plugin folder only when missing. Leave the saves in place.
+  - **Vice Hustling** needs VISE 0.5.0 or newer and its Luau plugin. If a RydeMe trip crashes, keep a backup and compare a stock destination and driving to the same building. Include the mod version, destination and **Save Logs** in [#652](https://github.com/JaxeMaster/Jaxe/issues/652).
+- [VISF](https://github.com/fxceless/VISF) lists VODKA and LARP as supported hosts. Compatibility with Jaxe is unverified. VISF and VISE both install `xinput1_4.dll`. Keep them in separate installations to avoid replacing either loader.
+- **Kerosene** and **FasterMP** require **Mods (mods folder)**. Multiplayer requires the matching VISE 0.4.0 bundle and patched core to run the mod menu. Kerosene retains its separate compatibility check.
 
 To join a server, enable both **Mods → Mods (mods folder)** and **Mods → Multiplayer**, enter free roam and press <kbd>F7</kbd>. Press <kbd>R</kbd> to refresh and <kbd>Enter</kbd> to join.
 
@@ -483,11 +493,20 @@ Choose **Try next game** and keep the launcher open. After restarting the game, 
 
 **Off** suspends tests and saved changes. **Aggressive** tries the suggested change on every eligible launch, including Medium global illumination when you selected Low. Resetting manual RT sun shadows still requires an explicit test. Use the current engine with bundled shaders. The separate Radeon lighting workaround stays opt-in and disables these tests when active.
 
-### Testing RX 7900 XT crashes during the dive
+### Testing RX 7900 XT hangs during the dive or while driving
 
-For repeated GPU hangs in Island Dreams or while driving, try `JAXE_AMD_LOD_FIX=1` in **System → Diagnostics → Advanced switches** on the **Newest** engine. Remove any manual `JAXE_LEAVE_OUT` entry for `9bfc2a16c35cb95b` first so the mesh draws. Restart and replay the same section. No shader cache reset is needed.
+On Windows, select the **Newest** engine. In **System → Diagnostics → Advanced switches**, remove any manual `JAXE_LEAVE_OUT` entry for `9bfc2a16c35cb95b` so the dive mesh draws. The targeted workaround is **on by default for detected RDNA 3 and 3.5 adapters**. Restart after changing a setting and replay the same section.
 
-This Windows AMD experiment keeps the draws and disables the dithered transition between detail levels in three pixel shaders. Distant objects may change detail abruptly or overlap briefly. Check the log for `LOD dither disabled` with `6590393ed93ff071` for the dive shader. If it hangs again, capture **Crash data** and note whether it happened near the jellyfish, in the trench or at the surface. Remove the switch and restart to restore normal fading.
+| Setting | What changes |
+|---|---|
+| `JAXE_AMD_LOD_FIX=0` | Turn off the workaround for comparison. |
+| Unset, `JAXE_AMD_LOD_FIX=auto` or `JAXE_AMD_LOD_FIX=rdna3` | On RDNA 3, four pixel shaders skip the fade between detail levels for trees, water, world materials and ropes or carpet. The rope and carpet shader keeps its cutout test. |
+| `JAXE_AMD_LOD_FIX=all` | If the same hang persists, extend the RDNA 3 workaround to nine more fade shaders. |
+| `JAXE_AMD_LOD_FIX=1` | The original Windows AMD experiment skips fading in three shaders, including cables. |
+
+Both RDNA 3 modes use the detected adapter (including RDNA 3.5), keep the cable fade and turn off conservative rasterization for one cable draw type. The indirect mesh guard stays at your chosen setting. Custom shaders take precedence.
+
+Look for `LOD dither disabled` in the log (`6590393ed93ff071` for the dive). Check for abrupt detail changes, overlapping objects and thinner cables while moving. If it hangs again, enable **Crash data** before repeating the same route, then use **Tools → Save Logs**. Note where it happened and which setting you used. Set `JAXE_AMD_LOD_FIX=0` and restart to restore the original fades and cable rendering. Remove the switch to return to automatic selection. No shader cache reset is needed.
 
 ### Testing a missing red dot on AMD
 
@@ -542,7 +561,7 @@ The build produces the engine and CLI at `target\release\jaxe.exe`. For the comp
 
 Run the launcher from source with `powershell -NoProfile -STA -File release\jaxe.ps1`. Keep
 [`release\launcher\`](release/launcher) beside it for the WPF layout, navigation, settings rows,
-optional Discord integration and translations. The launcher EXE is optional.
+optional Discord integration and translations.
 
 For a release, generate the single, readable script from the repository root with
 `powershell -NoProfile -File tools\Export-Launcher.ps1 -OutputPath .\jaxe.ps1`.
@@ -550,13 +569,17 @@ Place that generated script beside `bin\` in the package. Run the exporter again
 
 For story hotkeys, [build the Quicksave mod](tools/quicksave/README.md) separately and include both the DLL and its corresponding source in the package.
 
-Before publishing a release, build `jaxe Launcher.exe` on Windows with
-`powershell -ExecutionPolicy Bypass -File tools\launcher-exe\build.ps1` and put it
-beside `jaxe.ps1` in the ZIP. Then check the final ZIP against its tag. For example, run
-`python -B tools/check_release_zip.py jaxe-v2026.12.18.17.zip --tag v2026.12.18.17`.
+For every Windows package, include `jaxe Launcher.cmd` beside the exported `jaxe.ps1`.
+Omit `jaxe Launcher.exe` while [#536](https://github.com/JaxeMaster/Jaxe/issues/536) is under investigation.
+Check the final ZIP against its tag, for example
+`python -B tools/check_release_zip.py jaxe-v2026.12.24.2.zip --tag v2026.12.24.2`.
+Use the same check for NVIDIA 4 GB prereleases with `--tag nvidia-v<version>`.
 The check compares the tag, ZIP name and extracted `version.txt`, then verifies the
 launcher, engine, D3D12 runtime and shader layout. Run it on Linux too to catch
 packaging differences between platforms.
+
+Before publishing each patch, [scan the final download](docs/release-scans.md).
+Include the VirusTotal report link, dated results, SHA-256 and a PNG summary when available.
 
 [CPU and storage](docs/cpu.md) · [RDNA 4 rendering](docs/rdna4-rendering.md) · [Findings from Linux](docs/linux-findings.md) · [Replacement shaders](shaders/replace/README.md) · [GPU captures](tools/gpu-capture.md) · [Launcher executable](tools/launcher-exe/README.md)
 

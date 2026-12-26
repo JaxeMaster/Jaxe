@@ -6,7 +6,7 @@ $errors = $null
 $ast = [Management.Automation.Language.Parser]::ParseFile(
     (Resolve-Path -LiteralPath $Launcher).Path, [ref]$null, [ref]$errors)
 if ($errors) { throw $errors[0] }
-$functions = 'Invoke-Tune','Set-RadeonLighting','Test-RadeonLightingFiles','Set-LensEffects','Test-FlareEngine','Get-LensEffectsIssue','Set-StreamPolicy','Select-PlayEngine','Start-Game','Start-Benchmark','Confirm-Rx6000Bench','Initialize-BenchmarkSave','Get-SaveSlots','Get-SaveAccount','Sync-FromGame','Sync-FromGameNow','Read-Form','Save-Settings',
+$functions = 'Invoke-Tune','Wait-TuneStep','Set-RadeonLighting','Test-RadeonLightingFiles','Set-LensEffects','Test-FlareEngine','Get-LensEffectsIssue','Set-StreamPolicy','Select-PlayEngine','Start-Game','Start-Benchmark','Confirm-Rx6000Bench','Initialize-BenchmarkSave','Get-SaveSlots','Get-SaveAccount','Sync-FromGame','Sync-FromGameNow','Read-Form','Save-Settings',
     'Set-GameSettings','Get-Launch','Set-ReflectionSettings','Resolve-AmdNrQuick','Get-LinkedFrameGen','Get-Profile','Get-ProfileDisplay','Get-Series',
     'Get-SeriesProfile','Get-ThemeHex','Get-UltrawideSize','Remove-Star','Get-GameResolution',
     'Get-GameUltrawide','Get-GameQuality','Get-GameDisplay','Get-GameFsrVersion','Set-FrameGenKey',
@@ -422,6 +422,7 @@ try {
     foreach ($file in $ViseNeed) { [IO.File]::WriteAllText("$ViseDir\$file", "vise $file") }
     [void][IO.Directory]::CreateDirectory("$Root\vise-patched")
     $rebuilt = "$Root\vise-patched\vise_core.dll"
+    [IO.File]::WriteAllText("$ViseDir\vise-bundle.json", '{"version":"0.4.0"}')
     $missing = ' OFF (multiplayer compatibility file is missing)'
     $failed = ' OFF (setup failed)'
     # multiplayer, compatibility file, VISE installs, Kerosene installs, Mods, mod menu text, Kerosene text
@@ -480,6 +481,24 @@ try {
     if (!($runs[-1] -match '^vise: .*deployment failed') -or ($runs[-1] -match '^vise: .*menu key:')) { throw 'Failed VISE deployment advertised a stale key' }
     $script:uiReadyForMsg = $false
 
+    # A cached compatibility file cannot make another VISE version safe for multiplayer.
+    $mp.Multiplayer = 'On'
+    $script:viseAvailable = $true
+    [IO.File]::WriteAllText($rebuilt, 'rebuilt core')
+    [IO.File]::WriteAllText("$ViseDir\vise-bundle.json", '{"version":"0.9.10"}')
+    $p = Start-Game $mp $hw
+    if (!$p -or (Test-Path $proxy) -or ($runs[-1] -match '^vise: .*menu key:')) { throw 'Multiplayer deployed an unpatched VISE core' }
+    # A previous single-player launch may still have the real loader locked.
+    $mp.Multiplayer = 'Off'
+    [void](Start-Game $mp $hw)
+    $mp.Multiplayer = 'On'
+    $lock = [IO.File]::Open($proxy, 'Open', 'Read', 'Read')
+    try {
+        $count = $runs.Count
+        if ((Start-Game $mp $hw) -or $runs.Count -ne $count) { throw 'Started multiplayer with a locked VISE proxy' }
+    } finally { $lock.Dispose() }
+    if (!(Start-Game $mp $hw) -or (Test-Path $proxy)) { throw 'Multiplayer retry after unlocking VISE failed' }
+    $mp.Multiplayer = 'Off'
     # Command-line -Tune runs before the window and Show-Tier exist.
     $boxes = $null
     $Tune = 90
@@ -583,6 +602,65 @@ try {
     try { [void](Start-Game $s $hw -Replay); throw 'Replayed after update' } catch { if ($_.Exception.Message -notlike 'The build*') { throw } }
     if ($runs.Count -ne $count + 1) { throw 'Rejected replay started game' }
     'PASS resolved preview, cancel, replay and validation'
+    # Compare against the last launcher write, even if the version stayed on Auto.
+    $boxes = $null
+    $s.FrameGen = 'Off'; $s.Taa = 'Default'; $s.FsrVersion = 'Auto'; $s.Upscaler = 'Profile'
+    Set-GameSettings (Get-Launch $hw $s).Game
+    [IO.File]::WriteAllText("$dir\settings.ini", 'fsr_version = off')
+    $s.Upscaler = 'FSR'
+    [void](Sync-FromGameNow)
+    $launch = Get-Launch $hw $s
+    if ($s.Upscaler -ne 'FSR' -or $launch.Env.JAXE_UPSCALER -ne 'fsr' -or $launch.Game.fsr_version -ne '4.1') { throw 'F10 overrode a newer launcher choice' }
+    Set-GameSettings $launch.Game
+    if ([IO.File]::ReadAllText("$dir\settings.ini") -notmatch 'fsr_version = 4\.1') { throw 'Manual FSR missing from game settings' }
+    [IO.File]::WriteAllText("$dir\settings.ini", 'fsr_version = off')
+    [void](Sync-FromGameNow)
+    if ($s.Upscaler -ne 'Game' -or (Get-Launch $hw $s).Env.JAXE_UPSCALER -ne 'off') { throw 'F10 Off was lost' }
+    Set-GameSettings (Get-Launch $hw $s).Game
+    [IO.File]::WriteAllText("$dir\settings.ini", 'fsr_version = 3.1')
+    $s.Taa = 'Off'
+    [void](Sync-FromGameNow)
+    if ((Get-Launch $hw $s).Game.taa -ne '0') { throw 'F10 replaced newer TAA Off' }
+    Set-GameSettings (Get-Launch $hw $s).Game
+    [IO.File]::WriteAllText("$dir\settings.ini", 'fsr_version = 3.1')
+    [void](Sync-FromGameNow)
+    $launch = Get-Launch $hw $s
+    if ($launch.Env.JAXE_UPSCALER -ne 'fsr' -or $launch.Game.fsr_version -ne '3.1' -or $launch.Game.taa -ne 'default') { throw 'F10 FSR did not restore upscaling' }
+    'PASS launcher and F10 upscaler changes respect the latest edit'
+    # Put a close request on the UI thread after Tune starts its child.
+    & {
+        $control = [Windows.Forms.Control]::new()
+        [void]$control.Handle
+        $f = [pscustomobject]@{ Hidden = $false }
+        $f | Add-Member ScriptMethod Hide { $this.Hidden = $true }
+        $f | Add-Member ScriptMethod Show { $this.Hidden = $false }
+        $child = [pscustomobject]@{ HasExited = $false; Waited = 0; Closing = $false }
+        $child | Add-Member ScriptMethod WaitForExit {
+            param($ms)
+            if ($ms -gt 100 -or ++$this.Waited -gt 100) { throw 'Tune blocked the UI' }
+            $this.HasExited
+        }
+        $child | Add-Member ScriptMethod CloseMainWindow {
+            $this.Closing = $true
+            [void]$control.BeginInvoke([Action]{ $child.HasExited = $true })
+            $true
+        }
+        function Start-Game($s, $hw, $TuneInput) {
+            if (!$f.Hidden -or $script:closing) { throw 'Unexpected Tune launch' }
+            $env:JAXE_INPUT_SCRIPT = $script:inputPath = $TuneInput
+            [void]$control.BeginInvoke([Action]{ $script:closing = $true })
+            $child
+        }
+        function Start-Sleep { throw 'Tune slept on the UI thread' }
+        function Save-Settings { throw 'Cancelled Tune saved settings' }
+        function Measure-RunFps { throw 'Cancelled Tune measured FPS' }
+        try {
+            Invoke-Tune 60
+            if (!$script:closing -or !$child.Closing -or !$child.HasExited -or !$f.Hidden -or $script:tuning -or
+                $env:JAXE_INPUT_SCRIPT -or (Test-Path -LiteralPath $inputPath)) { throw 'Tune close failed to clean up' }
+        } finally { $script:closing = $false; $control.Dispose() }
+    }
+    'PASS Tune services UI requests and closes the child without applying partial settings'
     'Auto Tune checks passed'
 } finally {
     $env:TEMP = $oldTemp
