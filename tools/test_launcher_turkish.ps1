@@ -117,6 +117,8 @@ try {
     Show-Tier
     Assert-Ui ($picker.IsEnabled -and (Get-Launch $hw $s).Env.JAXE_PROBE_OPT -ceq $expectedPasses) 'Override stuck after removal'
     [IO.File]::WriteAllText("$fixture\bin\jaxe-rx6000.exe", '')
+    [void][IO.Directory]::CreateDirectory("$fixture\bin\shader-replace-rx6000")
+    [IO.File]::WriteAllText("$fixture\bin\shader-replace-rx6000\fixture.compute.dxil",'fixture')
     Select-Page $pGr.Index
     $boxes.Engine.SelectedIndex = 2
     Assert-Ui (!$picker.IsEnabled -and $hint.Text -eq $dict['probe.newest']) 'Rollback engine offered unsupported optimizer'
@@ -154,7 +156,8 @@ try {
         $bindings = ConvertFrom-StringData (Get-Content -LiteralPath "$PSScriptRoot\..\bindings.ini" -Raw)
         $english = @{}
         $rt = $bindings.LightRT
-        $keys = $rt, "$rt + $($bindings.RTLess) / $($bindings.RTMore)",
+        $rev = "$($bindings.MoveUp) / $($bindings.MoveDown)"
+        $keys = $rev, $rt, "$rt + $($bindings.RTLess) / $($bindings.RTMore)",
             "$($bindings.LightLT) + $($bindings.LTLess) / $($bindings.LTMore)", $bindings.FullRT, 'F10'
         foreach ($lang in @('English') + @($LangShow.Keys | Where-Object { $_ -ne 'English' })) {
             $s.Language = $lang
@@ -171,6 +174,9 @@ try {
                 Assert-Ui ($key -eq $keys[$i] -and $action) "Wrong trigger key or action for $($keys[$i]) in $lang"
                 if ($lang -eq 'English') {
                     $english[$key] = $action
+                    if ($key -eq $rev) {
+                        Assert-Ui ($action -match 'W.*start.*W.*raise.*S.*lower.*release.*hold') 'Missing rev gauge instructions'
+                    }
                     if ($key -eq $rt) {
                         Assert-Ui ($action -match 'half throttle while driving' -and $action -match '50% RT on foot') 'Missing seated or on-foot Light RT instructions'
                     }

@@ -46,7 +46,16 @@ $Rx6000Sha = '2C0AABCA62C44169E2B4016985F795810D4C69D9E993C1D6DCDE1AE9C1F79C8A'
 # on RX 6000 Auto once engine 3 is installed (2026-12-17, user: newest engine by default); the old exe only when
 # picked or while the engine download is missing.
 function Test-WantOldEngine($hw, $s) { -not $s.Contains('_Bench') -and ($s.Engine -eq 'RX 6000 build' -or ($s.Engine -ne 'Newest' -and $hw.Gen -eq 'RDNA2')) }
-function Test-Rx6000Package($hw, $s) { (Test-WantOldEngine $hw $s) -and (Test-Path -LiteralPath $ExeRx6000) }
+function Test-Rx6000Package($hw, $s, $Directory = $Bin) {
+    if (!(Test-WantOldEngine $hw $s) -or ![IO.File]::Exists((Join-Path $Directory 'jaxe-rx6000.exe'))) { return $false }
+    # An interrupted install can leave the exe and stamp without any shaders.
+    $folder = Join-Path $Directory 'shader-replace-rx6000'
+    if (![IO.Directory]::Exists($folder)) { return $false }
+    try {
+        $files = [IO.Directory]::EnumerateFiles($folder, '*.dxil').GetEnumerator()
+        try { return $files.MoveNext() } finally { $files.Dispose() }
+    } catch { return $false }
+}
 # The old executable runs only when picked, or on RX 6000 Auto while the current RX 6000 shader package is missing.
 function Test-OldEngine($hw, $s) {
     if (!(Test-Rx6000Package $hw $s)) { return $false }
@@ -56,23 +65,33 @@ function Test-OldEngine($hw, $s) {
     return $true
 }
 function Use-Engine($hw, $s) {
-    $stale = -not (Test-Path -LiteralPath $ExeRx6000) -or -not (Test-Path -LiteralPath $Rx6000Stamp) -or ([IO.File]::ReadAllText($Rx6000Stamp).Trim() -ne $Rx6000Ver)
-    if ((Test-WantOldEngine $hw $s) -and $stale) {
+    if ((Test-WantOldEngine $hw $s) -and (!(Test-Rx6000Package $hw $s) -or
+        ![IO.File]::Exists($Rx6000Stamp) -or [IO.File]::ReadAllText($Rx6000Stamp).Trim() -ne $Rx6000Ver)) {
         foreach ($url in $Rx6000Urls) {
             $tmp = Join-Path $env:TEMP "jaxe-rx6000-$(Get-Random)"
             try {
                 $x = Invoke-Background $LargeZipFetch @($url, $Rx6000Sha, $tmp, 240) 300
-                if ($x -and "$x" -notlike 'err:*' -and $x -ne 'hash mismatch' -and (Test-Path -LiteralPath (Join-Path $x 'jaxe-rx6000.exe'))) {
-                    Remove-Item -LiteralPath (Join-Path $Bin 'shader-replace-rx6000') -Recurse -Force -ErrorAction SilentlyContinue
-                    Copy-Item -Path (Join-Path $x '*') -Destination $Bin -Recurse -Force
+                if (!$x -or "$x" -like 'err:*' -or $x -eq 'hash mismatch' -or !(Test-Rx6000Package $hw $s $x)) { continue }
+                # Finish the copy on the target volume before replacing a usable package.
+                $stage = Join-Path $Bin ("rx6000-" + [guid]::NewGuid().ToString('N'))
+                try {
+                    [void][IO.Directory]::CreateDirectory($stage)
+                    Copy-Item -LiteralPath (Join-Path $x 'jaxe-rx6000.exe'), (Join-Path $x 'shader-replace-rx6000') -Destination $stage -Recurse -ErrorAction Stop
+                    $folder = Join-Path $Bin 'shader-replace-rx6000'
+                    Move-Item -LiteralPath (Join-Path $stage 'jaxe-rx6000.exe') -Destination $ExeRx6000 -Force -ErrorAction Stop
+                    if ([IO.Directory]::Exists($folder)) { Remove-Item -LiteralPath $folder -Recurse -Force -ErrorAction Stop }
+                    [IO.Directory]::Move((Join-Path $stage 'shader-replace-rx6000'), $folder)
                     [IO.File]::WriteAllText($Rx6000Stamp, $Rx6000Ver)
                     break
-                }
+                } finally { Remove-Item -LiteralPath $stage -Recurse -Force -ErrorAction SilentlyContinue }
             } catch { }
             finally { Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue }
         }
-        if (-not (Test-Path -LiteralPath $ExeRx6000)) {
-            Show-Msg "The RX 6000 engine could not be downloaded, so the newest engine starts this time.`nCheck the internet connection; the launcher tries again at the next Play." 'OK' 'Warning' | Out-Null
+        if (!(Test-Rx6000Package $hw $s)) {
+            $message = 'The RX 6000 package is incomplete. Jaxe will use the newest engine with standard shaders. Check your connection and free disk space. Play will retry the download.'
+            # Headless Play and Tune run before the language helpers are loaded.
+            if (Test-Path Function:\TL) { $message = TL 'msg.rx6000Package' $message }
+            Show-Msg $message 'OK' 'Warning' | Out-Null
         }
     }
     $script:Exe = Select-PlayEngine $hw $s
@@ -1799,7 +1818,7 @@ function Get-Launch($hw, $s, [switch]$ForGame, $Menus) {
     }
     # Steam Controller Support (PR 78, FrozenGlx): Steam Input's action layout (Steam must run; shows as Spacewar, app 480).
     if ($s.Controls -eq 'Steam Controller Support' -and -not $oldEngine) { $e.JAXE_INPUT_BACKEND = 'steam-controller-support' }
-    if (Test-Rx6000Package $hw $s) { $e.JAXE_SHADER_REPLACE = Join-Path $Bin 'shader-replace-rx6000' }
+    if ($rxPackage) { $e.JAXE_SHADER_REPLACE = Join-Path $Bin 'shader-replace-rx6000' }
     # Frame warp page (framewarp.rs): the scene turned by the mouse movement not yet read, at present time.
     if ($s.FwOn -eq 'On' -and -not $s.Contains('_Bench')) {
         $e.JAXE_FRAME_WARP = 1
@@ -2410,6 +2429,9 @@ function Set-GameSettings($game, [switch]$TuneStep, $SettingsRoot = $DataRoot, [
     if (Test-Path -LiteralPath $wroteFile) { foreach ($l in [IO.File]::ReadAllLines($wroteFile)) { if ($l -match '^(\w+)=(.*)$') { $wrote[$Matches[1]] = $Matches[2] } } }
     $taken = $false
     $reflectionChanged = $false
+    $samePreset = (!$wrote.ContainsKey('pick_Console') -or $wrote.pick_Console -eq $s.Console) -and
+                  (!$wrote.ContainsKey('pick_Profile') -or $wrote.pick_Profile -eq $s.Profile)
+    $presetValues = @{}
     $pro = $s.Console -eq 'PS5 Pro' -and !(Test-OldEngine $hw $s)
     $write = [ordered]@{}
     foreach ($k in @($game.Keys)) { $game[$k] = Remove-Star $game[$k] }
@@ -2433,6 +2455,15 @@ function Set-GameSettings($game, [switch]$TuneStep, $SettingsRoot = $DataRoot, [
             continue
         }
         $take = $wrote.ContainsKey($k) -and $inFile -ne $wrote[$k] -and $game[$k] -eq $wrote[$k]
+        # These F10 choices have no Detail control. Keep the preset value in
+        # the stamp so the same edit is still recognized on subsequent plays.
+        if ($take -and !$TuneStep -and $samePreset -and
+            (($k -eq 'tex_lod_scale_global' -and $inFile -in 'default','0.25','0.5','0.75','1','1.5','2','4') -or
+             ($k -eq 'local_shadow_quality' -and $inFile -in 'default','low','medium','high','ultra'))) {
+            $presetValues[$k] = $game[$k]
+            $game[$k] = $inFile
+            continue
+        }
         $layer = $k -in 'full_size_glass','full_size_water'
         # Toggling memory management can change Profile between launches.
         # Preserve a new F10 pick unless the launcher pick changed.
@@ -2495,8 +2526,11 @@ function Set-GameSettings($game, [switch]$TuneStep, $SettingsRoot = $DataRoot, [
             # Unsupported engines leave both the saved setting and its ownership alone.
             $flareStamp = if ($game.Contains('lens_flare_intensity')) { "pick_D_lens_flare_intensity=$($s.D_lens_flare_intensity)" }
                 else { foreach ($k in 'lens_flare_intensity','pick_D_lens_flare_intensity') { if ($wrote.ContainsKey($k)) { "$k=$($wrote[$k])" } } }
-            [IO.File]::WriteAllLines($wroteFile, [string[]](@($flareStamp | Where-Object { $_ }) + @($game.Keys | ForEach-Object { "$_=$($game[$_])" }) +
-                @('UpscaleQuality', 'FsrVersion', 'Upscaler', 'Taa', 'FrameGen', 'Resolution', 'Ultrawide', 'CameraFov', 'Window', 'FrameRate', 'AntiLag', 'D_upscaler_sharpening', 'D_texture_detail', 'D_reflection_quality', 'D_full_size_glass', 'D_full_size_water', 'D_directional_shadow_quality', 'D_rt_directional_shadows', 'D_rt_dynamic_shadows', 'D_global_illumination_quality' | ForEach-Object { "pick_$_=$($s[$_])" })))
+            $gameStamp = foreach ($k in $game.Keys) {
+                if ($presetValues.ContainsKey($k)) { "$k=$($presetValues[$k])" } else { "$k=$($game[$k])" }
+            }
+            [IO.File]::WriteAllLines($wroteFile, [string[]](@($flareStamp | Where-Object { $_ }) + @($gameStamp) +
+                @('Console', 'Profile', 'UpscaleQuality', 'FsrVersion', 'Upscaler', 'Taa', 'FrameGen', 'Resolution', 'Ultrawide', 'CameraFov', 'Window', 'FrameRate', 'AntiLag', 'D_upscaler_sharpening', 'D_texture_detail', 'D_reflection_quality', 'D_full_size_glass', 'D_full_size_water', 'D_directional_shadow_quality', 'D_rt_directional_shadows', 'D_rt_dynamic_shadows', 'D_global_illumination_quality' | ForEach-Object { "pick_$_=$($s[$_])" })))
             break
         } catch { if ($try -eq 5) { throw }; Start-Sleep -Milliseconds 200 }
     }
@@ -7170,12 +7204,20 @@ function Get-ReportResultText($r) {
 }
 
 # Use only fixed messages and validated build identifiers in the dialog.
-function Get-LaunchDiagnosis([string]$tail, [string]$commitPrefix = '') {
+function Get-LaunchDiagnosis([string]$tail, [string]$commitPrefix = '', [ref]$reportSummary) {
+    if ($reportSummary) { $reportSummary.Value = '' }
     $diagnosis = ''
     if ($tail -match '(?im)no table of the pieces'' functions for this build \(pieces\): streamed buffers cannot be bound(?: \(build ([a-f0-9]{16})\))?') {
         $build = $Matches[1]
         $diagnosis = TL 'msg.unsupportedBuild' 'Unsupported game build. Select a supported game folder or update Jaxe.'
         if ($build) { $diagnosis += " ($build)" }
+    } elseif ($tail -match '(?im)^Error: unsupported image: expected PE32\+, found Pe32[ \t]*\r?$') {
+        $diagnosis = TL 'msg.image32' 'Jaxe requires a supported 64-bit game image. Check the selected game folder. The file is 32-bit.'
+        if ($reportSummary) { $reportSummary.Value = 'Expected a 64-bit game image (PE32+), found PE32' }
+    # Match the loader's temporary image and its own Windows cause, never a later warning.
+    } elseif ($tail -match '(?im)^Error: writing (?:[^\r\n]*[\\/])?jaxe-image-[0-9a-f]{16}\.tmp(?:[ \t]*\r?\n(?:[ \t]*\r?\n)?Caused by:\r?\n[ \t]+|: )[^\r\n]*\(os error 112\)[ \t]*\r?$') {
+        $diagnosis = TL 'msg.cacheFull' 'The cache drive is full (Windows error 112). Free space on the drive containing the Jaxe cache and try again.'
+        if ($reportSummary) { $reportSummary.Value = 'Game image cache drive full (Windows error 112)' }
     } elseif ($tail -match '(?im)^Error: Jaxe requires D3D12 enhanced barriers \(0x887A0004\)\.\s*$') {
         $diagnosis = TL 'msg.enhancedBarriers' 'Jaxe requires Direct3D 12 enhanced barriers. Update your graphics driver or select a compatible GPU, then restart Jaxe.'
     } elseif ($tail -match 'no compatible hardware adapter selected; D3D12 returned a software adapter') {
@@ -9211,6 +9253,7 @@ function Show-ControlsGuide {
         @('Z', 'Radio (Left Arrow or 3 too)'), @('Left / Right Mouse', 'Vehicle weapons (bumpers)'), @('Shift / Ctrl', 'Lean forward / back'),
         @('Backspace', 'B button (vehicle action)'), @('Aircraft', 'W / S throttle, A / D yaw, Num8 / Num5 nose, Num4 / Num6 roll, G gear, Mouse1 or Space fire'))
     $triggers = @(
+        @('W / S', 'Hold W to start the engine. At the rev gauge, W raises the revs and S lowers them. Release both to hold.'),
         @('O', 'Hold the letter O for half throttle while driving or 50% RT on foot.'),
         @('O + 9 / 0', 'Keep holding O. Press 9 for less or 0 for more.'),
         @('U + 7 / 8', 'Hold U for 50% LT. Press 7 for less or 8 for more.'),
@@ -13479,7 +13522,9 @@ function Invoke-CrashCheck($check) {
     # temporary GPU stalls and the ordinary device-removal diagnostics do not.
     $fatal = $tail -match '(?im)^(?:jaxe: (?:host GPU failure:|unhandled exception\b|panic on thread\b)|host abort \(the process exits with code 3\)|thread .+ panicked at )' -or
         $tail -match '(?im)(?:copies back: |mips: the title''s branch )[^\r\n]*; stopping\s*$|title: (?:aborts|calls terminate|passed an invalid parameter)\b|host GPU device removed (?:after|while)\b'
-    $diagnosis = Get-LaunchDiagnosis $tail $commitPrefix
+    $reportSummary = ''
+    $diagnosis = Get-LaunchDiagnosis $tail $commitPrefix ([ref]$reportSummary)
+    if ($reportSummary) { $script:crashExitSummary = $reportSummary }
     if ($diagnosis) { $fatal = $true }
     $clean = $tail -match 'title: suspending \((window closed|quit)'
     $freshTitleCrash = $check.Started -and $last -and $last.Name -like '*.crash.log' -and $last.LastWriteTimeUtc -ge $check.Started.ToUniversalTime()
