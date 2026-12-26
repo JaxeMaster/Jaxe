@@ -1,6 +1,8 @@
 //! `New-DesktopShortcut`: `jaxe.lnk` on the desktop, with jaxe's icon.
 
-use std::path::{Path, PathBuf};
+#[cfg(windows)]
+use std::path::Path;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
@@ -17,11 +19,11 @@ struct Link {
     icon: PathBuf,
 }
 
-/// The program when the folder has it (the shortcut then opens a program, not PowerShell).
+/// The packaged CMD, or the script in a source checkout.
 fn link(install: &Install) -> Link {
     let root = &install.root;
-    let starter = root.join("jaxe Launcher.exe");
-    let (target, arguments) = if starter.exists() {
+    let starter = root.join("jaxe Launcher.cmd");
+    let (target, arguments) = if starter.is_file() {
         (starter, String::new())
     } else {
         let script = root.join("jaxe.ps1");
@@ -40,17 +42,10 @@ fn link(install: &Install) -> Link {
     }
 }
 
-/// Whether the shortcut that is there opens another install that still exists. Only the player replaces that one, with
-/// the tool.
-fn is_anothers(folder: Option<&Path>, own: &Path) -> bool {
-    let real = |path: &Path| std::fs::canonicalize(path).ok();
-    folder.is_some_and(|folder| folder.join("jaxe.ps1").is_file() && real(folder) != real(own))
-}
-
 /// Makes or renews it. False when it could not be written.
 pub fn make(ctx: &Ctx) -> bool {
     let made = write(&link(&ctx.install));
-    if made {
+    if made && is_due(ctx) {
         // Without it the next start makes the shortcut again, which does no harm.
         let _ = ctx.change(&[("Shortcut", "Made")]);
     }
@@ -66,13 +61,22 @@ fn is_due(ctx: &Ctx) -> bool {
 /// Once per install, after its settings are there: deleting the shortcut is respected.
 pub fn make_once(ctx: &Arc<Ctx>) {
     static TRIED: AtomicBool = AtomicBool::new(false);
-    if is_due(ctx) && !TRIED.swap(true, Ordering::Relaxed) {
+    if cfg!(test) || TRIED.load(Ordering::Relaxed) {
+        return;
+    }
+    let Ok(settings) = ctx.store.current() else {
+        return;
+    };
+    let due = !settings.is("Shortcut", "Made");
+    if !TRIED.swap(true, Ordering::Relaxed) {
         let ctx = ctx.clone();
         thread::spawn(move || {
-            if is_anothers(folder_now().as_deref(), &ctx.install.root) {
+            let link = link(&ctx.install);
+            if !due && !link.target.ends_with("jaxe Launcher.cmd") {
+                return;
+            }
+            if automatic(&link, due) && due {
                 let _ = ctx.change(&[("Shortcut", "Made")]);
-            } else {
-                make(&ctx);
             }
         });
     }
@@ -83,10 +87,25 @@ fn write(link: &Link) -> bool {
     with_com(|| save(link, &file()?)).is_some()
 }
 
-/// The folder the shortcut on the desktop opens its program in: the install it belongs to.
 #[cfg(windows)]
-fn folder_now() -> Option<PathBuf> {
-    with_com(|| folder_of(&file()?))
+fn automatic(link: &Link, due: bool) -> bool {
+    with_com(|| make_at(link, &file()?, due)).unwrap_or(false)
+}
+
+/// Only repair a stock shortcut to this install's old starter, even when that starter is gone.
+#[cfg(windows)]
+fn make_at(link: &Link, file: &Path, due: bool) -> windows::core::Result<bool> {
+    if file.exists() {
+        if !link.target.ends_with("jaxe Launcher.cmd")
+            || !matches_link(file, &link.folder, "jaxe Launcher.exe")?
+        {
+            return Ok(false);
+        }
+    } else if !due {
+        return Ok(false);
+    }
+    save(link, file)?;
+    Ok(true)
 }
 
 /// On a thread of its own: COM is set up for it alone.
@@ -139,7 +158,7 @@ fn save(link: &Link, file: &Path) -> windows::core::Result<()> {
 }
 
 #[cfg(windows)]
-fn folder_of(file: &Path) -> windows::core::Result<PathBuf> {
+fn matches_link(file: &Path, root: &Path, starter: &str) -> windows::core::Result<bool> {
     use windows::Win32::System::Com::{
         CLSCTX_INPROC_SERVER, CoCreateInstance, IPersistFile, STGM_READ,
     };
@@ -151,15 +170,30 @@ fn folder_of(file: &Path) -> windows::core::Result<PathBuf> {
         let loader: IPersistFile = shell.cast()?;
         loader.Load(&HSTRING::from(file), STGM_READ)?;
         let mut folder = [0u16; 1024];
+        let mut target = [0u16; 1024];
+        let mut description = [0u16; 256];
+        let mut arguments = [0u16; 256];
         shell.GetWorkingDirectory(&mut folder)?;
-        let end = folder.iter().position(|c| *c == 0).unwrap_or(folder.len());
-        Ok(PathBuf::from(String::from_utf16_lossy(&folder[..end])))
+        shell.GetPath(&mut target, std::ptr::null_mut(), 0)?;
+        shell.GetDescription(&mut description)?;
+        shell.GetArguments(&mut arguments)?;
+        let value = |buf: &[u16]| {
+            let end = buf.iter().position(|c| *c == 0).unwrap_or(buf.len());
+            String::from_utf16_lossy(&buf[..end])
+        };
+        let expected = root.join(starter);
+        Ok(
+            value(&target).eq_ignore_ascii_case(&expected.to_string_lossy())
+                && value(&folder).eq_ignore_ascii_case(&root.to_string_lossy())
+                && value(&description).eq_ignore_ascii_case("jaxe launcher")
+                && arguments[0] == 0,
+        )
     }
 }
 
 #[cfg(not(windows))]
-fn folder_now() -> Option<PathBuf> {
-    None
+fn automatic(_: &Link, _: bool) -> bool {
+    false
 }
 
 #[cfg(not(windows))]
@@ -173,7 +207,7 @@ mod tests {
     use crate::testing;
 
     #[test]
-    fn a_folder_with_the_program_gets_a_shortcut_to_it_and_one_without_to_powershell() {
+    fn packaged_shortcuts_use_the_cmd_and_source_checkouts_use_powershell() {
         let t = testing::ctx("shortcut");
         let root = t.ctx.install.root.clone();
         let old = link(&t.ctx.install);
@@ -187,7 +221,9 @@ mod tests {
                 .ends_with(&format!("-File \"{}\"", script.display()))
         );
 
-        let starter = t.file("jaxe/jaxe Launcher.exe", "");
+        t.file("jaxe/jaxe Launcher.exe", "old");
+        assert_eq!(link(&t.ctx.install), old);
+        let starter = t.file("jaxe/jaxe Launcher.cmd", "");
         let new = link(&t.ctx.install);
         assert_eq!(
             new,
@@ -198,20 +234,6 @@ mod tests {
                 icon: root.join("jaxe.ico"),
             }
         );
-    }
-
-    #[test]
-    fn a_shortcut_to_another_install_stays_unless_that_one_is_gone() {
-        let t = testing::ctx("shortcut-other");
-        let own = t.ctx.install.root.clone();
-        t.file("jaxe/jaxe.ps1", "");
-        let other = t.file("other/jaxe.ps1", "");
-        let other = other.parent().unwrap();
-        assert!(is_anothers(Some(other), &own));
-        assert!(!is_anothers(Some(&own), &own));
-        assert!(!is_anothers(None, &own));
-        std::fs::remove_file(other.join("jaxe.ps1")).unwrap();
-        assert!(!is_anothers(Some(other), &own));
     }
 
     #[test]
@@ -231,12 +253,33 @@ mod tests {
     /// In a folder of its own, never on the desktop.
     #[cfg(windows)]
     #[test]
-    fn the_folder_of_a_shortcut_is_read_back() {
+    fn only_a_stock_shortcut_of_this_install_is_repaired_even_after_made() {
         let t = testing::ctx("shortcut-read");
-        let link = link(&t.ctx.install);
         let file = t.file("made/x.txt", "").with_file_name("jaxe.lnk");
-        assert!(with_com(|| folder_of(&file)).is_none());
-        with_com(|| save(&link, &file)).expect("the shortcut");
-        assert_eq!(with_com(|| folder_of(&file)), Some(link.folder));
+        t.file("jaxe/jaxe Launcher.cmd", "");
+        let new = link(&t.ctx.install);
+        let once = |due| with_com(|| make_at(&new, &file, due)).unwrap();
+        assert!(!once(false));
+        assert!(!file.exists());
+        assert!(once(true));
+        assert!(!once(true));
+
+        let mut old = link(&t.ctx.install);
+        old.target = old.folder.join("jaxe Launcher.exe");
+        let save_old = |link: &Link| with_com(|| save(link, &file)).unwrap();
+        old.arguments = "-NoGui".into();
+        save_old(&old);
+        assert!(!once(true));
+        old.arguments.clear();
+        let other = t.file("other/jaxe.ps1", "");
+        let own = old.folder.clone();
+        old.folder = other.parent().unwrap().to_owned();
+        save_old(&old);
+        assert!(!once(true));
+        old.folder = own;
+        save_old(&old);
+        assert!(once(false));
+        assert!(!once(false));
+        assert!(with_com(|| matches_link(&file, &new.folder, "jaxe Launcher.cmd")).unwrap());
     }
 }
