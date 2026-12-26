@@ -108,6 +108,27 @@ fn is_kept(path: &str) -> bool {
     KEPT.contains(&path.split('/').next().unwrap_or_default()) || path == BINDINGS
 }
 
+/// Older releases may contain files no longer allowed in a Windows package.
+/// Match the radio filenames from the release checker, leaving other ViceHook installations alone.
+fn retired(path: &str) -> bool {
+    let name = path
+        .rsplit('/')
+        .next()
+        .unwrap_or_default()
+        .trim_end_matches([' ', '.']);
+    path.starts_with("addons/addspotify/")
+        || matches!(
+            name,
+            "jaxe launcher.exe"
+                | "addspotify.zip"
+                | "zspotifyradiotrial.dll"
+                | "spotifyspatialaudio.exe"
+                | "spotifyradiometadata.exe"
+                | "radiocontrolpanel.exe"
+        )
+        || (name.starts_with("spotifyradiobridgecli-") && name.ends_with(".zip"))
+}
+
 /// Why an update that was interrupted cannot be taken back now, and what to do.
 fn stuck(error: io::Error) -> Stop {
     Stop::Failed(vec![
@@ -212,9 +233,8 @@ impl<'a> Work<'a> {
         paths.retain(|path| {
             let own = path.to_ascii_lowercase();
             let ours = !is_kept(path) || own == BINDINGS && !own_bindings;
-            // Older releases may contain the retired starter. Never put it back.
             ours && own != VERSION
-                && own != "jaxe launcher.exe"
+                && !retired(&own)
                 && !(as_one && own.starts_with("bin/shader-replace/"))
         });
         if as_one {

@@ -92,7 +92,6 @@
     ["WaveWidth", "Auto"],
     ["Multiplayer", "Off"],
     ["AddProne", "On"],
-    ["AddSpotify", "On"],
     ["AddHustling", "Off"],
     ["AddGarage", "Off"],
     ["AddEmotes", "Off"],
@@ -1181,12 +1180,6 @@
           "rows": [
             {
               "key": "AddProne",
-              "kind": "toggle",
-              "base": "On",
-              "choices": ["Off", "On"]
-            },
-            {
-              "key": "AddSpotify",
               "kind": "toggle",
               "base": "On",
               "choices": ["Off", "On"]

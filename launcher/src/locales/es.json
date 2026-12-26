@@ -209,6 +209,7 @@
   "msg.resetAll": "¿Devolver todos los ajustes del launcher a sus valores predeterminados? (La carpeta del juego, la de caché y el tema se mantienen.)",
   "msg.resetAllDone": "Todos los ajustes del launcher han vuelto a sus valores predeterminados.",
   "msg.resetTab": "¿Devolver todos los ajustes de esta pestaña a sus valores predeterminados?",
+  "msg.retiredRadioBusy": "No se pudieron eliminar los archivos anteriores de Spotify Radio. Cierra los programas que usan la carpeta de Jaxe y vuelve a intentarlo.",
   "msg.saveRecovered": "Se recuperó {0} de {1}. Una versión más reciente estaba incompleta.",
   "msg.shaderEmpty": "Aún no hay nada que preparar. Juega para registrar los shaders que usa el juego.",
   "msg.shaderOffer": "Han cambiado los ajustes de shaders. ¿Quieres preparar ahora los shaders conocidos para reducir los tirones? Si lo omites, el juego los preparará cuando los necesite.",

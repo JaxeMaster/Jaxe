@@ -209,6 +209,7 @@
   "msg.resetAll": "将所有启动器设置恢复为默认值？（游戏文件夹、缓存文件夹和主题保持不变。）",
   "msg.resetAllDone": "所有启动器设置已恢复为默认值。",
   "msg.resetTab": "将此页所有设置恢复为默认值？",
+  "msg.retiredRadioBusy": "无法移除旧版 Spotify Radio 文件。请关闭正在使用 Jaxe 文件夹的程序，然后重试。",
   "msg.saveRecovered": "已从 {1} 恢复 {0}。较新的版本不完整。",
   "msg.shaderEmpty": "暂时没有需要准备的内容。请先运行游戏，记录使用的着色器。",
   "msg.shaderOffer": "着色器设置已更改。是否立即准备已知的着色器以减少卡顿？如果跳过，游戏会在需要时准备。",

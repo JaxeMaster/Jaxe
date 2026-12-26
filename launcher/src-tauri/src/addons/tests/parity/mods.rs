@@ -316,12 +316,22 @@ pub fn mods(cases: &mut Vec<Case>, offline: &Pages) {
         &[],
         &["AddPandaMart", "Mods=Off"],
     );
-    let no_app = add(
-        "a mod that needs an app stays out",
+    add(
+        "only matching retired radio programs leave the game",
         "mods",
         offline,
-        &[],
-        &["AddSpotify"],
+        &[
+            (
+                "addons/AddSpotify/files/bin/mods/zSpotifyRadioTrial.dll",
+                "managed",
+            ),
+            ("addons/AddSpotify/files/bin/mods/ViceHook.dll", "managed"),
+            ("addons/AddSpotify/files/bin/mods/SpotifyRadio.ini", "mine"),
+            ("bin/mods/zSpotifyRadioTrial.dll", "managed"),
+            ("bin/mods/ViceHook.dll", "changed"),
+            ("bin/mods/SpotifyRadio.ini", "mine"),
+        ],
+        &["AddAutoUpdate"],
     );
     add(
         "mods stay out of multiplayer without a word",
@@ -392,7 +402,6 @@ pub fn mods(cases: &mut Vec<Case>, offline: &Pages) {
         add(name, "mods", offline, files, &["AddViceNet"]);
     }
     cases[no_menu].args["vise"] = json!(false);
-    cases[no_app].app = false;
     cases[no].answer = "No";
     cases[closed].answer = "Cancel";
     for (kind, case) in benches {

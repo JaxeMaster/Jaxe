@@ -52,6 +52,20 @@ function appWith(installed, out = null) {
   return { app, asked, later, end };
 }
 
+test("a stale radio switch cannot offer or fetch a mod", async () => {
+  const { app, asked, later } = appWith([]);
+  const stop = new AbortController();
+  followSwitches(app, stop.signal);
+  app.settings.edit({ AddSpotify: "On" });
+  await later();
+  app.settings.edit({ AddProne: "On" });
+  await later();
+  stop.abort();
+  assert.deepEqual(asked, ["addons.update AddProne"]);
+  assert.equal(rows.has("AddSpotify"), false);
+  assert.equal(mods.some(({ key }) => key === "AddSpotify"), false);
+});
+
 test("a mod that is turned on is fetched when it is missing, one after the other", async () => {
   const { app, asked, later, end } = appWith(["AddProne"]);
   const stop = new AbortController();
@@ -82,6 +96,13 @@ test("a mod that is there but stays out of the game says why when it is turned o
   await later();
   stop.abort();
   assert.deepEqual(asked, ["VI Emotes stays out of the game for now: it needs Mod menu (VISE) on."]);
+});
+
+test("the preview rejects stale radio actions before offering an install", () => {
+  const world = { values: { AddSpotify: "On" } };
+  for (const action of ["mod", "update", "delete"]) {
+    assert.throws(() => preview.actions[action]({ key: "AddSpotify" }, world), { kind: "unknown" });
+  }
 });
 
 test("in the preview a mod and a file go after a yes only", async () => {

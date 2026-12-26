@@ -100,8 +100,6 @@ pub struct Base {
     pub web: Arc<dyn Web>,
     session: Arc<Mutex<Session>>,
     pub game_open: fn() -> bool,
-    /// `Test-AddonApp`: whether an app has registered this kind of link.
-    pub has_app: fn(&str) -> bool,
     /// How long to wait for another launcher to put its files in place.
     pub patience: Duration,
 }
@@ -123,7 +121,6 @@ impl Base {
             session: sessions.entry(root.clone()).or_default().clone(),
             // Tests run beside each other, some with a stand-in for the engine.
             game_open: || !cfg!(test) && process::engine_running(),
-            has_app,
             patience: PATIENCE,
             root,
         }
@@ -137,7 +134,6 @@ impl Base {
             web,
             session: Arc::default(),
             game_open: || false,
-            has_app: |_| true,
             patience: PATIENCE,
         }
     }
@@ -167,28 +163,6 @@ impl Base {
     pub fn note(&self, more: &str) {
         self.session().vise_note.push_str(more);
     }
-}
-
-#[cfg(windows)]
-fn has_app(link: &str) -> bool {
-    use windows_sys::Win32::System::Registry::{
-        HKEY_CLASSES_ROOT, KEY_READ, RegCloseKey, RegOpenKeyExW,
-    };
-    let name: Vec<u16> = link.encode_utf16().chain([0]).collect();
-    let mut key = std::ptr::null_mut();
-    // SAFETY: the name ends in a zero and outlives the call; the key is closed once when it was opened.
-    unsafe {
-        let found = RegOpenKeyExW(HKEY_CLASSES_ROOT, name.as_ptr(), 0, KEY_READ, &mut key) == 0;
-        if found {
-            RegCloseKey(key);
-        }
-        found
-    }
-}
-
-#[cfg(not(windows))]
-fn has_app(_: &str) -> bool {
-    false
 }
 
 /// `Invoke-Background`: the work on a thread of its own, waited for at most this long. `None` when it was not done by

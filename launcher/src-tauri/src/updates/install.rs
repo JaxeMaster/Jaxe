@@ -236,6 +236,31 @@ mod tests {
         assert!(test.install.root.join("jaxe Launcher.cmd").is_file());
     }
 
+    #[test]
+    fn old_releases_cannot_reinstall_retired_radio_files() {
+        let test = testing::ctx("retired-update");
+        let retired = [
+            "preinstalled/ADDSPOTIFY.zip",
+            "preinstalled/SpotifyRadioBridgeCLI-v1.9.4.zip",
+            "bin/mods/zSpotifyRadioTrial.dll",
+            "bin/mods/SpotifySpatialAudio.exe",
+            "bin/mods/SpotifyRadioMetadata.exe",
+            "bin/mods/RadioControlPanel.exe",
+        ];
+        let prone = "preinstalled/AddProne.zip";
+        let saved = "addons/AddSpotify/version.txt";
+        let cache = test.file(&format!("jaxe/{saved}"), "old");
+        let names = [&LAUNCHER[..], &retired, &[prone, saved]].concat();
+        let zip = zip_of(&test, "jaxe/", &names);
+        put_it(&test, &zip, &Script::default(), &|| Ok(())).unwrap();
+        let root = &test.install.root;
+        assert!(root.join(prone).is_file());
+        assert_eq!(fs::read_to_string(cache).unwrap(), "old");
+        for name in retired {
+            assert!(!root.join(name).exists(), "{name}");
+        }
+    }
+
     /// Each file has its own name as its content.
     fn zip_of(test: &Test, folder: &str, names: &[&str]) -> PathBuf {
         let zip = test.file("x.zip", "");

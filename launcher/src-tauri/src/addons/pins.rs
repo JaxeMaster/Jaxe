@@ -68,7 +68,6 @@ pub struct Mod {
     pub vise: String,
     #[serde(default)]
     pub pre: bool,
-    pub app: Option<String>,
     pub loses: Option<String>,
     #[serde(default)]
     pub made: Vec<String>,

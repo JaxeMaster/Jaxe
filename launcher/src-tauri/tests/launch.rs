@@ -89,7 +89,6 @@ const WITHOUT_EFFECT: &[(&str, &[&str])] = &[
             "AddPandaMart",
             "AddProne",
             "AddProtagonist",
-            "AddSpotify",
             "AddViceNet",
             "FixOwnOpti",
         ],

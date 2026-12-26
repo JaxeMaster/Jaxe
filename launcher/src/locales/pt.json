@@ -209,6 +209,7 @@
   "msg.resetAll": "Voltar todos os ajustes do launcher ao padrão? (A pasta do jogo, a do cache e o tema continuam.)",
   "msg.resetAllDone": "Todos os ajustes do launcher voltaram ao padrão.",
   "msg.resetTab": "Voltar todos os ajustes desta aba ao padrão?",
+  "msg.retiredRadioBusy": "Não foi possível remover os arquivos anteriores do Spotify Radio. Feche os programas que usam a pasta do Jaxe e tente novamente.",
   "msg.saveRecovered": "{0} foi recuperado da versão {1}. Uma versão mais recente estava incompleta.",
   "msg.shaderEmpty": "Ainda não há nada para preparar. Jogue para registrar os shaders usados pelo jogo.",
   "msg.shaderOffer": "As configurações de shaders mudaram. Preparar os shaders conhecidos agora para reduzir engasgos? Se você pular esta etapa, o jogo vai prepará-los conforme necessário.",

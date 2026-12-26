@@ -1,6 +1,6 @@
-//! Community mods with a switch each on the Mods page. Nothing of them is shipped but the two that are on by default: a
-//! mod is fetched from its author's own GitHub release, checked against the SHA-256 GitHub lists for the file, and kept
-//! in `addons\<key>\files`. Its files are in `mods\` or `bin\` only while its switch is on.
+//! Community mods with a switch each on the Mods page. Only Prone Firing comes preinstalled and on by default.
+//! Other mods come from their authors' GitHub releases. Check each file against the SHA-256 listed by GitHub
+//! and keep it in `addons\<key>\files`. Deploy it only while its switch is on.
 
 use std::fs;
 use std::io;
@@ -395,7 +395,6 @@ pub enum Out {
     Off,
     Multiplayer,
     Benchmark,
-    App,
     Vise,
     Minimum(&'static str),
     Mods,
@@ -407,7 +406,6 @@ impl Out {
             Self::Off => text!("addons.out.off"),
             Self::Multiplayer => text!("addons.out.multiplayer"),
             Self::Benchmark => text!("addons.out.benchmark"),
-            Self::App => text!("addons.out.spotify"),
             Self::Minimum(version) => text!("addons.out.minimum", version),
             Self::Vise => text!("addons.out.vise"),
             Self::Mods => text!("addons.out.mods"),
@@ -442,10 +440,6 @@ pub fn stays_out(base: &Base, m: &Mod, start: Start) -> Option<Out> {
         (s.on("Multiplayer"), Out::Multiplayer),
         (start.bench, Out::Benchmark),
         (
-            m.app.as_ref().is_some_and(|app| !(base.has_app)(app)),
-            Out::App,
-        ),
-        (
             needs_vise && !start.vise_in,
             minimum.map_or(Out::Vise, Out::Minimum),
         ),
@@ -458,9 +452,52 @@ pub fn stays_out(base: &Base, m: &Mod, start: Start) -> Option<Out> {
     .find_map(|(is_so, out)| is_so.then_some(out))
 }
 
+/// Remove-RetiredRadio: the old cache is evidence of deployment, never an install source.
+/// Compare the bytes even when size and timestamps agree. A failed read must stop launch.
+fn remove_retired_radio(base: &Base, ui: &dyn Ui) -> Done {
+    let saved = base.root.join("addons/AddSpotify/files/bin/mods");
+    let live = base.bin().join("mods");
+    if !saved.try_exists()? {
+        return Ok(());
+    }
+    let _turn = Turn::wait(base, ui)?;
+    for name in [
+        "zSpotifyRadioTrial.dll",
+        "SpotifySpatialAudio.exe",
+        "SpotifyRadioMetadata.exe",
+        "RadioControlPanel.exe",
+        "ViceHook.dll",
+    ] {
+        let (cached, deployed) = (saved.join(name), live.join(name));
+        if !cached.try_exists()? || !deployed.try_exists()? {
+            continue;
+        }
+        if crate::files::passes_link(&base.root, &cached)
+            || crate::files::passes_link(&base.root, &deployed)
+        {
+            return Err(io::Error::from(io::ErrorKind::InvalidInput).into());
+        }
+        if cached.metadata()?.is_file()
+            && deployed.metadata()?.is_file()
+            && sha256(&cached)? == sha256(&deployed)?
+        {
+            fs::remove_file(deployed)?;
+        }
+    }
+    Ok(())
+}
+
 /// `Set-Addons`: before the game starts, every mod in or out. `Err(Stop::Cancelled)` when the player chose not to start
 /// without a mod their save needs.
 pub fn set_all(base: &Base, ui: &dyn Ui, start: Start) -> Done<Vec<String>> {
+    match remove_retired_radio(base, ui) {
+        Ok(()) => {}
+        Err(Stop::Cancelled) => return Err(Stop::Cancelled),
+        Err(Stop::Failed(_)) => {
+            ui.say(Kind::Warning, vec![text!("msg.retiredRadioBusy")]);
+            return Err(Stop::Cancelled);
+        }
+    }
     for m in &pins().mods {
         restore(base, ui, m)?;
         let Some(loses) = m.loses.as_ref().filter(|_| is_in(base, m)) else {

@@ -55,24 +55,6 @@
       }
     },
     {
-      "key": "AddSpotify",
-      "name": "Spotify Radio",
-      "repo": "Geovannisz/Spotify-Radio-Bridge",
-      "asset": "^SpotifyRadioBridgeCLI-v[\\d.]+\\.zip$",
-      "vise": "",
-      "app": "spotify",
-      "map": [
-        ["^engine/mods/([^/]+)$", "bin/mods/$1"]
-      ],
-      "pin": {
-        "tag": "v1.9.4",
-        "name": "SpotifyRadioBridgeCLI-v1.9.4.zip",
-        "packed": "C1BB868001B6F37E34A4404B17DCAC1C1E5426A1B2F82470FC62F1D5B05936C5",
-        "url": "https://github.com/Geovannisz/Spotify-Radio-Bridge/releases/download/v1.9.4/SpotifyRadioBridgeCLI-v1.9.4.zip",
-        "sha": "B7B9FAB07F6CCAE0C2996B34DF407C5367B7FD9D2A1EBBAAB0DA0ECE8D249F03"
-      }
-    },
-    {
       "key": "AddEmotes",
       "name": "VI Emotes",
       "repo": "skicarver522/VI-Emotes",

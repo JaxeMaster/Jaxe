@@ -6,7 +6,7 @@ import type { AddPlan, InstalledMod, KnownMod } from "./facts.ts";
 
 const text = (key: string, ...args: Text["args"]): Text => ({ key, args });
 
-const versions: Record<string, string> = { AddProne: "v1.0.1", AddSpotify: "v1.2.0" };
+const versions: Record<string, string> = { AddProne: "v1.0.1" };
 
 let order = [
   { name: "vehicle-names.dll", on: true, needs: "" },
@@ -18,7 +18,8 @@ const isOn = (world: World, key: string) => world.values[key] === "On";
 
 /** catalog::stays_out in src-tauri/src/addons, without what this PC has. */
 function out(world: World, key: string): Text | null {
-  const mod = catalog.mods.find((one) => one.key === key)!;
+  const mod = catalog.mods.find((one) => one.key === key);
+  if (!mod) throw { kind: "unknown" } satisfies Refusal;
   if (!isOn(world, key) || !versions[key]) return null;
   if (isOn(world, "Multiplayer")) return text("addons.out.multiplayer");
   if (key === "AddPandaMart" || key === "AddHustling") {

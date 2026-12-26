@@ -45,12 +45,11 @@ $result = [ordered]@{
     modCheckHours = [int]$AddonCheckHours
     mods = [object[]]@(foreach ($key in $ModCatalog.Keys) {
         $m = $ModCatalog[$key]
-        $unknown = @($m.Keys | Where-Object { $_ -notin 'Name', 'Repo', 'Asset', 'Vise', 'Map', 'Pin', 'Pre', 'App', 'Made', 'Loses' })
+        $unknown = @($m.Keys | Where-Object { $_ -notin 'Name', 'Repo', 'Asset', 'Vise', 'Map', 'Pin', 'Pre', 'Made', 'Loses' })
         if ($unknown) { throw "$key has something new: $unknown" }
         if ($m.Vise -notin 'Needed', 'Optional', '') { throw "$key needs VISE in a new way: $($m.Vise)" }
         $o = [ordered]@{ key = $key; name = $m.Name; repo = $m.Repo; asset = $m.Asset; vise = $m.Vise }
         if ($m['Pre']) { $o.pre = $true }
-        if ($m['App']) { $o.app = $m.App }
         if ($m['Loses']) { $o.loses = $m.Loses }
         if ($m['Made']) { $o.made = [string[]]$m.Made }
         $o.map = [object[]]@(foreach ($pair in $m.Map) { , [string[]]@($pair[0], $pair[1]) })

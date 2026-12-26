@@ -209,6 +209,7 @@
   "msg.resetAll": "Alle Launcher-Einstellungen auf Standard zurücksetzen? (Spielordner, Cache-Ordner und Design bleiben erhalten.)",
   "msg.resetAllDone": "Alle Launcher-Einstellungen sind wieder auf Standard.",
   "msg.resetTab": "Alle Einstellungen dieses Tabs auf Standard zurücksetzen?",
+  "msg.retiredRadioBusy": "Die bisherigen Spotify Radio-Dateien konnten nicht entfernt werden. Schließe Programme, die den Jaxe-Ordner verwenden, und versuche es erneut.",
   "msg.saveRecovered": "{0} wurde aus {1} wiederhergestellt. Eine neuere Version war unvollständig.",
   "msg.shaderEmpty": "Noch nichts vorzubereiten. Beim Spielen werden die verwendeten Shader erfasst.",
   "msg.shaderOffer": "Die Shader-Einstellungen haben sich geändert. Bekannte Shader jetzt vorbereiten, um Ruckler zu verringern? Andernfalls bereitet das Spiel sie bei Bedarf vor.",

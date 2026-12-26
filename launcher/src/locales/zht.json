@@ -209,6 +209,7 @@
   "msg.resetAll": "將所有啟動器設定恢復為預設值？（遊戲資料夾、快取資料夾和主題保持不變。）",
   "msg.resetAllDone": "所有啟動器設定已恢復為預設值。",
   "msg.resetTab": "將此頁所有設定恢復為預設值？",
+  "msg.retiredRadioBusy": "無法移除舊版 Spotify Radio 檔案。請關閉正在使用 Jaxe 資料夾的程式，然後重試。",
   "msg.saveRecovered": "已從 {1} 復原 {0}。較新的版本不完整。",
   "msg.shaderEmpty": "目前沒有需要準備的內容。請先執行遊戲，記錄使用的著色器。",
   "msg.shaderOffer": "著色器設定已變更。要立即準備已知的著色器以減少卡頓嗎？若略過，遊戲會在需要時準備。",

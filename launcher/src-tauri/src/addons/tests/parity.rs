@@ -30,7 +30,6 @@ struct Case {
     args: Value,
     /// To a question: Yes, No, or Cancel for one that is closed without an answer.
     answer: &'static str,
-    app: bool,
     /// A link and the file it leads to, where the system has them for everyone.
     link: Option<(&'static str, &'static str)>,
 }
@@ -46,7 +45,6 @@ impl Case {
             on: vec![],
             args: json!({ "on": true, "vise": true }),
             answer: "Yes",
-            app: true,
             link: None,
         }
     }
@@ -65,9 +63,6 @@ impl Case {
     /// The same call of this launcher: its answer, and what the player was told.
     fn run(&self, root: &Path) -> (Value, Vec<String>, Base) {
         let mut base = Base::testing(root, Arc::new(self.pages.clone()));
-        if !self.app {
-            base.has_app = |_| false;
-        }
         if self.args["game"] == true {
             base.game_open = || true;
         }
@@ -222,7 +217,7 @@ fn the_same_folders_and_the_same_network_give_the_same_files_and_answers() {
                 .map(|(k, v)| (k.to_owned(), json!(v)))
                 .collect();
             json!({
-                "name": c.name, "call": c.call, "settings": settings, "args": c.args, "app": c.app,
+                "name": c.name, "call": c.call, "settings": settings, "args": c.args,
                 "answers": [c.answer], "web": c.pages.all,
             })
         })

@@ -174,11 +174,11 @@ Merged since `ea616ed`, and where each is here:
 | [#673](https://github.com/JaxeMaster/Jaxe/pull/673) | A processor sample that is missing no longer counts as 0 in the benchmark | `tune/score.rs` |
 | [#676](https://github.com/JaxeMaster/Jaxe/pull/676) | `JAXE_GPU_PROFILE_SHOWN` for the F1 panel | `launch/plan.rs` |
 
-From `484367d` through `45f88df` on main, checked on Windows 11 with temporary installs and made-up zips.
+From `484367d` through `e4e5b0d` on main, checked on Windows with temporary installs and made-up zips.
 
 | On main | Changes | Here |
 |---|---|---|
-| #632 (`50438cb`) | Spotify Radio v1.9.4 for WKTT with VISE | `tools/addons.ps1` reads both SHA-256 pins from the PowerShell catalogue offline. `addons/catalog.rs` checks the bundled zip against its own pin |
+| #707 | Retire Spotify Radio | Play and benchmarks remove only the five known programs that still match cached copies by SHA-256. A failure warns and cancels launch. The cache, backups, settings and manual replacements stay. Updates skip retired radio files from older packages. Only Prone Firing has a bundled zip pin. |
 | `e1d7705` | PandaMart v8 and Vice Hustling | `addons/catalog.rs` checks the package before replacement and the layout again after an update. The phone plugin, ini and catalogue go in `bin/plugins` with Mod menu and VISE 0.9.8 or newer. Older packages use `mods`. Vice Hustling needs 0.5.0 and Luau. `addons/vise_files.rs` reads the bundle deployed this start. Quicksave follows the actual menu |
 | #712 | Keep Windows download markers | Both startup paths leave existing streams alone. Add-on and AMD-NR installs keep them. Update rollback and local mod imports preserve them even on byte copies. Marked archives pass their marker to extracted files. Staging stops if the marker exceeds 64 KiB. |
 | #712 | Shader compiler cancellation | Windows cancellation at process creation shows an informational message and ends the job without a retry. Other start errors still report the failure. |
@@ -321,8 +321,7 @@ in place of the engine. The rest needs the real game, a mouse, or another PC. Us
 - [ ] In Mods, try PandaMart with a mods-only release and VISE 0.9.7, then v8 with 0.9.8. Check the phone shop,
       saved settings and the warning for an old phone DLL. Try Vice Hustling with and without Luau. Compare the deployed
       versions in Save Logs. Lock a VISE loader and check multiplayer stops, then release it and retry.
-- [ ] Play WKTT with the bundled Spotify Radio v1.9.4 and VISE. After a Windows download block, restart and check
-      there is no automatic retry until a manual replacement succeeds.
+- [ ] After a Windows download block, restart and check there is no automatic retry until a manual replacement succeeds.
 - [ ] Mods: update each add-on; the game must be closed for it. Switch between both launchers with VISE, Kerosene,
       multiplayer and mods on: neither downloads or replaces anything again. *Update DirectX* changes the version of
       `bin\D3D12\D3D12Core.dll`.

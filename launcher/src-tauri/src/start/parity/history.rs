@@ -153,7 +153,7 @@ fn a_failed_start_is_offered_the_same_settings_from_either_launchers_file() {
 fn a_previous_launch_is_resumed_from_either_launchers_file() {
     let addons = [
         ("AddProne", "Off"),
-        ("AddSpotify", "On"),
+        ("AddEmotes", "On"),
         ("AddContractor", "On"),
         ("AddGarage", "Off"),
     ];
@@ -167,7 +167,7 @@ fn a_previous_launch_is_resumed_from_either_launchers_file() {
         (&[], |_| {}),
         (&[("Upscaler", "FSR"), ("Resolution", "1920x1080")], |_| {}),
         (&[("Extra", "JAXE_LOG=debug")], |_| {}),
-        (&[("AddSpotify", "Off")], |_| {}),
+        (&[("AddEmotes", "Off")], |_| {}),
         (&[("Multiplayer", "On")], |_| {}),
         (&[], |r| r["Values"]["Upscaler"] = "Odd".into()),
         (&[], |r| r["Values"]["Extra"] = "JAXE_LOG=debug".into()),

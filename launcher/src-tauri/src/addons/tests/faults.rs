@@ -586,46 +586,42 @@ fn opening_the_launcher_takes_away_what_only_older_versions_used() {
 }
 
 #[test]
-fn the_bundled_spotify_zip_needs_its_own_checksum() {
+fn the_bundled_prone_zip_needs_its_own_checksum() {
     // The installer keeps a static catalogue entry while its download worker runs.
-    static SPOTIFY: std::sync::OnceLock<super::super::pins::Mod> = std::sync::OnceLock::new();
-    let place = Place::new("spotify");
+    static PRONE: std::sync::OnceLock<super::super::pins::Mod> = std::sync::OnceLock::new();
+    let place = Place::new("prone");
     let base = place.base();
     let pages = Pages {
         dir: base.root.join("preinstalled"),
         ..Pages::default()
     };
-    let zip = "AddSpotify.zip";
-    let good = &[
-        ("engine/mods/ViceHook.dll", "hook"),
-        ("engine/mods/SpotifyRadio.ini", "settings"),
-    ];
+    let zip = "AddProne.zip";
+    let good = &[("prone-firing.asi", "plugin")];
     let packed = pages.zip(zip, good);
     let original = fs::read(pages.dir.join(zip)).unwrap();
-    let m = SPOTIFY.get_or_init(|| {
+    let m = PRONE.get_or_init(|| {
         let all: super::super::pins::Pins =
             serde_json::from_str(include_str!("../../../../schema/addons.json")).unwrap();
-        let mut m = all
-            .mods
-            .into_iter()
-            .find(|m| m.key == "AddSpotify")
-            .unwrap();
+        let mut m = all.mods.into_iter().find(|m| m.key == "AddProne").unwrap();
         let pin = m.pin.as_mut().unwrap();
         pin.packed = packed;
         m
     });
     let ui = Script::default();
-    pages.zip(zip, &[("engine/mods/ViceHook.dll", "other")]);
+    pages.zip(zip, &[("prone-firing.asi", "other")]);
     let failure = catalog::install(&base, &ui, m, true).unwrap().unwrap_err();
     assert_eq!(failure.key, "addons.why.checksum");
     assert!(!catalog::is_there(&base, m));
 
     fs::write(pages.dir.join(zip), original).unwrap();
+    #[cfg(windows)]
+    testing::marker::mark(&pages.dir.join(zip));
     catalog::install(&base, &ui, m, true).unwrap().unwrap();
     assert_eq!(catalog::version(&base, m), m.pin.as_ref().unwrap().tag);
-    let files = content(&catalog::dir(&base, m).join("files/bin/mods"));
-    assert_eq!(files["ViceHook.dll"], "hook");
-    assert_eq!(files["SpotifyRadio.ini"], "settings");
+    let files = content(&catalog::dir(&base, m).join("files/mods"));
+    assert_eq!(files["prone-firing.asi"], "plugin");
+    #[cfg(windows)]
+    testing::marker::check(&catalog::dir(&base, m).join("files/mods/prone-firing.asi"));
 }
 
 #[cfg(windows)]
@@ -695,5 +691,120 @@ fn windows_blocks_pause_only_automatic_downloads_until_a_verified_install() {
         assert!(!marker.exists());
         play(&place.base());
         assert_eq!(fs::read(live).unwrap(), b"net 2");
+    }
+}
+
+#[test]
+fn retired_radio_is_not_offered_even_with_a_saved_switch() {
+    let test = testing::ctx("retired-actions");
+    let s = Settings::read(&crate::ini::Document::parse(
+        "AddSpotify=On\nAddAutoUpdate=On",
+    ));
+    assert!(s.on("AddAutoUpdate") && s.on("AddProne"));
+    assert!(!s.on("AddSpotify"));
+    assert!(catalog::find("AddSpotify").is_none());
+    for name in ["mod", "update", "delete"] {
+        assert_eq!(
+            action(&test.ctx, name, json!({"key": "AddSpotify"})),
+            Err(Refusal::Unknown)
+        );
+    }
+    assert!(action(&test.ctx, "mod", json!({"key": "AddProne"})).is_ok());
+}
+
+#[test]
+fn retired_radio_cleanup_at_play_and_benchmark_keeps_manual_files() {
+    let place = Place::new("retired");
+    let base = place.base();
+    let cache = base.root.join("addons/AddSpotify");
+    let saved = cache.join("files/bin/mods");
+    let live = base.bin().join("mods");
+    let programs = [
+        "zSpotifyRadioTrial.dll",
+        "SpotifySpatialAudio.exe",
+        "SpotifyRadioMetadata.exe",
+        "RadioControlPanel.exe",
+        "ViceHook.dll",
+    ];
+    tree(
+        &cache,
+        &[
+            ("version.txt", "old"),
+            ("yours/bin/mods/ViceHook.dll", "backup"),
+        ],
+    );
+    let s = settings(&["AddSpotify", "AddAutoUpdate"]);
+    tree(&live, &[("ViceHook.dll", "no cache")]);
+    set_up(&base, &Script::default(), &s, false).unwrap();
+    assert_eq!(content(&live)["ViceHook.dll"], "no cache");
+    for bench in [false, true] {
+        for name in programs {
+            tree(&saved, &[(name, "managed")]);
+            tree(&live, &[(name, "managed")]);
+        }
+        let keep = &[("SpotifyRadio.ini", "mine"), ("unrelated.dll", "other")];
+        tree(&saved, keep);
+        tree(&live, keep);
+        let before = content(&cache);
+        let prepare = || set_up(&base, &Script::default(), &s, bench).unwrap();
+        assert!(prepare().deployed_mods.is_empty());
+        assert_eq!(content(&live).len(), 2);
+        for (name, value) in keep {
+            assert_eq!(content(&live)[*name], *value);
+        }
+        assert_eq!(content(&cache), before);
+
+        for name in ["ViceHook.dll", "RadioControlPanel.exe"] {
+            tree(&live, &[(name, "changed")]);
+            let time = fs::metadata(saved.join(name)).unwrap().modified().unwrap();
+            File::options()
+                .write(true)
+                .open(live.join(name))
+                .unwrap()
+                .set_modified(time)
+                .unwrap();
+        }
+        prepare();
+        assert_eq!(content(&live)["ViceHook.dll"], "changed");
+        assert_eq!(content(&live)["RadioControlPanel.exe"], "changed");
+        assert_eq!(content(&cache), before);
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn retired_radio_lock_warns_and_stops_launch_until_retry() {
+    let test = testing::ctx("retired-lock");
+    let root = &test.install.root;
+    let live = root.join("bin/mods");
+    let right = dll(&format!("{}.0", pins().agility.version));
+    tree(
+        root,
+        &[
+            ("bin/D3D12/D3D12Core.dll", &right),
+            ("bin/D3D12/d3d12SDKLayers.dll", &right),
+        ],
+    );
+    let file = "zSpotifyRadioTrial.dll";
+    let s = settings(&[]);
+    for bench in [false, true] {
+        for deny_read in [true, false] {
+            let ui = Script::default();
+            let files = &[(file, "managed")];
+            tree(&root.join("addons/AddSpotify/files/bin/mods"), files);
+            tree(&live, files);
+            let lock = if deny_read {
+                testing::unreadable(&live.join(file))
+            } else {
+                hold(&live)
+            };
+            let prepare = || super::super::prepare_run(&test.ctx, &ui, &s, bench);
+            assert_eq!(prepare(), Err(Stop::Cancelled));
+            assert!(ui.told().iter().any(|line| line.contains("Spotify Radio")));
+            drop(lock);
+            assert!(live.join(file).is_file());
+            prepare().unwrap();
+            assert!(!live.join(file).exists());
+        }
     }
 }

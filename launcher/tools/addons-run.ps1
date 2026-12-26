@@ -1,7 +1,7 @@
 # Runs the PowerShell launcher's own add-on functions on prepared folders, for src-tauri/src/addons/tests.rs, which runs
 # this launcher's on copies of them and compares the files and the answers.
 #
-# $Dir\cases.json has the cases: { name, call, settings, args, answers, app, web }. A case's install is $Dir\ps\<name>.
+# $Dir\cases.json has the cases: { name, call, settings, args, answers, web }. A case's install is $Dir\ps\<name>.
 # There is no network: `web` has what an address answers. Prints one JSON object for each case.
 param(
     [Parameter(Mandatory)][string]$Release,
@@ -44,7 +44,7 @@ function Find-Paths($ast) {
 $functions = 'Get-Sha256', 'Remove-OldMods', 'Remove-BundledScripts', 'Test-ViseTree', 'Restore-ViseTree', 'Install-ViseTree', 'Update-Vise', 'Get-Vise', 'Read-ViseMenuProfile',
     'Get-ViseMenuKey', 'Initialize-ViseMenuKey', 'Set-StoryQuicksave', 'Test-ViseLoader', 'Remove-ViseLoaders', 'Set-Vise', 'Get-ViseInfo', 'Get-Sixm', 'Set-Sixm', 'Remove-OldSixm',
     'Install-PackageFiles', 'Test-KeroseneTree', 'Get-Kerosene', 'Set-Kerosene', 'Install-Radio', 'Get-AddonVersion', 'Test-SameAddonFile', 'Set-Addon', 'Install-Addon', 'Test-AddonIn',
-    'Get-AddonBlock', 'Set-Addons', 'Update-Addon', 'Get-ModRules', 'Write-ProfileRecord',
+    'Get-AddonBlock', 'Remove-RetiredRadio', 'Set-Addons', 'Update-Addon', 'Get-ModRules', 'Write-ProfileRecord',
     'Remove-Addon', 'Show-DeleteMod'
 $values = 'ViseUrl', 'ViseSha', 'ViseRepo', 'ViseHeldBack', 'ViseHoldUrl', 'ViseHoldSha', 'ViseNeed', 'ViseCheckHours', 'PinnedFetch', 'ViseFetch', 'SixmRepo', 'SixmNeed', 'KeroseneTag',
     'KeroseneUrl', 'KeroseneSha', 'RadioUrl', 'RadioSha', 'ModCatalog', 'AddonCheckHours', 'AddonCheck', 'AddonFetch'
@@ -125,7 +125,6 @@ function Show-Msg($text, $buttons = 'OK') {
     $answer
 }
 function Test-AddonGameOpen { [bool]$script:case.args.game }
-function Test-AddonApp { [bool]$script:case.app }
 function Update-AddonButton { }
 function TL($key, $english) { $english }
 function Set-FixSetting($key, $value) { [void]$script:said.Add("$key=$value") }
