@@ -549,11 +549,12 @@ fn the_window_hears_of_versions_reasons_and_the_menu_key() {
         keys,
         pins().mods.iter().map(|m| &*m.key).collect::<Vec<_>>()
     );
+    assert!(!keys.contains(&"AddSpotify"));
     let net = json!({ "key": "AddViceNet", "version": "1.0", "there": true, "out": { "key": "addons.out.vise", "args": [] } });
     assert_eq!(mods.last(), Some(&net));
     assert_eq!(
-        mods[2],
-        json!({ "key": "AddEmotes", "version": "", "there": false, "out": null })
+        mods.iter().find(|m| m["key"] == "AddEmotes").unwrap(),
+        &json!({ "key": "AddEmotes", "version": "", "there": false, "out": null })
     );
     // Asked right after the switch was turned, without waiting for the fact.
     test.store

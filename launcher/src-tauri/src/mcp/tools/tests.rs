@@ -259,7 +259,12 @@ fn settings_are_found_by_page_words_and_change() {
             .map(|row| row["key"].as_str().unwrap().to_owned());
         keys.collect::<Vec<_>>()
     };
-    assert_eq!(list(json!({})).len(), 141);
+    let all = list(json!({}));
+    assert_eq!(all.len(), 140);
+    assert!(all.iter().any(|key| key == "AddProne"));
+    assert!(list(json!({ "search": "Spotify" })).is_empty());
+    call(&test, "get_setting", json!({ "key": "AddSpotify" })).unwrap_err();
+    change(&test, &[("AddSpotify", "On")]).unwrap_err();
     assert_eq!(list(json!({ "page": "play" })), ["CheckUpdatesOnPlay"]);
     assert_eq!(list(json!({ "page": "Controls" })).len(), 3);
     assert!(list(json!({ "search": "DLSS5" })).contains(&"AmdNrQuickNr".to_owned()));
