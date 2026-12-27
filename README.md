@@ -514,6 +514,8 @@ Both RDNA 3 modes use the detected adapter (including RDNA 3.5), keep the cable 
 
 Look for `LOD dither disabled` in the log (`6590393ed93ff071` for the dive). Check for abrupt detail changes, overlapping objects and thinner cables while moving. If it hangs again, enable **Crash data** before repeating the same route, then use **Tools → Save Logs**. Note where it happened and which setting you used. Set `JAXE_AMD_LOD_FIX=0` and restart to restore the original fades and cable rendering. Remove the switch to return to automatic selection. No shader cache reset is needed.
 
+For the [Log Jam or Waxman Island hangs](https://github.com/JaxeMaster/Jaxe/issues/158), you can test `JAXE_GUARD_MESH_INDIRECT=reported` in the launcher's extra environment settings. Restart and repeat the same route. This checks indirect arguments for the three mesh and pixel shader pairs seen at the stops. It can discard invalid draws and may cost FPS. A hang was also reported with the full guard enabled. This test cannot establish which shader caused a hang. Look for `indirect mesh guard recorded` and `Reported` in the log. Remove the override and restart to restore your usual guard setting.
+
 ### Testing a missing red dot on AMD
 
 The current engine automatically tries the known red-dot sights on Windows when the active GPU is an AMD RX 6000, 7000 or 9000 running Wave64. Leave wave width and AMD crash protection on **Auto**. The older **RX 6000 build** does not include this change.

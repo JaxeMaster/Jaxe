@@ -742,6 +742,42 @@ fn access_violation_detail(
     format!(" ({kind} {:#x}: {})", p[1], memory_at(p[1]))
 }
 
+// These register meanings are specific to this title image and instruction.
+// Avoid dereferencing title memory from the exception filter.
+fn title_breakpoint(location: &str, context: &CONTEXT) -> Option<String> {
+    let offset = location.strip_prefix("jaxe-image-b99f876b74d4a77f.dll+")?;
+    match offset {
+        "0x4dcbc9d" if (context.Rbx as u32) < context.Rsi as u32 => Some(format!(
+            "title: buffer append exceeds remaining capacity (requested_bytes={}, remaining_bytes={})",
+            context.Rsi as u32, context.Rbx as u32
+        )),
+        "0x4da6315" if context.R9 == 0 => Some("title: empty address range table".into()),
+        "0x4da6315" if context.R9 == context.Rax && context.R9 <= 510 => Some(format!(
+            "title: address outside all ranges (ranges_checked={})",
+            context.R9
+        )),
+        _ => None,
+    }
+}
+
+// A watchdog callback can write to zero to terminate the title. Require
+// the exact caller too, since the same callback can run for other reasons.
+fn title_watchdog(
+    record: &windows_sys::Win32::System::Diagnostics::Debug::EXCEPTION_RECORD,
+    site: &str,
+    caller: &str,
+) -> bool {
+    const IMAGE: &str = "jaxe-image-b99f876b74d4a77f.dll+";
+    record.ExceptionCode == EXCEPTION_ACCESS_VIOLATION
+        && record.NumberParameters >= 2
+        && record.ExceptionInformation[..2] == [1, 0]
+        && matches!(
+            (site.strip_prefix(IMAGE), caller.strip_prefix(IMAGE)),
+            (Some("0x23cf683" | "0x29e0880"), Some("0x2215c35"))
+                | (Some("0x2215c35"), Some("0x2215eca"))
+        )
+}
+
 /// # Safety
 /// See [`report_unhandled`].
 unsafe fn report(what: &str, info: *const EXCEPTION_POINTERS, to_file: bool) {
@@ -790,11 +826,28 @@ unsafe fn report(what: &str, info: *const EXCEPTION_POINTERS, to_file: bool) {
         text.push_str(&l);
         text.push('\n');
     };
+    let location = locate(at);
     line(format!(
-        "jaxe: {what} {:#010x} at {}{detail}",
-        code as u32,
-        locate(at)
+        "jaxe: {what} {:#010x} at {location}{detail}",
+        code as u32
     ));
+    if code == EXCEPTION_STACK_OVERFLOW {
+        // SAFETY: both outputs are writable and the filter runs on the faulting thread.
+        let (mut low, mut high) = (0, 0);
+        let tid = unsafe {
+            GetCurrentThreadStackLimits(&mut low, &mut high);
+            windows_sys::Win32::System::Threading::GetCurrentThreadId()
+        };
+        line(format!(
+            "  stack overflow on thread {tid}, stack limits {low:#x}..{high:#x}"
+        ));
+    }
+    if to_file
+        && code == EXCEPTION_BREAKPOINT
+        && let Some(reason) = title_breakpoint(&location, context)
+    {
+        line(reason);
+    }
     line(format!(
         "  rax {:#x} rbx {:#x} rcx {:#x} rdx {:#x} rsi {:#x} rdi {:#x} rsp {:#x} rbp {:#x}",
         context.Rax,
@@ -817,8 +870,16 @@ unsafe fn report(what: &str, info: *const EXCEPTION_POINTERS, to_file: bool) {
         context.R14,
         context.R15
     ));
+    let mut watchdog = false;
     for (i, pc) in unwind(*context).into_iter().enumerate() {
-        line(format!("  #{i:<2} {}", locate(pc as usize)));
+        let frame = locate(pc as usize);
+        line(format!("  #{i:<2} {frame}"));
+        if to_file && i == 1 && context.Rip == at as u64 {
+            watchdog = title_watchdog(record, &location, &frame);
+        }
+    }
+    if watchdog {
+        line("title: watchdog termination. Check for an earlier stall report.".into());
     }
     // A breakpoint is a title assertion. One of them fires on a pointer
     // read from the thread's static block (the texture-request job's lists
@@ -1099,6 +1160,104 @@ mod tests {
                 .cast::<u32>()
                 .write_unaligned(value);
         }
+    }
+
+    #[test]
+    fn watchdog_requires_a_null_write_and_matching_caller_on_the_same_build() {
+        // SAFETY: an empty C record contains no pointers we will follow.
+        let mut record: windows_sys::Win32::System::Diagnostics::Debug::EXCEPTION_RECORD =
+            unsafe { std::mem::zeroed() };
+        record.ExceptionCode = EXCEPTION_ACCESS_VIOLATION;
+        record.NumberParameters = 2;
+        record.ExceptionInformation[0] = 1;
+        let caller = "jaxe-image-b99f876b74d4a77f.dll+0x2215c35";
+        let bootstrap = "jaxe-image-b99f876b74d4a77f.dll+0x2215eca";
+        assert!(title_watchdog(&record, caller, bootstrap));
+        for site in [
+            "jaxe-image-b99f876b74d4a77f.dll+0x23cf683",
+            "jaxe-image-b99f876b74d4a77f.dll+0x29e0880",
+        ] {
+            assert!(title_watchdog(&record, site, caller));
+            assert!(!title_watchdog(&record, site, bootstrap));
+            assert!(!title_watchdog(&record, site, ""));
+            assert!(!title_watchdog(
+                &record,
+                &site.replace("b99f", "b99e"),
+                caller
+            ));
+            assert!(!title_watchdog(
+                &record,
+                site,
+                &caller.replace("b99f", "b99e")
+            ));
+        }
+        record.ExceptionInformation[0] = 0;
+        assert!(!title_watchdog(&record, caller, bootstrap));
+        record.ExceptionInformation[0] = 1;
+        record.ExceptionInformation[1] = 8;
+        assert!(!title_watchdog(&record, caller, bootstrap));
+        record.ExceptionInformation[1] = 0;
+        record.NumberParameters = 1;
+        assert!(!title_watchdog(&record, caller, bootstrap));
+    }
+
+    #[test]
+    #[ignore = "sets the process-wide crash log, run alone"]
+    fn overflow_report_records_the_faulting_thread_even_without_a_caller() {
+        let path = std::env::temp_dir().join(format!("jaxe-overflow-{}.log", std::process::id()));
+        assert!(!path.exists());
+        log_crashes_to(path.clone());
+        // SAFETY: empty C records. A zero stack pointer stops the unwind immediately.
+        let (mut record, mut context): (
+            windows_sys::Win32::System::Diagnostics::Debug::EXCEPTION_RECORD,
+            CONTEXT,
+        ) = unsafe { std::mem::zeroed() };
+        record.ExceptionCode = EXCEPTION_STACK_OVERFLOW;
+        let info = EXCEPTION_POINTERS {
+            ExceptionRecord: &mut record,
+            ContextRecord: &mut context,
+        };
+        // SAFETY: pointers refer to the live records above. No inputs for the thread ID.
+        let tid = unsafe {
+            report("unhandled exception", &info, true);
+            windows_sys::Win32::System::Threading::GetCurrentThreadId()
+        };
+        let report = std::fs::read_to_string(&path).unwrap();
+        std::fs::remove_file(path).unwrap();
+        assert!(report.contains(&format!("stack overflow on thread {tid}, stack limits 0x")));
+        assert!(report.contains("#0 "));
+        assert!(!report.contains("watchdog termination"));
+    }
+
+    #[test]
+    fn title_breakpoints_distinguish_buffer_capacity_and_range_lookup() {
+        let append = "jaxe-image-b99f876b74d4a77f.dll+0x4dcbc9d";
+        let lookup = "jaxe-image-b99f876b74d4a77f.dll+0x4da6315";
+        // SAFETY: integer register values only. No pointers are followed.
+        let mut context: CONTEXT = unsafe { std::mem::zeroed() };
+        context.Rbx = 64;
+        context.Rsi = 72;
+        assert!(
+            title_breakpoint(append, &context)
+                .unwrap()
+                .contains("requested_bytes=72, remaining_bytes=64")
+        );
+        assert!(title_breakpoint(&append.replace("b99f", "b99e"), &context).is_none());
+        context.Rsi = 64;
+        assert!(title_breakpoint(append, &context).is_none());
+        assert!(
+            title_breakpoint(lookup, &context)
+                .unwrap()
+                .contains("empty")
+        );
+        context.R9 = 3;
+        assert!(title_breakpoint(lookup, &context).is_none());
+        context.Rax = 3;
+        assert!(
+            title_breakpoint(lookup, &context)
+                .unwrap()
+                .contains("ranges_checked=3")
+        );
     }
 
     #[test]

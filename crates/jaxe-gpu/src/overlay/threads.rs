@@ -46,6 +46,12 @@ static LAST: Mutex<Option<(Instant, Option<Figures>, Readings)>> = Mutex::new(No
 /// the first.
 static SUBMITTER: AtomicU32 = AtomicU32::new(0);
 
+/// Last thread to begin submitting, even between submissions.
+pub(crate) fn last_submitter() -> Option<u32> {
+    let id = SUBMITTER.load(Ordering::Relaxed);
+    (id != 0).then_some(id)
+}
+
 /// The calling thread sends the host's submissions.
 pub(crate) fn submitter_is(thread: u32) {
     if SUBMITTER.load(Ordering::Relaxed) != thread {

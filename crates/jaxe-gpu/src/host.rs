@@ -1268,7 +1268,7 @@ pub(crate) fn ram_idle_ms(available: Option<u64>, [normal, moderate, high]: [u64
     }
 }
 
-/// The least free physical RAM, in MiB, for making new host copies on the card
+/// The least free RAM and process commit, in MiB, for new card-side copies
 /// (`JAXE_HOST_RAM_FLOOR_MB`, default 768; `0` turns the gate off; ported from
 /// upstream, GPL-3.0-or-later).
 fn host_ram_floor_mb() -> u64 {
@@ -1285,13 +1285,13 @@ fn host_ram_floor_from(value: Option<&str>) -> u64 {
         .min(1 << 26)
 }
 
-fn host_ram_ok_for(avail: Option<u64>, floor_mb: u64) -> bool {
-    floor_mb == 0 || avail.map_or(true, |a| (a >> 20) >= floor_mb)
+fn host_ram_ok_for(avail: Option<(u64, u64)>, floor_mb: u64) -> bool {
+    floor_mb == 0 || avail.is_none_or(|(ram, commit)| (ram.min(commit) >> 20) >= floor_mb)
 }
 
 /// Whether an optional card-side shadow copy may be made now.
 pub(crate) fn host_ram_ok() -> bool {
-    host_ram_ok_for(available_physical_ram(), host_ram_floor_mb())
+    host_ram_ok_for(system_memory(), host_ram_floor_mb())
 }
 
 #[cfg(test)]
@@ -1308,15 +1308,18 @@ mod host_ram_floor_tests {
 
     #[test]
     fn the_measured_death_state_is_not_room() {
-        assert!(!host_ram_ok_for(Some(147 << 20), 768));
-        assert!(host_ram_ok_for(Some(768 << 20), 768));
-        assert!(!host_ram_ok_for(Some((768 << 20) - (1 << 20)), 768));
+        assert!(!host_ram_ok_for(Some((147 << 20, 8 << 30)), 768));
+        assert!(host_ram_ok_for(Some((768 << 20, 8 << 30)), 768));
+        assert!(!host_ram_ok_for(Some(((768 << 20) - (1 << 20), 8 << 30)), 768));
     }
 
     #[test]
     fn unknown_ram_and_a_zero_floor_count_as_room() {
+        assert!(!host_ram_ok_for(Some((12 << 30, 767 << 20)), 768));
+        assert!(host_ram_ok_for(Some((12 << 30, 768 << 20)), 768));
+        assert!(host_ram_ok_for(Some((12 << 30, 0)), 0));
         assert!(host_ram_ok_for(None, 768));
-        assert!(host_ram_ok_for(Some(0), 0));
+        assert!(host_ram_ok_for(Some((0, 8 << 30)), 0));
         assert!(host_ram_ok_for(None, 0));
     }
 }
@@ -1909,6 +1912,12 @@ fn submitting(phase: u64, lists: usize) {
 /// What the submitting thread is doing now and for how long (the stall
 /// observer's report, `crate::stall::say`).
 pub(crate) fn submitting_now() -> String {
+    // Match the stack dump by thread ID. The last graphics operation may
+    // have run on another thread. These counters are sampled independently.
+    let (started, finished) = submissions();
+    let Some(thread) = crate::overlay::threads::last_submitter() else {
+        return format!("no submission recorded, submissions started {started} finished {finished}");
+    };
     let phase = match SUBMITTING[0].load(Ordering::Relaxed) {
         0 => "between submissions",
         1 => "preparing a submission",
@@ -1916,10 +1925,37 @@ pub(crate) fn submitting_now() -> String {
         _ => "copying back what a submission wrote",
     };
     format!(
-        "the submitting thread is {phase} (of {} lists) for {:.1} ms",
+        "the submitting thread is {phase} (of {} lists) for {:.1} ms, last submitter thread {thread}, submissions started {started} finished {finished}",
         SUBMITTING[1].load(Ordering::Relaxed),
         now_us().saturating_sub(SUBMITTING[2].load(Ordering::Relaxed)) as f64 / 1000.0
     )
+}
+
+#[test]
+#[ignore = "isolated process with an empty JAXE_DATA_DIR for stalls.log"]
+fn stall_file_identifies_last_submitter_after_return_to_idle() {
+    let path = std::path::PathBuf::from(std::env::var_os("JAXE_DATA_DIR").unwrap()).join("stalls.log");
+    assert!(!path.exists());
+    crate::stall::say("before first submission");
+    let id = std::thread::spawn(|| {
+        submitting(1, 3);
+        crate::stall::say("active submission");
+        submitting(0, 0);
+        thread_id()
+    })
+    .join()
+    .unwrap();
+    crate::stall::say("empty relay");
+    let log = std::fs::read_to_string(path).unwrap();
+    let (before, idle) = log.split_once("stall: empty relay").unwrap();
+    let (before, active) = before.split_once("stall: active submission").unwrap();
+    assert!(active.contains("preparing a submission (of 3 lists)"));
+    assert!(active.contains(&format!("last submitter thread {id},")));
+    assert!(idle.contains(&format!("last submitter thread {id},")), "{idle}");
+    assert!(idle.contains("between submissions (of 0 lists)"));
+    assert!(idle.contains("submissions started 0 finished 0"));
+    assert!(before.contains("no submission recorded"));
+    assert!(!before.contains("between submissions"));
 }
 
 /// What was going on when the host device went: whether a submission was
@@ -2822,7 +2858,7 @@ fn fail_with_reason(what: std::fmt::Arguments, reason: Option<windows::core::Err
             text.push_str(&format!(
                 "; descriptor guard: sweep_overlaps={overlaps} refused_nulls={nulls}"
             ));
-            if crate::indirect::mesh_guard_enabled() {
+            if crate::indirect::mesh_probes_enabled() {
                 let totals = MESH_GUARD.each_ref().map(|n| n.load(Ordering::Relaxed));
                 for probe in &crate::mesh_report::PROBES {
                     text.push_str("; ");
@@ -8370,11 +8406,11 @@ fn relay_worker() {
                         fence(&line.line[0]).expect("only a pending flight blocks the relay")
                     );
                 }
-                break Ok(line.begin_landing(n, completed));
+                break Ok((line.begin_landing(n, completed), completed));
             }
         };
         match next {
-            Ok(items) => host.relay_land(items, &mut fetch),
+            Ok((items, completed)) => host.relay_land(items, completed, &mut fetch),
             Err((queue, target)) => {
                 let waiting = std::time::Instant::now();
                 let _noted = crate::stall::doing(crate::stall::Doing::CardWait, target);
@@ -8414,9 +8450,34 @@ impl Line {
     }
 }
 
+fn check_relay_completion(
+    completed: [u64; 2],
+    wine: bool,
+    query: impl FnOnce() -> windows::core::Result<()>,
+) -> windows::core::Result<()> {
+    // Native GetCompletedValue reports UINT64_MAX on removal. For normal
+    // values the fences already certify this prefix. Asking the driver again
+    // can block the relay with completed readbacks and list slots still held.
+    if completed.contains(&u64::MAX) {
+        query()?;
+        // Never retire an unproven flight, even if the driver disagrees.
+        return Err(DXGI_ERROR_DEVICE_REMOVED.into());
+    }
+    // vkd3d-proton can report ordinary fence values after device loss.
+    if wine {
+        return query();
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+static RELAY_QUERIES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 /// The relay can be waiting inside D3D12 even after the fence event fired.
 /// Keep the wait note scoped to the query, excluding readbacks and DRED.
 fn relay_device_status(device: &ID3D12Device, first: u64) -> windows::core::Result<()> {
+    #[cfg(test)]
+    RELAY_QUERIES.fetch_add(1, Ordering::Relaxed);
     let checking = crate::stall::doing(crate::stall::Doing::RelayDeviceCheck, first);
     // SAFETY: a plain query on the relay's live device.
     let status = unsafe { device.GetDeviceRemovedReason() };
@@ -12475,7 +12536,12 @@ impl Host {
     /// then, in the line's order, each flight's read-backs, its
     /// bottom-of-pipe writes and the fence signals behind it. Title memory
     /// is complete before the title is told anything.
-    fn relay_land(&self, items: Vec<Late>, fetch: &mut Option<RelayFetch>) {
+    fn relay_land(
+        &self,
+        items: Vec<Late>,
+        completed: [u64; 2],
+        fetch: &mut Option<RelayFetch>,
+    ) {
         let _zone = jaxe_tracy::zone!("relay: land flights");
         let landing = std::time::Instant::now();
         let _phase = crate::vmcalls::enter(crate::vmcalls::Phase::RelayLand);
@@ -12488,7 +12554,9 @@ impl Host {
                 })
                 .collect();
             if let Some(first) = flights.first() {
-                if let Err(reason) = relay_device_status(&self.device, first.number) {
+                if let Err(reason) = check_relay_completion(completed, on_wine(), || {
+                    relay_device_status(&self.device, first.number)
+                }) {
                     // A removed device's fences read as reached (vkd3d-proton
                     // with its fault report and breadcrumbs off), so these are
                     // every flight the line held, the ones the card finished
@@ -21613,6 +21681,23 @@ mod in_flight_tests {
     }
 
     #[test]
+    fn relay_normal_native_landing_does_not_enter_the_device_query() {
+        let completed = [24, 11];
+        let work = [Some((0, 24)), Some((1, 11)), None, Some((1, 12))];
+        assert_eq!(landable(work.into_iter(), completed), 3);
+        check_relay_completion(completed, false, || panic!("blocked in device query")).unwrap();
+        for fences in [[u64::MAX, 11], [24, u64::MAX], [u64::MAX; 2]] {
+            let removed =
+                check_relay_completion(fences, false, || Err(DXGI_ERROR_DEVICE_HUNG.into()));
+            assert_eq!(removed.unwrap_err().code(), DXGI_ERROR_DEVICE_HUNG);
+            let inconsistent = check_relay_completion(fences, false, || Ok(()));
+            assert_eq!(inconsistent.unwrap_err().code(), DXGI_ERROR_DEVICE_REMOVED);
+        }
+        let wine = check_relay_completion(completed, true, || Err(DXGI_ERROR_DEVICE_HUNG.into()));
+        assert_eq!(wine.unwrap_err().code(), DXGI_ERROR_DEVICE_HUNG);
+    }
+
+    #[test]
     #[ignore = "run alone, explicitly removes this process's D3D12 software device"]
     fn relay_device_status_distinguishes_healthy_and_removed_warp() -> windows::core::Result<()> {
         // SAFETY: this test creates only a local software device and fence.
@@ -21627,7 +21712,10 @@ mod in_flight_tests {
             assert_eq!(fence.GetCompletedValue(), 7);
             relay_device_status(&device, 1)?;
             device.cast::<ID3D12Device5>()?.RemoveDevice();
-            let reason = relay_device_status(&device, 2).unwrap_err();
+            let completed = [fence.GetCompletedValue(), 0];
+            let reason =
+                check_relay_completion(completed, false, || relay_device_status(&device, 2))
+                    .unwrap_err();
             assert_eq!(reason.code(), DXGI_ERROR_DEVICE_REMOVED);
             assert_eq!(fence.GetCompletedValue(), u64::MAX);
         }
@@ -21649,6 +21737,9 @@ mod in_flight_tests {
         assert_eq!(line().lists, 0);
         assert!(!relay_report().contains("landing targets"));
         eprintln!("{} landed submission {number}", host.adapter_name());
+        if !on_wine() {
+            assert_eq!(RELAY_QUERIES.load(Ordering::Relaxed), 0);
+        }
     }
 
     #[test]

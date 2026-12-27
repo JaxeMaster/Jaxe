@@ -1022,6 +1022,8 @@ struct Episode {
     longest: Duration,
     /// When the last wait ended (`None` while one is under way).
     ended: Option<Instant>,
+    /// Last request to save wait history while this frame is stuck.
+    checkpoint: Option<(u64, Instant)>,
     /// When it was last said while under way ([`tell_episode`]).
     told: Option<Instant>,
 }
@@ -1066,6 +1068,7 @@ fn wait_for(p: &Arc<Pending>, frame: u64) {
                     waits: 0,
                     longest: Duration::ZERO,
                     ended: None,
+                    checkpoint: None,
                     told: None,
                 })
             }
@@ -1121,12 +1124,46 @@ fn wait_for(p: &Arc<Pending>, frame: u64) {
     if let Some(e) = episode.as_mut() {
         e.waits += 1;
         e.longest = e.longest.max(waited);
+        let now = Instant::now();
         if IN_WAIT.fetch_sub(1, Ordering::Relaxed) == 1 {
-            e.ended = Some(Instant::now());
+            e.ended = Some(now);
+        }
+        // The normal periodic save needs a later GPU submission. A single
+        // frame can spend tens of seconds completing many different PSOs.
+        if frame == crate::frame::current() && checkpoint_due(&mut e.checkpoint, frame, started, now) {
+            drop(episode);
+            super::blobs::save_waits_soon();
         }
     } else {
         IN_WAIT.fetch_sub(1, Ordering::Relaxed);
     }
+}
+
+fn checkpoint_due(last: &mut Option<(u64, Instant)>, frame: u64, started: Instant, now: Instant) -> bool {
+    let (previous, since) = last.get_or_insert((frame, started));
+    if *previous != frame {
+        (*previous, *since) = (frame, started);
+    }
+    if now.duration_since(*since) < Duration::from_secs(5) {
+        return false;
+    }
+    *since = now;
+    true
+}
+
+#[test]
+fn wait_checkpoints_follow_stalled_frames_without_repeating_for_each_waiter() {
+    let start = Instant::now();
+    let mut last = None;
+    let mut due = |frame, from, to| {
+        checkpoint_due(&mut last, frame, start + Duration::from_secs(from), start + Duration::from_secs(to))
+    };
+    assert!(!due(3, 0, 4));
+    assert!(!due(4, 4, 5));
+    assert!(due(4, 5, 9));
+    assert!(!due(4, 4, 9));
+    assert!(due(4, 9, 14));
+    assert!(due(5, 14, 21));
 }
 
 /// Ends the episode if no wait is under way and the last ended a second
@@ -1460,7 +1497,8 @@ fn queue(p: &Arc<Pending>) -> bool {
     }
     if p.computes() && !compute_all() && !was_used(&p.key) {
         let legacy = jaxe_shader::emit::ray_misses();
-        let known = legacy && super::opening::previous().is_some_and(|keys| keys.contains(&p.key));
+        // A slow key can survive an interrupted run with a stale usage list.
+        let known = super::opening::previous().is_some_and(|keys| keys.contains(&p.key));
         if !known {
             if super::opening::enabled()
                 && !(legacy && polaris_resolve(p.shaders[0].compute_symbol()))

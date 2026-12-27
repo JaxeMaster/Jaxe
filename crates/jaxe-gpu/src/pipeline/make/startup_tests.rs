@@ -99,7 +99,7 @@ fn create(shader: &Shader) -> crate::object::This {
 #[ignore = "D3D12 and JAXE_TEST_SHADER_LIST pointing to a private created-shaders.bin"]
 fn menu_preparation_and_first_dispatch() {
     let Ok(case) = env::var("JAXE_TEST_STARTUP_CASE") else {
-        for case in ["blocked", "lazy", "eager", "delay", "strict"] {
+        for case in ["blocked", "lazy", "eager", "delay", "strict", "slow", "first-load", "stalled"] {
             let result = std::process::Command::new(env::current_exe().unwrap())
                 .args([
                     "--ignored",
@@ -110,6 +110,7 @@ fn menu_preparation_and_first_dispatch() {
                 .env("JAXE_TEST_STARTUP_CASE", case)
                 .env_remove("JAXE_DRIVE_BENCH")
                 .env("JAXE_COMPUTE_ALL", "0")
+                .env("JAXE_PREWARM_WAITS", "1")
                 .env("JAXE_PRELOAD", "1")
                 .env("JAXE_PRELOAD_THREADS", "24")
                 .env(
@@ -124,7 +125,10 @@ fn menu_preparation_and_first_dispatch() {
                     "JAXE_STRICT_SHADERS",
                     if case == "strict" { "1" } else { "0" },
                 )
-                .env("JAXE_LAZY_COMPUTE", if case == "lazy" { "1" } else { "0" })
+                .env(
+                    "JAXE_LAZY_COMPUTE",
+                    if matches!(case, "lazy" | "slow" | "first-load" | "stalled") { "1" } else { "0" },
+                )
                 .output()
                 .unwrap();
             let log = String::from_utf8_lossy(&result.stdout);
@@ -147,7 +151,70 @@ fn menu_preparation_and_first_dispatch() {
     let mut list = created::ListedShaders::new(&bytes);
     let first = list.resolve("compute", "022eb4531da1421b").unwrap();
     let later = list.resolve("compute", "982f3cccd5c04294").unwrap();
-    if matches!(case.as_str(), "lazy" | "eager") {
+    if case == "stalled" {
+        // Hold translation through a foreground wait. No GPU submission or
+        // normal cache shutdown may be needed to save this slow key.
+        // Exercise the bounded graphics ranking alongside the real compute
+        // wait, with the largest burst size seen in #32.
+        for n in 0..156 {
+            pipeline::wait_rank::note(&format!("{n:032x}"), 250_000 + n);
+        }
+        let key = Pending::new(vec![later.clone()], None).key;
+        let shader = later.clone();
+        let (entered, started) = std::sync::mpsc::channel();
+        let held = thread::spawn(move || {
+            shader.translated.get_or_init(|| {
+                entered.send(()).unwrap();
+                until(|| IN_WAIT.load(Ordering::Relaxed) != 0);
+                thread::sleep(Duration::from_millis(5_100));
+                Some(pipeline::translate(&shader, false).unwrap())
+            });
+        });
+        started.recv_timeout(Duration::from_secs(5)).unwrap();
+        let obj = create(&later);
+        assert!(pipeline::published_host(obj).is_none());
+        assert!(pipeline::host_pipeline(obj).is_some());
+        held.join().unwrap();
+        let path = dir.join("slow-compute-keys.txt");
+        until(|| fs::read_to_string(&path).is_ok_and(|s| s.lines().any(|k| k == key)));
+        let scores = fs::read_to_string(dir.join("graphics-waits-v1.txt")).unwrap();
+        assert_eq!(scores.lines().count(), 128);
+        assert!(scores.contains(&format!("{:032x} 250155", 155)));
+        assert!(!scores.contains(&format!("{:032x} 250000", 0)));
+        pipeline::blobs::end();
+        fs::remove_dir_all(dir).unwrap();
+        return;
+    }
+    if case == "first-load" {
+        // The two consecutive waits in #32 on a first install. No cache,
+        // recorded opening or shader list has been provided to the engine.
+        let mut objects = Vec::new();
+        for (hash, key) in [
+            ("0a12de46c4d5db08", "dd53f91a785cab219aa59e528815667e"),
+            ("d1934235b4c1a802", "0002de32eb160820dc1658b25b67dd56"),
+        ] {
+            let shader = list.resolve("compute", hash).unwrap();
+            assert_eq!(Pending::new(vec![shader.clone()], None).key(), key);
+            objects.push(create(&shader));
+        }
+        let other = create(&later);
+        until(|| LISTED_QUEUED.load(Ordering::Acquire));
+        until(pipeline::ready_for_benchmark);
+        for obj in objects {
+            assert!(pipeline::published_host(obj).is_some(), "late first load");
+            assert!(pipeline::host_pipeline(obj).is_some());
+        }
+        assert!(pipeline::published_host(other).is_none());
+        assert!(pipeline::host_pipeline(other).is_some());
+        pipeline::blobs::end();
+        fs::remove_dir_all(dir).unwrap();
+        return;
+    }
+    if case == "slow" {
+        let p = Pending::new(vec![later.clone()], None);
+        fs::write(dir.join("slow-compute-keys.txt"), p.key()).unwrap();
+    }
+    if matches!(case.as_str(), "lazy" | "eager" | "slow") {
         for shader in [&first, &later] {
             let p = Pending::new(vec![shader.clone()], None);
             let mut record = created::Record::new(false);
@@ -193,9 +260,13 @@ fn menu_preparation_and_first_dispatch() {
     until(pipeline::ready_for_benchmark);
     assert_eq!(WORKERS.load(Ordering::Relaxed), 24);
     assert!(pipeline::host_pipeline(obj).is_some());
-    if matches!(case.as_str(), "lazy" | "eager") {
+    if matches!(case.as_str(), "lazy" | "eager" | "slow") {
         assert_eq!(later.translated.get().is_none(), case == "lazy");
-        assert!(pipeline::host_pipeline(create(&later)).is_some());
+        let obj = create(&later);
+        if case == "slow" {
+            assert!(pipeline::published_host(obj).is_some());
+        }
+        assert!(pipeline::host_pipeline(obj).is_some());
     }
     if case == "blocked" {
         assert_eq!(crate::shader_cache::counts(), (0, 1));

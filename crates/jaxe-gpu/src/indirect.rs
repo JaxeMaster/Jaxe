@@ -520,9 +520,55 @@ pub(crate) fn bound_split(
 
 /// Opt-in probe for hangs at indirect mesh draws. The shader's output
 /// vertex and primitive counts (JAXE_MESH_COUNTS) are independent of this.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum MeshGuard {
+    Off,
+    Reported,
+    All,
+}
+
+impl MeshGuard {
+    fn parse(value: &str) -> Self {
+        match value.trim() {
+            "1" => Self::All,
+            "reported" => Self::Reported,
+            _ => Self::Off,
+        }
+    }
+
+    pub(crate) fn select(self, pair: Option<(&str, &str)>) -> Option<MeshWatch> {
+        match self {
+            Self::Off => None,
+            Self::All => {
+                Some(pair.map_or(MeshWatch::Other, |(m, p)| crate::mesh_report::watch(m, p)))
+            }
+            // Exact DRED stops from Log Jam and Waxman Island (#158).
+            // Preserve the existing Waxman-only counter, even in this mode.
+            Self::Reported => match pair? {
+                ("7f7b42a21c8e68e3", "b5640b1075483a54")
+                | ("8f690b0f5dbbce02", "271a87c54ac648a5") => Some(MeshWatch::Other),
+                (m, p) if crate::mesh_report::watch(m, p) == MeshWatch::Original => {
+                    Some(MeshWatch::Original)
+                }
+                _ => None,
+            },
+        }
+    }
+}
+
+pub(crate) fn mesh_guard() -> MeshGuard {
+    static MODE: std::sync::OnceLock<MeshGuard> = std::sync::OnceLock::new();
+    *MODE.get_or_init(|| {
+        MeshGuard::parse(&std::env::var("JAXE_GUARD_MESH_INDIRECT").unwrap_or_default())
+    })
+}
+
 pub(crate) fn mesh_guard_enabled() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var("JAXE_GUARD_MESH_INDIRECT").is_ok_and(|v| v.trim() == "1"))
+    mesh_guard() != MeshGuard::Off
+}
+
+pub(crate) fn mesh_probes_enabled() -> bool {
+    mesh_guard() == MeshGuard::All
 }
 
 fn mesh_bytes(stride: u32, records: u32, offset: u64, count: Option<u64>) -> Option<u64> {
@@ -1312,6 +1358,34 @@ mod clamp_shader_tests {
         assert!(OVER.windows(2).all(|w| w[0] < w[1]));
         assert!(REFLECTION_FILTERS.windows(2).all(|w| w[0] < w[1]));
         assert!(BOUNDED.windows(2).all(|w| w[0].0 < w[1].0));
+    }
+
+    #[test]
+    fn reported_mesh_guard_matches_exact_pairs_and_keeps_full_mode() {
+        use super::MeshGuard;
+        let reported = MeshGuard::parse(" reported ");
+        let all = MeshGuard::parse("1");
+        for (mesh, pixel) in [
+            ("7f7b42a21c8e68e3", "b5640b1075483a54"),
+            ("8f690b0f5dbbce02", "271a87c54ac648a5"),
+            ("4e12d1e7c112dfc2", "a5650efaef2741c6"),
+        ] {
+            let pair = Some((mesh, pixel));
+            assert!(reported.select(pair).is_some());
+            assert!(reported.select(pair) == all.select(pair));
+            for value in ["", "0", "report", "2"] {
+                assert!(MeshGuard::parse(value).select(pair).is_none());
+            }
+        }
+        for other in [
+            None,
+            Some(("7f7b42a21c8e68e3", "271a87c54ac648a5")),
+            Some(("45f081396c2c59ba", "59b1ba494f18c894")),
+            Some(("63083c777948927a", "b8ca32a6899b87fb")),
+        ] {
+            assert!(reported.select(other).is_none());
+            assert!(all.select(other).is_some());
+        }
     }
 
     #[test]

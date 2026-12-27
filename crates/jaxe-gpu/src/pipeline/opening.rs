@@ -2,8 +2,8 @@
 //! any compute pipeline whose on-demand load waited >= 50 ms
 //! (ported from a fork of this layer, GPL-3.0-or-later).
 //!
-//! With no recorded opening the default is lazy. Polaris also has a short
-//! list of slow compute shaders. Once a run passes 600 presented frames after entering
+//! With no recorded opening, preload only known slow shaders. Polaris has
+//! an additional list. Once a run passes 600 presented frames after entering
 //! the world, the set of dispatched compute keys is saved atomically; later
 //! runs only eagerly load those opening compute pipelines plus any compute
 //! pipeline previously measured slow (>= 50 ms), avoiding RAM and startup time
@@ -56,12 +56,17 @@ const POLARIS_COMPUTE: &str = include_str!("polaris-compute.txt");
 
 fn known_compute(dir: &Path, polaris: bool) -> HashSet<String> {
     let mut keys = read(&dir.join(DIRECTORY));
+    // Two consecutive first-install waits (21,901 and 20,024 ms, #32).
+    // Only the exact compute shaders can match. No shader is synthesized or
+    // requested until the title creates it or the cache supplies a record.
+    let key = |hash| super::make::key_of(std::iter::once(("compute", hash)), None);
+    keys.extend(["0a12de46c4d5db08", "d1934235b4c1a802"].into_iter().map(key));
     if polaris {
-        keys.extend(POLARIS_COMPUTE.lines().map(|hash| {
-            super::make::key_of(std::iter::once(("compute", hash)), None)
-        }));
+        keys.extend(POLARIS_COMPUTE.lines().map(key));
     }
-    if !keys.is_empty() && let Ok(slow) = fs::read_to_string(dir.join(SLOW_FILE)) {
+    // A long wait can precede the first complete opening by hundreds of
+    // frames. Its independently persisted key is already useful on restart.
+    if let Ok(slow) = fs::read_to_string(dir.join(SLOW_FILE)) {
         keys.extend(
             slow.lines()
                 .filter(|k| k.len() == 32 && k.bytes().all(|b| b.is_ascii_hexdigit()))
@@ -80,22 +85,13 @@ pub(super) fn previous() -> Option<&'static HashSet<String>> {
     let keys = KEYS.get_or_init(|| {
         let polaris = jaxe_shader::emit::ray_misses();
         let keys = known_compute(&dir, polaris);
-        if !keys.is_empty() {
-            tracing::info!(
-                polaris,
-                opening_compute = keys.len(),
-                "startup: lazy compute preload active (preloading observed opening + slow compute PSOs; JAXE_LAZY_COMPUTE=0 to preload all)"
-            );
-        } else {
-            tracing::info!(
-                "startup: no opening compute cache yet; all compute pipelines lazy by default (JAXE_LAZY_COMPUTE=0 to preload all)"
-            );
-        }
+        tracing::info!(
+            polaris,
+            opening_compute = keys.len(),
+            "startup: lazy compute preload active (preloading observed opening + slow compute PSOs; JAXE_LAZY_COMPUTE=0 to preload all)"
+        );
         keys
     });
-    // Always return Some, even when empty: an empty set means "nothing known used yet",
-    // which makes every compute pipeline lazy by default. This prevents the multi-hour
-    // cold-compile of 80,000+ compute pipelines that are never dispatched.
     Some(keys)
 }
 
@@ -181,19 +177,26 @@ mod tests {
     use super::*;
 
     #[test]
-    fn polaris_preloads_slow_compute_even_before_the_first_complete_opening() {
+    fn slow_compute_survives_an_incomplete_opening_on_native_and_polaris() {
         let dir = std::env::temp_dir().join(format!("jaxe-polaris-opening-{}", std::process::id()));
         fs::create_dir_all(&dir).unwrap();
+        let mut expected = HashSet::from([
+            "dd53f91a785cab219aa59e528815667e".to_owned(),
+            "0002de32eb160820dc1658b25b67dd56".to_owned(),
+        ]);
+        assert_eq!(known_compute(&dir, false), expected);
         let slow = "a".repeat(32);
         fs::write(dir.join(SLOW_FILE), format!("{slow}\nbad key\n")).unwrap();
-        assert!(known_compute(&dir, false).is_empty());
+        expected.insert(slow.clone());
+        assert_eq!(known_compute(&dir, false), expected);
         let keys = known_compute(&dir, true);
         assert!(keys.contains(&slow));
         assert!(keys.contains("eb825d471e5fb4eac962b6584eeaa8ad"));
-        assert_eq!(keys.len(), POLARIS_COMPUTE.lines().count() + 1);
+        assert_eq!(keys.len(), POLARIS_COMPUTE.lines().count() + expected.len());
         let opening = "b".repeat(32);
         write(&dir.join(DIRECTORY), vec![opening.clone()]).unwrap();
-        assert_eq!(known_compute(&dir, false), HashSet::from([slow, opening]));
+        expected.insert(opening);
+        assert_eq!(known_compute(&dir, false), expected);
         fs::remove_dir_all(dir).unwrap();
     }
 
