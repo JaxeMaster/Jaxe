@@ -87,7 +87,6 @@ Close the game first. Use only your own trusted backups. Shader archives can con
 ## Optional runtime diagnostics
 
 - `JAXE_ROTATE=30,empty,barriers` rotates empty grid and draw skipping and grouped transitions independently. The mask and activation columns follow `overlay,present,wc,empty,barriers`. One full cycle takes four phases for this pair.
-- `JAXE_HOT_RAM_MB=8` tries to pin whole interior pages after four hits on a decoded BC7 row allocation. A background worker checks pressure each second and releases idle or evicted rows. The cap is 64 MiB. No privilege or working-set quota changes. The worker backs off at 80% memory load or less than 2 GiB free beyond its budget. The driver or OS can refuse locking.
 - `JAXE_REVERB_BYPASS=1` silences the mono convolution return while preserving the dry mixer and completion tickets.
 - `JAXE_PAD_ROUTE=1` adds the controller effects bus while a supported four-channel USB session is active. The main effect mix is the fallback on disconnect. The existing speaker opt-out overrides it.
 - Unset these options and restart to restore normal behavior.

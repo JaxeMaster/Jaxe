@@ -294,7 +294,6 @@ References include launcher settings, tools and tests. Check the linked consumer
 | `JAXE_HOST_BATCH` | [host.rs](../crates/jaxe-gpu/src/host.rs) |
 | `JAXE_HOST_MAX_WAVE` | [translate.rs](../apps/jaxe/src/translate.rs), [host.rs](../crates/jaxe-gpu/src/host.rs), [jaxe.ps1](../release/jaxe.ps1) |
 | `JAXE_HOST_RAM_FLOOR_MB` | [host.rs](../crates/jaxe-gpu/src/host.rs) |
-| `JAXE_HOT_RAM_MB` | [hot_pages.rs](../crates/jaxe-gpu/src/texevents/hot_pages.rs) |
 | `JAXE_IDLE_PREWARM` | [make.rs](../crates/jaxe-gpu/src/pipeline/make.rs) |
 | `JAXE_IMPORT_LEDGER` | [run.rs](../apps/jaxe/src/run.rs), [thunks.rs](../crates/jaxe-loader/src/thunks.rs) |
 | `JAXE_INPUT_BACKEND` | [gameinput.rs](../crates/jaxe-hle/src/modules/gameinput.rs), [jaxe.ps1](../release/jaxe.ps1) |
