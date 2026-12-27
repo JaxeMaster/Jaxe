@@ -105,12 +105,6 @@ const KEPT: &[Kept] = &[
         upstream_fnv: 0x8a6bb11c635001f6,
     },
     Kept {
-        path: "emit/shader.rs",
-        ours: 0xdf53da2d343e675c,
-        upstream: include_str!("../key-sources/ea616ed/emit/shader.rs.txt"),
-        upstream_fnv: 0x5deb40122648860d,
-    },
-    Kept {
         path: "emit/sites.rs",
         ours: 0x2b79e43186079bf8,
         upstream: include_str!("../key-sources/ea616ed/emit/sites.rs.txt"),

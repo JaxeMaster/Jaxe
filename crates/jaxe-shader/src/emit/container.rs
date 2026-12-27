@@ -64,6 +64,22 @@ impl SigElement {
     }
 }
 
+// DXIL requires one interpolation mode per packed register. An unused
+// float input can retain the default linear mode when its sibling was
+// lowered as flat. Never change how an active input is sampled.
+pub(super) fn align_unused_pixel_inputs(inputs: &mut [SigElement]) {
+    for i in 0..inputs.len() {
+        let e = &inputs[i];
+        if e.row.is_none() || e.usage != 0 || e.kind != 0 || e.comp != 9 || e.interp != 2 {
+            continue;
+        }
+        let mut active = inputs.iter().filter(|v| v.row == e.row && v.usage != 0).peekable();
+        if active.peek().is_some() && active.all(|v| v.interp == 1) {
+            inputs[i].interp = 1;
+        }
+    }
+}
+
 /// `ISG1`/`OSG1`: 32-byte rows, then the names.
 pub(crate) fn signature(elements: &[SigElement], input: bool) -> Vec<u8> {
     let mut out = Vec::new();
@@ -72,7 +88,8 @@ pub(crate) fn signature(elements: &[SigElement], input: bool) -> Vec<u8> {
     // Validator 1.6 writes one name per element in element order, repeats
     // included, except that system values share theirs (it keys names by
     // the semantic's string, which is one static string per system value);
-    // the rows sorted by register (unallocated last).
+    // the rows sorted by register (unallocated last). Packed elements
+    // within a register retain declaration order, even when W precedes XYZ.
     let mut offsets: Vec<u32> = Vec::new();
     let mut next = 8 + 32 * elements.len() as u32;
     let mut names = Vec::new();
@@ -90,7 +107,7 @@ pub(crate) fn signature(elements: &[SigElement], input: bool) -> Vec<u8> {
         }
     }
     let mut order: Vec<usize> = (0..elements.len()).collect();
-    order.sort_by_key(|&i| (elements[i].row.unwrap_or(u32::MAX), elements[i].col));
+    order.sort_by_key(|&i| elements[i].row.unwrap_or(u32::MAX));
     for i in order {
         let (e, offset) = (&elements[i], offsets[i]);
         let used = e.usage << e.col;
@@ -497,6 +514,35 @@ fn md5_block(state: &mut [u32; 4], block: &[u8; 64]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn packed(row: u32, col: u8, interp: u8, usage: u8) -> SigElement {
+        SigElement {
+            name: "TEXCOORD".into(), index: col.into(), kind: 0, comp: 9, interp,
+            row: Some(row), col, cols: 1, usage, half: false,
+        }
+    }
+
+    #[test]
+    fn packed_rows_sort_by_register_then_declaration_order() {
+        let inputs = [packed(5, 3, 1, 1), packed(2, 1, 2, 1), packed(5, 0, 1, 0)];
+        for input in [true, false] {
+            let bytes = signature(&inputs, input);
+            let masks: Vec<_> = bytes[8..104].chunks_exact(32).map(|row| row[24]).collect();
+            assert_eq!(masks, [2, 8, 1]);
+        }
+    }
+
+    #[test]
+    fn only_unused_linear_inputs_sharing_a_flat_row_change() {
+        let mut inputs = [
+            packed(5, 3, 1, 1), packed(5, 0, 2, 0), packed(2, 3, 2, 0),
+            packed(4, 0, 1, 1), packed(4, 1, 2, 1), packed(4, 2, 2, 0),
+        ];
+        let mut expected = inputs.clone();
+        expected[1].interp = 1;
+        align_unused_pixel_inputs(&mut inputs);
+        assert_eq!(inputs, expected);
+    }
 
     /// Original reference implementation (dynamic `sin()` + `Vec` allocations).
     fn hash_reference(data: &[u8]) -> [u8; 16] {
