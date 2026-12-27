@@ -423,7 +423,11 @@ try {
     [IO.File]::WriteAllText("$fixture\compiler.ps1", @'
 [IO.File]::WriteAllText("$PSScriptRoot\compiler-opt.txt", "$env:JAXE_PROBE_OPT")
 Start-Sleep -Milliseconds 500  # Let the launcher poll the empty log before the first progress line.
-[Console]::WriteLine('precompile: Preparing shaders 1 / 4  25% | Preparing pipelines 0 / 9  0%')
+if ([IO.File]::Exists("$PSScriptRoot\finishing.txt")) {
+    [Console]::WriteLine('precompile: Preparing pipelines 4 / 4  100% in 1.0s')
+} else {
+    [Console]::WriteLine('precompile: Preparing shaders 1 / 4  25% | Preparing pipelines 0 / 9  0%')
+}
 $end = [DateTime]::UtcNow.AddSeconds(20)
 while (![IO.File]::Exists("$PSScriptRoot\compiler-exit.txt") -and [DateTime]::UtcNow -lt $end) { Start-Sleep -Milliseconds 50 }
 exit [int][IO.File]::ReadAllText("$PSScriptRoot\compiler-exit.txt")
@@ -439,6 +443,8 @@ exit [int][IO.File]::ReadAllText("$PSScriptRoot\compiler-exit.txt")
         Initialize-SettingRow $script:uiRows.ShaderOptimizer
         $compileTool = @($script:compileTools)[0]
         foreach ($exit in 0, 5) {
+            if ($exit -eq 0) { [IO.File]::WriteAllText("$fixture\finishing.txt", '') }
+            else { [IO.File]::Delete("$fixture\finishing.txt") }
             [IO.File]::Delete("$fixture\compiler-exit.txt")
             $s.ShaderOptimizer = 'Auto'; Set-Val 'ShaderOptimizer'
             $script:compileSeen = $null; $script:compileMessage = ''
@@ -446,7 +452,8 @@ exit [int][IO.File]::ReadAllText("$PSScriptRoot\compiler-exit.txt")
             $probe.Interval = [TimeSpan]::FromMilliseconds(50)
             $probe.Add_Tick({
                 if ($script:compileSeen -or $uiCompileSub.Text -eq '...') { return }
-                Assert-Ui ($uiCompileSub.Text -match '1 / 4') 'Keep the placeholder until the first progress line'
+                $expected = if ($exit -eq 0) { [regex]::Escape((TL 'msg.compileFinishing' 'Finishing shader preparation...')) } else { '1 / 4' }
+                Assert-Ui ($uiCompileSub.Text -match $expected) "Expected $expected, got $($uiCompileSub.Text) on $exit"
                 $seen = @{ Bar=$uiCompileBar.Visibility; Overlay=$uiBusy.Visibility; Play=$uiPlayBtn.IsEnabled; Tool=$compileTool.IsEnabled
                     Browse=$gb.IsEnabled; Part=$uiCompileDone.Width.Value; Row=$boxes.ShaderOptimizer.IsEnabled }
                 $boxes.ShaderOptimizer.SelectedIndex = 1
@@ -459,7 +466,8 @@ exit [int][IO.File]::ReadAllText("$PSScriptRoot\compiler-exit.txt")
             $probe.Start()
             try { Start-Compile } finally { $probe.Stop() }
             $seen = $script:compileSeen
-            Assert-Ui ($seen -and $seen.Bar -eq 'Visible' -and $seen.Overlay -eq 'Collapsed' -and $seen.Part -eq 0.25) 'Compile progress must not cover the settings'
+            $expectedPart = if ($exit -eq 0) { 1 } else { 0.25 }
+            Assert-Ui ($seen -and $seen.Bar -eq 'Visible' -and $seen.Overlay -eq 'Collapsed' -and $seen.Part -eq $expectedPart) 'Compile progress must not cover the settings'
             Assert-Ui (!$seen.Play -and !$seen.Tool -and !$seen.Browse -and !$seen.Job -and $seen.StillLocked) 'Play, tools and downloads must wait for the compiler'
             Assert-Ui ($seen.Row -and $seen.Edited -eq 'Original' -and $s.ShaderOptimizer -eq 'Original') 'Settings must accept edits during a compile'
             Assert-Ui ([IO.File]::ReadAllText("$fixture\compiler-opt.txt") -eq 'auto') 'The compiler must keep the switches it started with'

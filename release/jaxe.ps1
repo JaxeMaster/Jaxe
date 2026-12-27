@@ -7375,6 +7375,11 @@ function Wait-CompileInline($process, [string]$log) {
         $line = Get-Content -LiteralPath $w.Log -Tail 1 -ErrorAction SilentlyContinue
         if (!$line -or $line -notmatch '^precompile: (.+)$') { return }
         $uiCompileSub.Text = $Matches[1]
+        # The final count precedes cache writes and process exit. Leave
+        # subsequent cache progress and intermediate phase counts visible.
+        if ($line -match '^precompile: [^|]+ (\d+) / \1\s+100% in [\d.]+s$') {
+            $uiCompileSub.Text = TL 'msg.compileFinishing' 'Finishing shader preparation...'
+        }
         if ($line -match '(\d+) / (\d+)' -and [double]$Matches[2] -gt 0) {
             $part = [math]::Min([double]1, [double]$Matches[1] / [double]$Matches[2])
             $uiCompileDone.Width = New-Object Windows.GridLength $part, 'Star'
