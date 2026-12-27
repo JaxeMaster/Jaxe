@@ -20216,6 +20216,8 @@ impl Host {
                 let _zone = jaxe_tracy::zone!("swap chain Present");
                 let called = std::time::Instant::now();
                 p.schedule.signal(self);
+                p.schedule
+                    .pace(warp || turn.is_some() || crate::xefg::presents());
                 crate::frame_lab::note(crate::frame_lab::Op::Present);
                 if !warp
                     && !read_now

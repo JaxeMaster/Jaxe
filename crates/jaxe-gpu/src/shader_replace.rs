@@ -193,9 +193,59 @@ struct Interface {
 
 pub(crate) const POLARIS_MISSES: &str = include_str!("../../../shaders/replace/polaris-compute.txt");
 
+const CONTACT: &str=include_str!("../../../shaders/replace/contact-programs.txt");
+
+fn quality(rt_off:bool, setting:Option<&str>)->Option<&'static str>{
+    if !rt_off {return None;}
+    match setting?.trim(){
+        "low"=>Some("low"),"medium"=>Some("medium"),"high"=>Some("high"),_=>None,
+    }
+}
+
+pub(crate) fn contact_quality()->Option<&'static str>{
+    static CHOICE:OnceLock<Option<&'static str>>=OnceLock::new();
+    *CHOICE.get_or_init(|| quality(
+        std::env::var("JAXE_RT").is_ok_and(|v|v.trim().eq_ignore_ascii_case("off")),
+        std::env::var("JAXE_NO_RT_LIGHTING").ok().as_deref()))
+}
+
+#[test]
+fn directional_light_requires_a_permanent_no_rt_session() {
+    for mode in ["low", "medium", "high"] {
+        assert_eq!(quality(true, Some(mode)), Some(mode));
+        assert_eq!(quality(false, Some(mode)), None);
+    }
+    assert_eq!(quality(true, None), None);
+    assert_eq!(quality(true, Some("auto")), None);
+}
+
+pub(crate) fn contact_variant(hash: &str, bytes: &[u8]) -> bool {
+    CONTACT.lines().any(|s| s == hash)
+        && contact_quality().is_some_and(|tier| {
+            file(hash, "compute").is_some_and(|v| {
+                v.ray_miss
+                    && v.bytes == bytes
+                    && v.path
+                        .parent()
+                        .and_then(Path::parent)
+                        .and_then(Path::file_name)
+                        .is_some_and(|s| s == tier)
+            })
+        })
+}
+
 fn polaris_miss(base: &File) -> Option<File> {
+    miss_at(base, Path::new("polaris"))
+}
+
+fn miss_at(base: &File, folder: &Path) -> Option<File> {
     let key = blake3::hash(&base.bytes).to_hex();
-    let path = base.path.parent()?.join("polaris").join(&key[..16]).join(base.path.file_name()?);
+    let path = base
+        .path
+        .parent()?
+        .join(folder)
+        .join(&key[..16])
+        .join(base.path.file_name()?);
     let (_, mut variant) = load(&path).ok()?;
     // A miss can drop bindings, never add a new one. Do not copy native
     // structure declarations, counters or position buffers from the base.
@@ -215,6 +265,12 @@ fn file(hash: &str, stage: &str) -> Option<&'static File> {
     // The Polaris translations already emulate mesh output and ray misses.
     // Gate both apply() and without_translation() before adding any bindings.
     let legacy = crate::barriers::legacy::enabled();
+    if stage == "compute"
+        && contact_quality().is_some()
+        && POLARIS_MISSES.lines().any(|s| s == hash)
+    {
+        return legacy_file(hash, stage, file, true);
+    }
     if !legacy && !jaxe_shader::emit::ray_misses() {
         return (!(stage == "mesh" && jaxe_shader::emit::emulate_mesh())).then_some(file);
     }
@@ -230,6 +286,13 @@ fn legacy_file<'a>(hash: &str, stage: &str, file: &'a File, wave32: bool) -> Opt
     {
         if stage == "compute" && POLARIS_MISSES.lines().any(|h| h == hash) {
             return file.polaris.get_or_init(|| {
+                if let Some(tier)=contact_quality() && CONTACT.lines().any(|id|id==hash) {
+                    if let Some(contact)=miss_at(file,&Path::new("contact").join(tier)){
+                        tracing::info!(hash,tier,"selected no-RT screen-space lighting");
+                        return Some(Box::new(contact));
+                    }
+                    tracing::warn!(hash,"no compatible contact lighting variant, retaining ordinary miss");
+                }
                 let variant = polaris_miss(file);
                 if variant.is_none() {
                     tracing::warn!(hash, "no matching Polaris miss variant, retaining guarded translation");
@@ -2316,4 +2379,22 @@ mod folder_tests {
         assert!(err.contains(&dir.display().to_string()));
         std::fs::remove_dir_all(&root).unwrap();
     }
+}
+
+#[test]
+#[ignore = "requires isolated process with bundled shader replacement folder"]
+fn no_rt_contact_variants_load_only_with_matching_interfaces() {
+    open().unwrap();
+    let mut total = 0;
+    for hash in CONTACT.lines() {
+        let base = files().get(&(hash.to_owned(), "compute")).unwrap();
+        let fallback = polaris_miss(base).unwrap();
+        for tier in ["low", "medium", "high"] {
+            let variant = miss_at(base, &Path::new("contact").join(tier)).unwrap();
+            assert!(variant.ray_miss);
+            assert_ne!(variant.bytes, fallback.bytes);
+            total += 1;
+        }
+    }
+    assert_eq!(total, 12);
 }

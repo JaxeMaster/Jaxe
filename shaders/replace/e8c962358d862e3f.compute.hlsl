@@ -1,3 +1,8 @@
+#ifdef JAXE_CONTACT_TIER
+#include "screen_visibility.hlsli"
+#else
+#define JaxeLight(value) (value)
+#endif
 #ifdef JAXE_POLARIS_NO_RT
 #include "polaris_miss.hlsli"
 #endif
@@ -276,6 +281,9 @@ void comp_main()
             uint _331 = (_275 & 2u) | _276;
             bool _332 = (_241 & 6u) == 6u;
             uint _333 = min(1520u, 2147483584u);
+#ifdef JAXE_CONTACT_TIER
+            float contactVisibility = ScreenVisibility(heap_tex2d(_321), uint2(_255, _254));
+#endif
             float4 _340 = heap_tex2d(_321).Load(int3(uint2(_255, _254), 0u));
             float _343 = _340.x;
             uint _344 = asuint(_343);
@@ -2110,7 +2118,7 @@ void comp_main()
                             }
                             precise float _18737 = 0.5f + asfloat(_18733);
                             uint _18742 = uint(_18737);
-                            heap_rwtex2d(min(asuint(asfloat(_39.Load<uint>((_10637 >> 2u) * 4 + 0))), 999999u))[uint2(_253, _250)] = asfloat(((((15u < _18742) ? 15u : _18742) << 8u) | ((_246 && (_247 && (0u != _3837))) ? 8192u : 0u)) | uint(mad(255.0f, sqrt(asfloat(_18732)), 0.5f))).xxxx;
+                            heap_rwtex2d(min(asuint(asfloat(_39.Load<uint>((_10637 >> 2u) * 4 + 0))), 999999u))[uint2(_253, _250)] = asfloat(((((15u < _18742) ? 15u : _18742) << 8u) | ((_246 && (_247 && (0u != _3837))) ? 8192u : 0u)) | uint(mad(255.0f, sqrt(JaxeLight(asfloat(_18732))), 0.5f))).xxxx;
                         }
                         _20085 = _20084;
                     }

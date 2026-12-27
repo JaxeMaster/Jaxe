@@ -1,3 +1,8 @@
+#ifdef JAXE_CONTACT_TIER
+#include "screen_visibility.hlsli"
+#else
+#define JaxeLight(value) (value)
+#endif
 #ifdef JAXE_POLARIS_NO_RT
 #include "polaris_miss.hlsli"
 #endif
@@ -171,6 +176,9 @@ void comp_main()
                 uint _329 = min(asuint(asfloat(_39.Load<uint>((_323 >> 2u) * 4 + 0))), 999999u);
                 uint _335 = min((((_147 + 800u) >> 5u) << 2u), 2147483584u);
                 uint _338 = _236 >> 16u;
+#ifdef JAXE_CONTACT_TIER
+                float contactVisibility = ScreenVisibility(heap_tex2d(_311), uint2(_315, _278));
+#endif
                 float4 _344 = heap_tex2d(_311).Load(int3(uint2(_315, _278), 0u));
                 float _347 = _344.x;
                 uint _348 = asuint(_347);
@@ -1571,7 +1579,7 @@ void comp_main()
                         uint _11814 = min((((_89 + 320u) >> 5u) << 2u), 2147483584u);
                         uint _11825 = uint(_11808);
                         uint _11831 = (_249 && (_250 && (0u != _3914))) ? 8192u : 0u;
-                        heap_rwtex2d(min(asuint(asfloat(_39.Load<uint>((_11814 >> 2u) * 4 + 0))), 999999u))[uint2(_381, _378)] = asfloat(((((15u < _11825) ? 15u : _11825) << 8u) | _11831) | uint(mad(255.0f, sqrt(asfloat(_11806)), 0.5f))).xxxx;
+                        heap_rwtex2d(min(asuint(asfloat(_39.Load<uint>((_11814 >> 2u) * 4 + 0))), 999999u))[uint2(_381, _378)] = asfloat(((((15u < _11825) ? 15u : _11825) << 8u) | _11831) | uint(mad(255.0f, sqrt(JaxeLight(asfloat(_11806))), 0.5f))).xxxx;
                         uint _11844 = min(asuint(asfloat(_39.Load<uint>((_305 >> 2u) * 4 + 0))), 999999u);
                         uint _11847 = 2u | _242;
                         uint _11848 = 3u | _242;
@@ -1914,7 +1922,7 @@ void comp_main()
                         }
                         precise float _12672 = 0.5f + asfloat(_12667);
                         uint _12681 = uint(_12672);
-                        uint _12688 = ((((15u < _12681) ? 15u : _12681) << 8u) | _11831) | uint(mad(255.0f, sqrt(asfloat(_12668)), 0.5f));
+                        uint _12688 = ((((15u < _12681) ? 15u : _12681) << 8u) | _11831) | uint(mad(255.0f, sqrt(JaxeLight(asfloat(_12668))), 0.5f));
                         uint _12689 = 1u | _381;
                         heap_rwtex2d(min(asuint(asfloat(_39.Load<uint>((_11814 >> 2u) * 4 + 0))), 999999u))[uint2(_12689, _378)] = asfloat(_12688).xxxx;
                         uint _12698 = min(asuint(asfloat(_39.Load<uint>((_305 >> 2u) * 4 + 0))), 999999u);
@@ -2260,7 +2268,7 @@ void comp_main()
                         uint _13531 = 1u | _378;
                         uint _13532 = uint(_13522);
                         uint _13537 = ((15u < _13532) ? 15u : _13532) << 8u;
-                        heap_rwtex2d(min(asuint(asfloat(_39.Load<uint>((_11814 >> 2u) * 4 + 0))), 999999u))[uint2(_381, _13531)] = asfloat((_13537 | _11831) | uint(mad(255.0f, sqrt(asfloat(_13518)), 0.5f))).xxxx;
+                        heap_rwtex2d(min(asuint(asfloat(_39.Load<uint>((_11814 >> 2u) * 4 + 0))), 999999u))[uint2(_381, _13531)] = asfloat((_13537 | _11831) | uint(mad(255.0f, sqrt(JaxeLight(asfloat(_13518))), 0.5f))).xxxx;
                         uint _13548 = min(asuint(asfloat(_39.Load<uint>((_305 >> 2u) * 4 + 0))), 999999u);
                         float4 _13551 = heap_tex2d(_13548).Load(int3(uint2(_11847, _12701), 0u));
                         float _13553 = _13551.x;
@@ -2594,7 +2602,7 @@ void comp_main()
                         }
                         precise float _14364 = 0.5f + asfloat(_14359);
                         uint _14373 = uint(_14364);
-                        heap_rwtex2d(min(asuint(asfloat(_39.Load<uint>((_11814 >> 2u) * 4 + 0))), 999999u))[uint2(_12689, _13531)] = asfloat(((((15u < _14373) ? 15u : _14373) << 8u) | _11831) | uint(mad(255.0f, sqrt(asfloat(_14360)), 0.5f))).xxxx;
+                        heap_rwtex2d(min(asuint(asfloat(_39.Load<uint>((_11814 >> 2u) * 4 + 0))), 999999u))[uint2(_12689, _13531)] = asfloat(((((15u < _14373) ? 15u : _14373) << 8u) | _11831) | uint(mad(255.0f, sqrt(JaxeLight(asfloat(_14360))), 0.5f))).xxxx;
                     }
                     _14992 = _15370;
                 }

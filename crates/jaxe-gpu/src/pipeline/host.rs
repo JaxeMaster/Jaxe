@@ -714,6 +714,7 @@ fn shadow_pipeline(
 pub(crate) struct HostPipeline {
     pub(crate) mesh_emu: Option<Box<EmulatedMeshPipeline>>,
     pub(crate) lighting: bool,
+    pub(crate) contact_light: bool,
     pub(crate) reduced_volume: bool,
     pub(crate) corona: bool,
     pub(crate) coarse_geometry: bool,
@@ -1255,6 +1256,7 @@ impl HostPipeline {
                 && !cs_stage.heap_structures && !gfx_bound.iter().any(|s| s.heap_structures);
             return Some(HostPipeline {
                 lighting: false,
+                contact_light: false,
                 reduced_volume: false,
                 corona: false,
                 coarse_geometry: false,
@@ -1513,6 +1515,12 @@ impl HostPipeline {
                 depth_bias: None,
                 _shared_shadow: None,
                 compute: true,
+                contact_light: bound.first().is_some_and(|s| {
+                    s.shader.translated().is_some_and(|t| {
+                        t.replaced
+                            && crate::shader_replace::contact_variant(&s.shader.hash, &t.host.dxil)
+                    })
+                }),
                 reduced_volume: bound.first().is_some_and(|s| {
                     crate::gpu_cost::volumes() && s.shader.translated().is_some_and(|t| {
                         t.replaced && crate::shader_replace::reduced_volume(&s.shader.hash, &t.host.dxil)
@@ -1636,6 +1644,7 @@ impl HostPipeline {
                 _shared_shadow: shared,
                 compute: false,
                 lighting: false,
+                contact_light: false,
                 reduced_volume: false,
                 mesh: true,
                 pso,
@@ -1831,6 +1840,7 @@ impl HostPipeline {
             _shared_shadow: shared,
             compute: false,
             lighting: false,
+            contact_light: false,
             reduced_volume: false,
             mesh: false,
             pso,

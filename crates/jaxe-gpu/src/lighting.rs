@@ -146,10 +146,18 @@ fn lighting_counters_require_a_recognized_pass_and_matching_queue() {
 }
 
 pub(crate) fn after_dispatch(list: &HostList, p: &crate::pipeline::host::HostPipeline) {
+    if p.contact_light {
+        static COUNTS: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
+        let asynchronous = list.kind == crate::allocators::COMPUTE && crate::queues::hw_compute();
+        let count = COUNTS[usize::from(asynchronous)].fetch_add(1, Relaxed) + 1;
+        if count.is_power_of_two() {
+            tracing::info!(count, asynchronous, "replacement lighting dispatches");
+        }
+    }
     if p.reduced_volume {
         crate::gpu_cost::VOLUMES.fetch_add(1, Relaxed);
     }
-    activity(p.lighting, list.kind == crate::allocators::COMPUTE, crate::queues::hw_compute)
+    activity(p.lighting || p.contact_light, list.kind == crate::allocators::COMPUTE, crate::queues::hw_compute)
         .fetch_add(1, Relaxed);
     if (gather_sync() || reflection_sync() || chain_sync())
         && jaxe_shader::emit::host_is_amd_vendor()

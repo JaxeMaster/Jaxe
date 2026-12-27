@@ -246,6 +246,9 @@ pub fn run(
     jaxe_hle::screenfx::from_env();
     // SAFETY: the mapped, bound image; no title thread runs yet.
     unsafe { jaxe_hle::screenfx::install(&hash, image.base()) };
+    // SAFETY: mapped image before the title starts.
+    unsafe { crate::no_rt::install(&hash, image.base(), image.info().size_of_image as usize) }
+        .map_err(anyhow::Error::msg)?;
     // The settings file before the hooks that read it.
     jaxe_hle::settings::load(jaxe_hle::runtime::title().settings_file());
     // The ultrawide output built in (`jaxe-ultrawide`), when asked and the community mod's dll is not given. Its

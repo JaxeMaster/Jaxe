@@ -122,6 +122,8 @@ mod probe;
 mod rect;
 mod relay;
 mod sampler;
+mod sampler_feedback;
+pub use sampler_feedback::{SamplerFeedback, translate_with_sampler_feedback};
 mod shader;
 pub mod sites;
 
@@ -2169,6 +2171,7 @@ fn emit_for_binding(
         unused_texcoords,
         mesh_stride,
     };
+    sampler_feedback::emitted(false);
     let l = lower::with_idle_lds_reads(by_hash::idle_lds_reads(c), || {
         if relay_b {
             lower::lower_for_binding(&parts, true)

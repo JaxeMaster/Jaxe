@@ -22,13 +22,66 @@ pub(super) struct Schedule {
     submitted: u64,
     sender: Option<SyncSender<Job>>,
     pending: Option<Pending>,
+    vrr: Option<std::time::Duration>,
+    last: Option<Instant>,
 }
 
 fn target(number: u64, depth: u64) -> u64 {
     number.saturating_sub(depth - 1)
 }
 
+// Tearing support alone says nothing about a particular panel. Only use
+// a user-supplied ceiling and stay three frames/s below the upper edge.
+fn vrr_interval(
+    native: bool,
+    tearing: bool,
+    synced: bool,
+    ceiling: Option<&str>,
+) -> Option<std::time::Duration> {
+    let hz = ceiling?.trim().parse::<f64>().ok()?;
+    (native && tearing && !synced && (48.0..=1000.).contains(&hz))
+        .then(|| std::time::Duration::from_secs_f64(1.0 / (hz - 3.0)))
+}
+
+#[test]
+fn vrr_requires_a_native_unsynced_chain_and_an_explicit_range() {
+    for hz in [None, Some("0"), Some("NaN"), Some("47")] {
+        assert!(vrr_interval(true, true, false, hz).is_none());
+    }
+    for (native, tear, sync) in [
+        (false, true, false),
+        (true, false, false),
+        (true, true, true),
+    ] {
+        assert!(vrr_interval(native, tear, sync, Some("144")).is_none());
+    }
+    assert_eq!(
+        vrr_interval(true, true, false, Some("144"))
+            .unwrap()
+            .as_micros(),
+        7092
+    );
+}
+
 impl Schedule {
+    pub(super) fn pace(&mut self, generated: bool) {
+        let Some(interval) = self.vrr else {
+            return;
+        };
+        if generated {
+            self.last = None;
+            return;
+        }
+        if let Some(last) = self.last {
+            let remaining = interval.saturating_sub(last.elapsed());
+            if !remaining.is_zero() {
+                std::thread::sleep(remaining);
+            }
+        }
+        // Never repay a slow frame with a burst of too-early presents.
+        self.last = Some(Instant::now());
+    }
+
     pub(super) fn new(host: &Host, native: bool) -> Self {
         let depth = frames_in_flight(std::env::var("JAXE_FRAMES_IN_FLIGHT").ok().as_deref()) as u64;
         let fence = (native && jaxe_core::config::frame_feature("JAXE_FRAME_FENCES"))
@@ -59,7 +112,14 @@ impl Schedule {
                 Some(tx)
             })
             .flatten();
+        let vrr = vrr_interval(
+            native,
+            TEARING.load(Ordering::Relaxed),
+            vsync(),
+            std::env::var("JAXE_VRR_HZ").ok().as_deref(),
+        );
         tracing::info!(
+            ?vrr,
             depth,
             fences = fence.is_some(),
             deferred = sender.is_some(),
@@ -71,6 +131,8 @@ impl Schedule {
             submitted: 0,
             sender,
             pending: None,
+            vrr,
+            last: None,
         }
     }
 

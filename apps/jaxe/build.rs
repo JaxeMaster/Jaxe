@@ -340,6 +340,20 @@ fn lighting_variants(src: &Path, root: &Path) {
             &root.join("polaris").join(&key[..16]),
             &["JAXE_POLARIS_NO_RT=1"],
         );
+        if include_str!("../../shaders/replace/contact-programs.txt")
+            .lines()
+            .any(|id| id == hash)
+        {
+            for (tier, name) in [(1, "low"), (2, "medium"), (3, "high")] {
+                compile_variant(
+                    &compiler,
+                    "",
+                    hash,
+                    &root.join("contact").join(name).join(&key[..16]),
+                    &["JAXE_POLARIS_NO_RT=1", &format!("JAXE_CONTACT_TIER={tier}")],
+                );
+            }
+        }
     }
     let temporal = "34fb51b8a0312e82";
     let motion = "JAXE_MOTION_DENOISE=1";

@@ -1682,7 +1682,11 @@ fn end_at(at: u64) {
 /// its range of a [`Slab`], live on while a top level or a list holds them.
 fn ended(at: u64, gone: Option<Structure>) {
     // The heap slots that show it keep it until the title writes them again.
-    if let Some(old) = heap_slots().as_mut().and_then(|s| s.built.remove(&at)) {
+    if let Some(old) = heap_slots().as_mut().and_then(|s| {
+        s.pending.remove(&at);
+        s.suspended.remove(&at);
+        s.built.remove(&at)
+    }) {
         crate::host::retire(old);
     }
     #[cfg(feature = "diagnostics")]
@@ -2420,6 +2424,9 @@ struct Shown {
 /// and what it shows (`None`: a null view, made before [`Ready`]).
 #[derive(Default)]
 struct Slots {
+    // Suspended destinations must not be republished by a late retirement.
+    suspended: std::collections::BTreeSet<u64>,
+    pending: HashMap<u64, Arc<()>>,
     by_handle: HashMap<u64, (u64, Option<Shown>)>,
     /// By title address, the newest top level whose build has finished: what a slot shows.
     built: HashMap<u64, Shown>,
@@ -2506,7 +2513,7 @@ fn shown_built(
     span: &Option<Arc<Span>>,
     holds: &Option<Arc<Holds>>,
 ) {
-    {
+    let ticket = {
         let mut s = heap_slots();
         if let Some(s) = s.as_mut()
             && s.built.get(&dest).is_some_and(|b| b.gpu == gpu)
@@ -2530,7 +2537,8 @@ fn shown_built(
             }
             return;
         }
-    }
+        standby_enabled().then(|| s.get_or_insert_with(Slots::default).begin_build(dest))
+    };
     let shown = Shown {
         resource: resource.clone(),
         gpu,
@@ -2540,6 +2548,7 @@ fn shown_built(
     l.defer_host(move || {
         H[H_RETIRED].fetch_add(1, Ordering::Relaxed);
         crate::host::retire(Remake {
+            ticket: ticket.clone(),
             dest,
             shown: Some(shown.clone()),
         });
@@ -2548,6 +2557,7 @@ fn shown_built(
 
 /// Dropped when the submission that builds a top level has finished: the slots of `dest` show it.
 struct Remake {
+    ticket: Option<Arc<()>>,
     dest: u64,
     shown: Option<Shown>,
 }
@@ -2561,6 +2571,11 @@ impl Drop for Remake {
         let handles: Vec<u64> = {
             let mut s = heap_slots();
             let s = s.get_or_insert_with(Slots::default);
+            if let Some(ticket) = &self.ticket
+                && !s.finish_build(self.dest, ticket)
+            {
+                return;
+            }
             let gpu = shown.gpu;
             if let Some(old) = s.built.insert(self.dest, shown) {
                 crate::host::retire(old);
@@ -2636,6 +2651,9 @@ pub(crate) fn heap_structures(list: &HostList, hash: &str) -> bool {
     let mut shown = 0usize;
     if let Some(s) = heap_slots().as_ref() {
         for (title, now) in s.by_handle.values() {
+            if s.suspended.contains(title) {
+                return false;
+            }
             if let Some(now) = now {
                 shown += 1;
                 list.keep(&now.resource);
@@ -4098,13 +4116,109 @@ const T_UNREADABLE: usize = 2;
 
 /// Records `jobs` on the host list of the title's list `list`: the decodes and instance
 /// passes, then the builds and the compacted sizes.
-fn record(list: usize, jobs: Vec<Job>, rehydrate: bool) {
+static SUSPENDED: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
+
+fn suspendible(top: bool, flags: u32, posts: bool) -> bool {
+    // Do not lose one-shot static builds, compaction inputs or post-build queries.
+    !posts
+        && flags & ALLOW_COMPACTION == 0
+        && (top || flags & (PERFORM_UPDATE | ALLOW_UPDATE) == (PERFORM_UPDATE | ALLOW_UPDATE))
+}
+
+fn standby_enabled() -> bool {
+    static ENABLE: OnceLock<bool> = OnceLock::new();
+    *ENABLE.get_or_init(|| std::env::var("JAXE_RT_STANDBY").as_deref() == Ok("1"))
+}
+
+impl Slots {
+    fn begin_build(&mut self, dest: u64) -> Arc<()> {
+        self.pending.entry(dest).or_default().clone()
+    }
+
+    fn suspend(&mut self, dest: u64) {
+        self.pending.remove(&dest);
+        self.suspended.insert(dest);
+    }
+
+    // Only retirement of a fresh build may reopen a suspended view. A
+    // delayed pre-pause submission can finish after the replacement.
+    fn finish_build(&mut self, dest: u64, ticket: &Arc<()>) -> bool {
+        if !self
+            .pending
+            .get(&dest)
+            .is_some_and(|p| Arc::ptr_eq(p, ticket))
+        {
+            return false;
+        }
+        self.suspended.remove(&dest);
+        true
+    }
+}
+
+#[test]
+fn stale_retirement_cannot_reopen_a_paused_or_replaced_view() {
+    let mut slots = Slots::default();
+    let old = slots.begin_build(42);
+    slots.suspend(42);
+    let new = slots.begin_build(42);
+    assert!(!slots.finish_build(42, &old));
+    assert!(slots.suspended.contains(&42));
+    assert!(slots.finish_build(42, &new));
+    assert!(!slots.suspended.contains(&42));
+    assert!(!slots.finish_build(42, &old));
+}
+
+fn suspend_dynamic(jobs: &mut Vec<Job>) {
+    if !crate::frame_work::PAUSE_RAYS.load(Ordering::Acquire)
+        || !standby_enabled()
+        || !jobs
+            .iter()
+            .all(|job| suspendible(job.top, job.flags, !job.posts.is_empty()))
+    {
+        return;
+    }
+    // Never replay pointers to old geometry or scratch. Removing the source
+    // invalidates live address tables and sends the next fresh update through
+    // the existing update-without-source full build path (including Radeon).
+    for job in jobs.drain(..) {
+        let old = map().as_mut().and_then(|m| gone(m, job.dest));
+        if job.top {
+            TOP_BUILT.store(false, Ordering::Release);
+            let mut slots = heap_slots();
+            let slots = slots.get_or_insert_with(Slots::default);
+            slots.suspend(job.dest);
+            if let Some(old) = slots.built.remove(&job.dest) {
+                crate::host::retire(old);
+            }
+        }
+        drop(old);
+        SUSPENDED[usize::from(job.top)].fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+#[test]
+fn standby_keeps_irreplaceable_geometry_and_side_effects() {
+    assert!(suspendible(true, 0, false));
+    assert!(suspendible(false, ALLOW_UPDATE | PERFORM_UPDATE, false));
+    assert!(!suspendible(false, ALLOW_UPDATE, false));
+    assert!(!suspendible(false, 0, false));
+    assert!(!suspendible(true, ALLOW_COMPACTION, false));
+    assert!(!suspendible(true, 0, true));
+}
+
+fn record(list: usize, mut jobs: Vec<Job>, rehydrate: bool) {
     let copies = COPIES.with(|c| std::mem::take(&mut *c.borrow_mut()));
     if jobs.is_empty() {
         return;
     }
     let Some(ready) = made() else { return };
     let done = crate::list::with_recording(list as crate::object::This, |l, state| {
+        if !rehydrate {
+            suspend_dynamic(&mut jobs);
+            if jobs.is_empty() {
+                return;
+            }
+        }
         for (copy, at, len) in &copies {
             copy.refresh(l, *at, *len, Ask::sized(Who::RtRange, *len));
         }
@@ -5168,6 +5282,8 @@ fn say_summary(when: &str) {
         updates = c(C_UPDATES),
         updates_made_builds = c(C_UPDATE_WITHOUT),
         tops = c(C_TOPS),
+        paused_dynamic_blas=SUSPENDED[0].load(Ordering::Relaxed),
+        paused_tlas=SUSPENDED[1].load(Ordering::Relaxed),
         rehydrates = c(C_REHYDRATES),
         copies = c(C_COPIES),
         most_in_a_call = MOST_BUILDS.load(Ordering::Relaxed),

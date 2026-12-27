@@ -1,4 +1,4 @@
-//! A handle gets a new Hosted on each change of level set. Most host
+//! A growing handle may keep the same resource and add tile leases. Most host
 //! descriptors already start at the first visible level. Only a genuinely
 //! missing prefix of the *host* chain can save physical memory here.
 use super::*;
@@ -14,6 +14,7 @@ const MAX_LEVELS: usize = 16;
 
 static PLACED: AtomicU64 = AtomicU64::new(0);
 static FALLBACK: AtomicU64 = AtomicU64::new(0);
+static GROWTH: AtomicU64 = AtomicU64::new(0);
 static MAPS: AtomicU64 = AtomicU64::new(0);
 
 pub(crate) fn enabled() -> bool {
@@ -29,6 +30,7 @@ pub(crate) fn report() {
     tracing::info!(
         placed = PLACED.load(Relaxed),
         fallback = FALLBACK.load(Relaxed),
+        added_ranges = GROWTH.load(Relaxed),
         mappings = MAPS.load(Relaxed),
         committed_bytes = committed,
         held_bytes = live,
@@ -151,7 +153,11 @@ fn try_reserve(
     Some((
         resource?,
         Box::new(Tiles {
-            first,
+            growth: std::sync::Mutex::new(Growth {
+                first,
+                start,
+                extra: Vec::new(),
+            }),
             start,
             counts,
             lease,
@@ -161,8 +167,22 @@ fn try_reserve(
     ))
 }
 
-pub(crate) struct Tiles {
+struct Addition {
+    start: u32,
+    end: u32,
+    lease: arena::Lease,
+    clear: Option<Clear>,
+    mapped: bool,
+}
+
+struct Growth {
     first: u32,
+    start: u32,
+    extra: Vec<Addition>,
+}
+
+pub(crate) struct Tiles {
+    growth: std::sync::Mutex<Growth>,
     start: u32,
     counts: Vec<u32>,
     lease: arena::Lease,
@@ -172,11 +192,52 @@ pub(crate) struct Tiles {
 
 impl Tiles {
     pub(crate) fn bytes(&self) -> u64 {
-        u64::from(self.lease.len()) * TILE
+        let growth = self.growth.lock().unwrap_or_else(|e| e.into_inner());
+        u64::from(self.lease.len() + growth.extra.iter().map(|a| a.lease.len()).sum::<u32>()) * TILE
     }
 
     pub(crate) fn first(&self) -> u32 {
-        self.first
+        self.growth.lock().unwrap_or_else(|e| e.into_inner()).first
+    }
+
+    /// Reserve before any reads target this level. Never remap an existing
+    /// region, especially the single packed tail. Failure keeps the old SRV.
+    pub(crate) fn extend(
+        &self,
+        h: &Host,
+        d: &D3D12_RESOURCE_DESC,
+        old: u32,
+        first: u32,
+    ) -> Option<u64> {
+        let mut growth = self.growth.lock().unwrap_or_else(|e| e.into_inner());
+        if !self.mapped.is_completed() || growth.first != old || first >= old {
+            return None;
+        }
+        let end = growth.start;
+        let start = first.min(end);
+        let count = self.counts[start as usize..end as usize]
+            .iter()
+            .sum::<u32>();
+        if count > 0 {
+            let lease = arena::acquire(h, count)?;
+            let clear = if lease.recycled {
+                let mut clear = recycled_clear(h, d, start)?;
+                clear.footprints.truncate((end - start) as usize);
+                Some(clear)
+            } else {
+                None
+            };
+            growth.extra.push(Addition {
+                start,
+                end,
+                lease,
+                clear,
+                mapped: false,
+            });
+        }
+        growth.start = start;
+        growth.first = first;
+        Some(u64::from(count) * TILE)
     }
 
     /// The caller records the handle's first use under the graphics submission
@@ -200,6 +261,38 @@ impl Tiles {
             }
             MAPS.fetch_add(1, Relaxed);
         });
+    }
+
+    pub(crate) fn activate_growth(
+        &self,
+        h: &Host,
+        res: &ID3D12Resource,
+        list: &ID3D12GraphicsCommandList,
+        rest: D3D12_RESOURCE_STATES,
+    ) {
+        let mut growth = self.growth.lock().unwrap_or_else(|e| e.into_inner());
+        for a in growth.extra.iter_mut().filter(|a| !a.mapped) {
+            map(
+                h,
+                res,
+                a.start,
+                &self.counts[a.start as usize..a.end as usize],
+                &a.lease,
+            );
+            if let Some(clear) = &a.clear {
+                // SAFETY: the previous drain left this resource at rest.
+                // Only clear the newly mapped prefix. Older levels stay intact.
+                unsafe {
+                    list.ResourceBarrier(&[transition(res, rest, D3D12_RESOURCE_STATE_COPY_DEST)]);
+                }
+                clear.record(list, res, a.start);
+                unsafe {
+                    list.ResourceBarrier(&[transition(res, D3D12_RESOURCE_STATE_COPY_DEST, rest)]);
+                }
+            }
+            a.mapped = true;
+            GROWTH.fetch_add(1, Relaxed);
+        }
     }
 }
 

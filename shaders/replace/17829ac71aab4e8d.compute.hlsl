@@ -1,3 +1,8 @@
+#ifdef JAXE_CONTACT_TIER
+#include "screen_visibility.hlsli"
+#else
+#define JaxeLight(value) (value)
+#endif
 #ifdef JAXE_POLARIS_NO_RT
 #include "polaris_miss.hlsli"
 #endif
@@ -168,6 +173,9 @@ void comp_main()
                 uint _327 = min(asuint(asfloat(_39.Load<uint>((_321 >> 2u) * 4 + 0))), 999999u);
                 uint _333 = min((((_147 + 800u) >> 5u) << 2u), 2147483584u);
                 uint _334 = _234 >> 16u;
+#ifdef JAXE_CONTACT_TIER
+                float contactVisibility = ScreenVisibility(heap_tex2d(_309), uint2(_313, _276));
+#endif
                 float4 _338 = heap_tex2d(_309).Load(int3(uint2(_313, _276), 0u));
                 float _341 = _338.x;
                 uint _342 = asuint(_341);
@@ -1315,7 +1323,7 @@ void comp_main()
                 precise float _8924 = 0.5f + asfloat(_8919);
                 uint _8928 = min((((_89 + 320u) >> 5u) << 2u), 2147483584u);
                 uint _8938 = uint(_8924);
-                uint _8944 = (((15u < _8938) ? 15u : _8938) << 8u) | uint(mad(255.0f, sqrt(asfloat(_8918)), 0.5f));
+                uint _8944 = (((15u < _8938) ? 15u : _8938) << 8u) | uint(mad(255.0f, sqrt(JaxeLight(asfloat(_8918))), 0.5f));
                 heap_rwtex2d(min(asuint(asfloat(_39.Load<uint>((_8928 >> 2u) * 4 + 0))), 999999u))[uint2(_388, _394)] = asfloat(_8944).xxxx;
                 uint _8953 = min(asuint(asfloat(_39.Load<uint>((_303 >> 2u) * 4 + 0))), 999999u);
                 uint _8956 = 2u | _240;
@@ -1671,7 +1679,7 @@ void comp_main()
                 }
                 precise float _9783 = 0.5f + asfloat(_9777);
                 uint _9792 = uint(_9783);
-                uint _9798 = (((15u < _9792) ? 15u : _9792) << 8u) | uint(mad(255.0f, sqrt(asfloat(_9779)), 0.5f));
+                uint _9798 = (((15u < _9792) ? 15u : _9792) << 8u) | uint(mad(255.0f, sqrt(JaxeLight(asfloat(_9779))), 0.5f));
                 uint _9799 = 1u | _388;
                 heap_rwtex2d(min(asuint(asfloat(_39.Load<uint>((_8928 >> 2u) * 4 + 0))), 999999u))[uint2(_9799, _394)] = asfloat(_9798).xxxx;
                 uint _9808 = min(asuint(asfloat(_39.Load<uint>((_303 >> 2u) * 4 + 0))), 999999u);
@@ -2016,7 +2024,7 @@ void comp_main()
                 uint _10640 = 1u | _394;
                 uint _10641 = uint(_10631);
                 uint _10644 = (15u < _10641) ? 15u : _10641;
-                heap_rwtex2d(min(asuint(asfloat(_39.Load<uint>((_8928 >> 2u) * 4 + 0))), 999999u))[uint2(_388, _10640)] = asfloat((_10644 << 8u) | uint(mad(255.0f, sqrt(asfloat(_10627)), 0.5f))).xxxx;
+                heap_rwtex2d(min(asuint(asfloat(_39.Load<uint>((_8928 >> 2u) * 4 + 0))), 999999u))[uint2(_388, _10640)] = asfloat((_10644 << 8u) | uint(mad(255.0f, sqrt(JaxeLight(asfloat(_10627))), 0.5f))).xxxx;
                 uint _10656 = min(asuint(asfloat(_39.Load<uint>((_303 >> 2u) * 4 + 0))), 999999u);
                 float4 _10659 = heap_tex2d(_10656).Load(int3(uint2(_8956, _9811), 0u));
                 float _10661 = _10659.x;
@@ -2350,7 +2358,7 @@ void comp_main()
                 }
                 precise float _11472 = 0.5f + asfloat(_11467);
                 uint _11481 = uint(_11472);
-                heap_rwtex2d(min(asuint(asfloat(_39.Load<uint>((_8928 >> 2u) * 4 + 0))), 999999u))[uint2(_9799, _10640)] = asfloat((((15u < _11481) ? 15u : _11481) << 8u) | uint(mad(255.0f, sqrt(asfloat(_11468)), 0.5f))).xxxx;
+                heap_rwtex2d(min(asuint(asfloat(_39.Load<uint>((_8928 >> 2u) * 4 + 0))), 999999u))[uint2(_9799, _10640)] = asfloat((((15u < _11481) ? 15u : _11481) << 8u) | uint(mad(255.0f, sqrt(JaxeLight(asfloat(_11468))), 0.5f))).xxxx;
             }
         }
     }

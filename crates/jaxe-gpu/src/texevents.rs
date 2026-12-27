@@ -603,6 +603,38 @@ impl Hosted {
         Some(Arc::new(hosted))
     }
 
+    /// Keep a compact allocation as the fallback. Only commit to a larger
+    /// virtual description after acquiring physical backing for its suffix.
+    pub(crate) fn for_stream(key: &[u32; 14], shape: &mut Arc<Shape>) -> Option<Arc<Hosted>> {
+        if let Some(full) = Self::expandable(key, shape)
+            && let Some(candidate) = Self::for_handle(&full)
+            && candidate.first_tiled != 0
+            && candidate.materialize(Maker::Thread, true).is_some()
+        {
+            *shape = full;
+            return Some(candidate);
+        }
+        Self::for_handle(shape)
+    }
+
+    /// The host resource can outlive a change of mip level. Views, offsets
+    /// and copies must use its actual base even on a retained store hit.
+    pub(crate) fn expandable(key: &[u32; 14], shape: &Shape) -> Option<Arc<Shape>> {
+        if shape.base == 0
+            || !crate::host::mip_tiles::enabled()
+            || shape.layout.desc.block <= 1
+            || shape.layout.slices != 1
+            || shape.layout.desc.width.max(shape.layout.desc.height) < 1024
+        {
+            return None;
+        }
+        let mut full = make_shape(key, shape.held, true)?;
+        full.base = 0;
+        full.levels = full.layout.desc.mips;
+        full.desc = crate::resource::placed_desc_from(key, 0, full.levels);
+        Some(Arc::new(full))
+    }
+
     /// A texture of the same description, not made yet: where a texture's
     /// texels are kept before an override paints it
     /// (`crate::mips::repaint_many`).
@@ -674,6 +706,10 @@ impl Hosted {
     /// that asks while another makes it waits for that one's). `None`:
     /// the host had no memory for it, and has none at any later ask.
     pub(crate) fn texture(&self, by: Maker) -> Option<&ID3D12Resource> {
+        self.materialize(by, false)
+    }
+
+    fn materialize(&self, by: Maker, require_tiles: bool) -> Option<&ID3D12Resource> {
         self.made
             .get_or_init(|| {
                 let _zone = jaxe_tracy::zone!("texture events: a host texture for the placement");
@@ -685,6 +721,8 @@ impl Hosted {
                 };
                 let (texture, tiles) = if let Some((texture, tiles)) = reserved {
                     (texture, Some(tiles))
+                } else if require_tiles {
+                    return None;
                 } else if let Some(texture) = crate::resource::placed_host_texture(&self.title, self.copy_queue()) {
                     (texture, None)
                 } else {
@@ -733,10 +771,33 @@ impl Hosted {
 
     /// Its bytes on the card, if it was made.
     pub(crate) fn bytes(&self) -> Option<u64> {
-        self.made.get()?.as_ref().map(|t| t.bytes)
+        self.made
+            .get()?
+            .as_ref()
+            .map(|t| t.tiles.as_ref().map_or(t.bytes, |tiles| tiles.bytes()))
     }
 
-    /// Overrides and backups operate on this same immutable mip suffix.
+    /// The caller serializes level changes and holds exclusive store ownership.
+    pub(crate) fn grow(&self, old: u32, first: u32) -> Option<()> {
+        if !self.ready() {
+            return None;
+        }
+        let t = self.made.get()?.as_ref()?;
+        let tiles = t.tiles.as_ref()?;
+        let before = tiles.bytes();
+        let delta = tiles.extend(crate::host::host()?, &self.desc, old, first)?;
+        let after = before + delta;
+        ALIVE[1].fetch_add(delta, Relaxed);
+        let by = &ALIVE_BY[size_class(before)];
+        by[0].fetch_sub(1, Relaxed);
+        by[1].fetch_sub(before, Relaxed);
+        let by = &ALIVE_BY[size_class(after)];
+        by[0].fetch_add(1, Relaxed);
+        by[1].fetch_add(after, Relaxed);
+        Some(())
+    }
+
+    /// Overrides and backups operate on this same mip suffix.
     pub(crate) fn first_backed(&self) -> u32 {
         self.made
             .get()
@@ -755,6 +816,9 @@ impl Hosted {
             && let Some(tiles) = &t.tiles
         {
             tiles.activate(host, &t.resource, list);
+            if self.ready() {
+                tiles.activate_growth(host, &t.resource, list, self.rest());
+            }
         }
     }
 
@@ -805,7 +869,10 @@ impl Drop for Hosted {
         let Some(Some(texture)) = self.made.take() else {
             return;
         };
-        let bytes = texture.bytes;
+        let bytes = texture
+            .tiles
+            .as_ref()
+            .map_or(texture.bytes, |tiles| tiles.bytes());
         ALIVE[0].fetch_sub(1, Relaxed);
         ALIVE[1].fetch_sub(bytes, Relaxed);
         let by = &ALIVE_BY[size_class(bytes)];
@@ -6650,10 +6717,14 @@ pub(crate) fn legacy_bc7_tail() -> Arc<Shape> {
 }
 
 #[cfg(test)]
+pub(crate) const BC7_HANDLE_KEY: [u32; 14] =
+    [3, 0, 0, 0, 2048, 0, 2048, 1 | (12 << 16), 98, 1, 0, 0, 0, 0];
+
+#[cfg(test)]
 pub(crate) fn bc7_handle_shape(base: u32, held: u32) -> Shape {
     // 2048 square, 12 levels. Force the full-sized host fallback even on
     // drivers supporting non-block-aligned top levels.
-    let key = [3, 0, 0, 0, 2048, 0, 2048, 1 | (12 << 16), 98, 1, 0, 0, 0, 0];
+    let key = BC7_HANDLE_KEY;
     let mut shape = make_shape(&key, held, true).unwrap();
     shape.base = base;
     shape.levels = 12 - base;

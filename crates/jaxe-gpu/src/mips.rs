@@ -591,7 +591,7 @@ fn record_in(slots: &mut [Slot], handle: u64) -> Result<&mut Record, usize> {
 /// with the store's texture of its name if it has one (no read), else a
 /// texture of its own.
 fn open_change(store: &mut Store, r: &mut Record, first: u32, new: (u32, u32)) {
-    let shape = crate::texevents::handle_shape(&r.key, first);
+    let mut shape = crate::texevents::handle_shape(&r.key, first);
     let name = r.range.content.filter(|_| !r.range.cpu_read).map(|c| Name {
         path: c.path,
         index: c.index,
@@ -602,8 +602,50 @@ fn open_change(store: &mut Store, r: &mut Record, first: u32, new: (u32, u32)) {
         _ => None,
     };
     let (hosted, found, found_hashes) = match found {
-        Some((hosted, hashes)) => (Some(hosted), true, hashes),
-        None => (shape.as_deref().and_then(Hosted::for_handle), false, None),
+        Some((hosted, hashes)) => {
+            if let Some(next) = shape.as_ref()
+                && hosted.desc().MipLevels as u32 == next.layout().desc.mips
+                && let Some(full) = Hosted::expandable(&r.key, next)
+            {
+                shape = Some(full);
+            }
+            (Some(hosted), true, hashes)
+        }
+        None => {
+            let hosted = shape.as_mut().and_then(|next| {
+                if r.changes.is_empty()
+                    && r.shown_whole
+                    && !r.range.cpu_read
+                    && let Some((old, previous, texture)) = &r.shown
+                    && first < *old
+                    && new == (first, *old)
+                    && previous.levels().0 == 0
+                    && r.shown_name.is_none_or(|key| {
+                        store
+                            .by_name
+                            .get(&key)
+                            .is_some_and(|s| s.users == 1 && Arc::ptr_eq(texture, &s.hosted))
+                    })
+                    && crate::host::mip_tiles::enabled()
+                {
+                    let full = Hosted::expandable(&r.key, next);
+                    if (next.levels().0 == 0 || full.is_some())
+                        && texture.grow(*old, first).is_some()
+                    {
+                        if let Some(full) = full {
+                            *next = full;
+                        }
+                        // A second handle must never find this texture under the old name.
+                        if let Some(key) = r.shown_name.take() {
+                            store.by_name.remove(&key);
+                        }
+                        return Some(texture.clone());
+                    }
+                }
+                Hosted::for_stream(&r.key, next)
+            });
+            (hosted, false, None)
+        }
     };
     if shape.is_none() {
         premise(PLACE, || {
@@ -2175,8 +2217,10 @@ fn complete(store: &mut Store, handle: u64, r: &mut Record, c: Change) {
                             subresource(&shape, &hosted, level, slice),
                         ) {
                             (Some(from), Some(to)) => {
-                                subresources.push((from, to));
-                                bytes += footprint(hosted.desc(), to).map_or(0, |f| f.3);
+                                if !Arc::ptr_eq(old, &hosted) {
+                                    subresources.push((from, to));
+                                    bytes += footprint(hosted.desc(), to).map_or(0, |f| f.3);
+                                }
                                 if let Some(&h) =
                                     r.shown_hashes.as_ref().and_then(|h| h.get(&(level, slice)))
                                 {
