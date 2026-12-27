@@ -249,7 +249,8 @@ uint8_t* chassisIn(uint8_t* obj) {
     }
     return nullptr;
 }
-int wheelsIn(uint8_t* obj, float* out[kMaxWheels]) {
+// all: every wheel must read right, as before the first write. Later one that doesn't (torn off, say) is left out, not the others.
+int wheelsIn(uint8_t* obj, bool all, float* out[kMaxWheels]) {
     uint8_t* w = g_c.wheels(*reinterpret_cast<uint32_t*>(obj + kId));
     if (!pointer(w)) return 0;
     int n = 0;
@@ -258,7 +259,10 @@ int wheelsIn(uint8_t* obj, float* out[kMaxWheels]) {
         if (!pointer(wheel)) continue;
         float* g = reinterpret_cast<float*>(wheel + kGripAt);
         if (std::find(out, out + n, g) != out + n) continue;
-        if (!(*g > 0.f && *g < 10.f)) return 0;
+        if (!(*g > 0.f && *g < 10.f)) {
+            if (all) return 0;
+            continue;
+        }
         out[n++] = g;
     }
     return n;
@@ -294,13 +298,17 @@ struct Held {  // one field of one car
     int now = 0, count = 0;  // the places it is at now come first, then ones it was at before
     Spot spots[2 * kMaxWheels];
 };
-struct Copy { Vehicle car; uint8_t *model, *mine; };
+struct Copy {
+    Vehicle car;
+    uint8_t *model, *mine;
+    bool reset = false;  // to go once the car's component can be read again
+};
 std::map<std::pair<uint8_t*, uint32_t>, Held> g_held;  // by component and field. Script thread only, all of these
 std::map<uint8_t*, Copy> g_copies;
 std::vector<Vehicle> g_sirens;
 
-// The places of a field on the car now: up to a wheel each. 0: it can't be read there.
-int spotsOf(const Vehicle& v, uint8_t* comp, Kind kind, int i, uint32_t field, bool pair, float* out[kMaxWheels]) {
+// The places of a field on the car now: up to a wheel each. 0: it can't be read there. first: nothing is held there yet.
+int spotsOf(const Vehicle& v, uint8_t* comp, Kind kind, int i, uint32_t field, bool first, float* out[kMaxWheels]) {
     uint8_t* obj = objectOf(v);
     if (!obj || !comp) return 0;
     volatile int n = 0;
@@ -308,13 +316,13 @@ int spotsOf(const Vehicle& v, uint8_t* comp, Kind kind, int i, uint32_t field, b
         if (kind == Kind::Chassis && g_c.store) {
             if (uint8_t* r = chassisIn(obj)) out[0] = reinterpret_cast<float*>(r + kChassis[i].at), n = 1;
         } else if (kind == Kind::Grip && g_c.wheels) {
-            n = wheelsIn(obj, out);
+            n = wheelsIn(obj, first, out);
         } else if (kind == Kind::Gear) {
             uint32_t gears = 0;
             float* g = gearsIn(comp, &gears);
             if (g && uint32_t(i) < gears) out[0] = g + i, n = 1;
         } else if (kind == Kind::Physics) {
-            if (float* p = physicsIn(comp, field, pair)) out[0] = p, n = 1;
+            if (float* p = physicsIn(comp, field, first)) out[0] = p, n = 1;
         } else if (kind == Kind::Data) {
             uint8_t* d = *reinterpret_cast<uint8_t**>(comp + kData);
             if (pointer(d)) out[0] = reinterpret_cast<float*>(d + i), n = 1;
@@ -404,6 +412,9 @@ void onSetMass(SafetyHookContext& c) {
         if (a == c.rcx) return void(c.xmm1.f32[0] = g_archMass[i].load(std::memory_order_relaxed));
     }
 }
+// A car's component can be out of reach for a moment: null then, and nothing is known. Another one isn't the car's from
+// before, but the wheels and the chassis record aren't in it, and may still have what was written.
+bool letGo(const Held& h, const uint8_t* comp) { return comp && comp != h.comp && h.kind != Kind::Grip && h.kind != Kind::Chassis; }
 void publishMasses() {
     int n = 0;
     for (const auto& h : g_held) {
@@ -477,6 +488,13 @@ bool plateText(const char* in, char* out) {
     }
     return true;
 }
+// The model's own data again. False while the car is there and its component can't be read.
+bool putBack(uint8_t* comp, const Copy& c) {
+    uint8_t* const now = componentOf(c.car);
+    if (!now && exists(c.car)) return false;
+    if (now == comp && dataOf(comp) == c.mine) point(comp, c.model);
+    return true;
+}
 }  // namespace
 
 BOOL vehicleHandlingGet(Vehicle v, uint32_t field, float* out) {
@@ -520,12 +538,22 @@ BOOL vehicleHandlingSet(Vehicle v, uint32_t field, float value) {
             if (!mine || !copyOut(mine, data) || !point(comp, mine)) return FALSE;
             g_copies[comp] = {v, data, mine};
             data = mine;
+        } else if (it->second.reset) {
+            if (!copyOut(data, it->second.model)) return FALSE;
+            it->second.reset = false;
         }
         memcpy(data + i, &value, 4);
         return TRUE;
     }
     float* at[kMaxWheels] = {};
     const std::pair<uint8_t*, uint32_t> key{comp, field};
+    for (auto was = g_held.begin(); was != g_held.end(); ++was) {  // the car had another component a frame ago
+        if (!(was->second.car == v) || was->first.second != field || was->first.first == comp || letGo(was->second, comp)) continue;
+        Held h = was->second;
+        h.held = false, h.now = 0;
+        g_held.erase(was), g_held[key] = h;
+        break;
+    }
     auto it = g_held.find(key);
     const bool again = it != g_held.end() && it->second.car == v;
     const int n = spotsOf(v, comp, kind, i, field, !again || !it->second.held, at);
@@ -550,20 +578,20 @@ void vehicleHandlingReset(Vehicle v) {
         const Kind kind = kindOf(field, &i);
         float* at[kMaxWheels] = {};
         // Only on the car it was: a car that's gone, or came back as another object, is left alone.
-        const bool there = componentOf(h.car) == h.comp;
-        const int n = there ? spotsOf(h.car, h.comp, kind, i, field, false, at) : 0;
+        uint8_t* const comp = componentOf(h.car);
+        const int n = comp == h.comp ? spotsOf(h.car, h.comp, kind, i, field, false, at) : 0;
         if (n) follow(h, at, n);  // a part replaced since the last frame keeps what it has
         else h.now = 0;
         write(h, at, n, field, true);
         h.held = false;
         // A part that is away now is given its own when it comes back
-        it = there && h.count > h.now && (kind == Kind::Grip || kind == Kind::Physics) ? std::next(it) : g_held.erase(it);
+        it = h.count > h.now && !letGo(h, comp) && exists(h.car) ? std::next(it) : g_held.erase(it);
     }
     publishMasses();
     for (auto it = g_copies.begin(); it != g_copies.end();) {
         if (v.valid() && !(it->second.car == v)) { ++it; continue; }
-        if (componentOf(it->second.car) == it->first && dataOf(it->first) == it->second.mine) point(it->first, it->second.model);
-        it = g_copies.erase(it);
+        it->second.reset = true;
+        it = putBack(it->first, it->second) ? g_copies.erase(it) : std::next(it);
     }
 }
 
@@ -617,14 +645,18 @@ void tick() {
     for (auto it = g_held.begin(); it != g_held.end();) {
         Held& h = it->second;
         const uint32_t field = it->first.second;
-        if (!exists(h.car) || componentOf(h.car) != h.comp) {  // gone: its values are let go, never written again
+        uint8_t* const comp = componentOf(h.car);
+        if (!exists(h.car) || letGo(h, comp)) {  // gone: its values are let go, never written again
             masses |= field == VH_HANDLING_MASS;
             it = g_held.erase(it);
             continue;
         }
-        if (h.kind == Kind::Grip || h.kind == Kind::Physics) {
+        if (comp && comp != h.comp && h.held) h.held = false, h.now = 0;
+        if (comp && (!h.held || h.kind == Kind::Grip || h.kind == Kind::Physics)) {
+            int i;
+            kindOf(field, &i);
             float* at[kMaxWheels] = {};
-            const int n = spotsOf(h.car, h.comp, h.kind, 0, field, false, at);
+            const int n = spotsOf(h.car, h.comp, h.kind, i, field, false, at);
             if (n && follow(h, at, n)) masses |= h.held && field == VH_HANDLING_MASS;
             write(h, at, n, field, !h.held);
             if (!h.held && h.count == h.now) {  // all are back
@@ -635,13 +667,14 @@ void tick() {
         ++it;
     }
     if (masses) publishMasses();
-    for (auto it = g_copies.begin(); it != g_copies.end();) it = exists(it->second.car) ? std::next(it) : g_copies.erase(it);
+    for (auto it = g_copies.begin(); it != g_copies.end();)
+        it = !exists(it->second.car) || (it->second.reset && putBack(it->first, it->second)) ? g_copies.erase(it) : std::next(it);
 }
 // The mod goes: every car back on its own values. From any thread; without the game's script thread only the hook goes.
 void close() {
     if (onScript()) {
         vehicleHandlingReset(Vehicle{});
-        g_held.clear();
+        g_held.clear(), g_copies.clear();
         for (const Vehicle& v : g_sirens)
             if (exists(v)) actAsSiren(v, false);
         g_sirens.clear();

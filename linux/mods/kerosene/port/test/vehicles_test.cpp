@@ -36,8 +36,10 @@ Car g_cars[2];
 uint8_t* g_descriptor[0x20];
 Car* of(uint32_t id) { const uint32_t i = id & 0x1FFFF; return i < 2 && g_cars[i].there ? &g_cars[i] : nullptr; }
 uint8_t* __fastcall lookup(const Entity* e) { return e->a == 9 ? reinterpret_cast<uint8_t*>(0x7770000) : e->a - 1 < 2 && g_cars[e->a - 1].there ? g_cars[e->a - 1].obj : nullptr; }
-uint8_t __fastcall has(uint32_t id) { return of(id) != nullptr; }
-uint8_t* __fastcall comp(uint32_t id) { return of(id)->comp; }
+bool g_noComp = false;            // the first car's component is out of reach for now
+uint8_t* g_otherComp = nullptr;   // or it's another one
+uint8_t __fastcall has(uint32_t id) { return of(id) != nullptr && !(g_noComp && of(id) == g_cars); }
+uint8_t* __fastcall comp(uint32_t id) { return g_otherComp && of(id) == g_cars ? g_otherComp : of(id)->comp; }
 uint8_t* __fastcall store(uint32_t id) { return of(id)->store; }
 uint8_t* __fastcall wheels(uint32_t id) { return of(id) ? of(id)->wheel[0] : nullptr; }
 alignas(16) uint8_t g_spare[2][0xC00], g_block[0x300];  // a wheel and a physics block the game puts in a car's place
@@ -389,6 +391,67 @@ int main() {
             snprintf(what, sizeof what, "physics replaced, %s, %s: the block gets its own mass and inverse back", ticked ? "seen by a frame" : "not seen yet", undo ? "undone" : "reset");
             expect(ok, what);
         }
+
+    // A wheel torn off doesn't read right: the others are held, and reset, without it
+    make(0), memset(g_swap, 0, sizeof g_swap);
+    bool fine = vehicleHandlingSet(a, VH_HANDLING_GRIP, .5f);
+    put(c.wheel[0], 0xB08, 0.f), put(c.wheel[1], 0xB08, 1.f), kj::vehicles::tick();
+    fine &= grip(0) == 0.f && near(grip(1), .5f);
+    vehicleHandlingReset(a);
+    expect(fine && grip(0) == 0.f && near(grip(1), 1.f) && near(grip(2), 1.f) && near(grip(3), 1.f), "with a wheel torn off, the others are held and get their own back");
+    make(0), put(c.wheel[1], 0xB08, 0.f);
+    expect(!vehicleHandlingSet(a, VH_HANDLING_GRIP, .5f) && near(grip(0), 1.f), "wheels that don't all read right at first are left alone");
+
+    // The component out of reach for some frames: what's held stays held, and a reset then waits for it
+    const struct { uint32_t field; float own, to; } kAway[] = {{VH_HANDLING_GRIP, 1.f, .5f}, {VH_HANDLING_MASS, 1565.f, 3000.f}, {VH_HANDLING_GEAR_RATIO(1), 2.36f, 3.f}, {VH_HANDLING_BRAKE_FORCE, .45f, .9f}, {VH_HANDLING_TOP_SPEED, 60.f, 90.f}};
+    for (int then : {0, 1, 2}) {  // 0: reset once it's back, 1: reset while it's away, 2: and set again after that
+        make(0);
+        bool ok = true;
+        for (const auto& f : kAway) ok &= vehicleHandlingSet(a, f.field, f.to);
+        g_noComp = true, kj::vehicles::tick();
+        if (then) vehicleHandlingReset(a), kj::vehicles::tick();
+        g_noComp = false, kj::vehicles::tick();
+        for (const auto& f : kAway) ok &= vehicleHandlingGet(a, f.field, &v) && near(v, then ? f.own : f.to);
+        if (then == 2) {
+            for (const auto& f : kAway) ok &= vehicleHandlingSet(a, f.field, f.to);
+            kj::vehicles::tick();
+            for (const auto& f : kAway) ok &= vehicleHandlingGet(a, f.field, &v) && near(v, f.to);
+        }
+        vehicleHandlingReset(a);
+        ok &= !memcmp(before.gears, c.gears, sizeof c.gears) && !memcmp(before.phys, c.phys, sizeof c.phys) && !memcmp(before.chassis, c.chassis, sizeof c.chassis) &&
+              !memcmp(before.wheel, c.wheel, sizeof c.wheel) && !memcmp(before.comp, c.comp, sizeof c.comp);
+        expect(ok, !then ? "a component out of reach for a moment: still held, then reset" : then == 1 ? "reset while it's out of reach: everything is its own when it's back" : "and it can be set and reset again");
+    }
+    make(0);
+    bool ok = vehicleHandlingSet(a, VH_HANDLING_TOP_SPEED, 90.f) && vehicleHandlingSet(a, VH_HANDLING_GRIP, .5f);
+    g_noComp = true, vehicleHandlingReset(a), g_noComp = false;
+    ok &= vehicleHandlingSet(a, VH_HANDLING_GRIP, .6f) && vehicleHandlingSet(a, 0x6F4437AB, 7.f) && vehicleHandlingGet(a, VH_HANDLING_TOP_SPEED, &v) && near(v, 60.f);
+    vehicleHandlingReset(a);
+    expect(ok && near(grip(0), 1.f) && get<uint8_t*>(c.comp, 0x18) == c.data, "set before a frame has seen it back: from the car's own again");
+
+    // Another component on the same car: its wheels and chassis record still have what was written, and get their own
+    make(0);
+    alignas(16) static uint8_t other2[0x200];
+    memcpy(other2, c.comp, sizeof other2);
+    ok = vehicleHandlingSet(a, VH_HANDLING_GRIP, .5f) && vehicleHandlingSet(a, VH_HANDLING_BRAKE_FORCE, .9f);
+    g_otherComp = other2, kj::vehicles::tick();
+    ok &= near(grip(0), 1.f) && near(grip(3), 1.f) && near(get<float>(c.chassis, 0xB4), .45f);
+    expect(ok, "with another component, the wheels and brakes get their own back");
+    g_otherComp = nullptr, vehicleHandlingReset(Vehicle{});
+    make(0);
+    ok = vehicleHandlingSet(a, VH_HANDLING_GRIP, .5f);
+    g_otherComp = other2, ok &= vehicleHandlingSet(a, VH_HANDLING_GRIP, .6f), kj::vehicles::tick(), ok &= near(grip(0), .6f), vehicleHandlingReset(a), kj::vehicles::tick();
+    expect(ok && near(grip(0), 1.f) && near(grip(3), 1.f), "and set again right then, their own is still known");
+    g_otherComp = nullptr, vehicleHandlingReset(Vehicle{});
+
+    // Gears replaced, and the old ones back after the reset
+    make(0);
+    float spare[7] = {-3.f, 2.5f, 1.5f, 1.2f, 1.f, .8f, .6f};
+    ok = vehicleHandlingSet(a, VH_HANDLING_GEAR_RATIO(1), 3.f);
+    put(c.comp, 0x38, spare), kj::vehicles::tick(), vehicleHandlingReset(a), kj::vehicles::tick();
+    ok &= near(spare[1], 2.5f);
+    put(c.comp, 0x38, c.gears), kj::vehicles::tick();
+    expect(ok && near(spare[1], 2.5f) && near(c.gears[1], 2.36f), "gears that are away during a reset get their own when they come back");
 
     make(0);
     bool refused = true;
