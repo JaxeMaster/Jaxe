@@ -3576,8 +3576,26 @@ fn polaris(vendor: u32, name: &str) -> bool {
         return false;
     };
     let model = model.split_ascii_whitespace().next().unwrap_or("");
+    // The RX 550 driver also advertises "Radeon RX550/550 Series".
+    // Keep unrelated slash-delimited strings out of the legacy route.
+    if model == "550/550" {
+        return true;
+    }
     let digits = model.strip_suffix(['X', 'D', 'M']).unwrap_or(model);
     matches!(digits.as_bytes(), [b'4' | b'5', b'5'..=b'9', b'0'])
+}
+
+#[test]
+fn polaris_combined_rx550_name_respects_barrier_support_and_opt_out() {
+    let absent = check_barrier_support(Ok(false)).map(|_| false);
+    let name = "Radeon RX550/550 Series";
+    assert_eq!(adapter_route(0x1002, name, &absent, true), Route::Fallback);
+    assert_eq!(adapter_route(0x1002, name, &absent, false), Route::Reject);
+    assert_eq!(adapter_route(0x10de, name, &absent, true), Route::Reject);
+    assert_eq!(adapter_route(0x1002, name, &Ok(true), true), Route::Native(true));
+    for other in ["RX550/5500", "RX550/560", "RX5500/5500", "RX550/550/550"] {
+        assert_eq!(adapter_route(0x1002, other, &absent, true), Route::Reject);
+    }
 }
 
 #[test]
