@@ -879,15 +879,19 @@ fn alt_enter_presses_nothing_until_enter_is_let_go() {
 }
 
 fn movement_only(pad: PadState) -> PadState {
-    PadState { left_x: pad.left_x, left_y: pad.left_y, ..Default::default() }
+    PadState { buttons: 0, ..pad }
 }
 
 #[test]
 fn quick_menu_only_passes_movement_to_gameplay() {
     let pad = movement_only(PadState { left_x: 0.8, left_y: -0.5,
-        right_x: 0.75, buttons: UP | A | VIEW, ..Default::default() });
+        right_x: 0.75, right_y: -0.25, left_trigger: 0.5, right_trigger: 1.0, buttons: UP | A | VIEW });
     assert_eq!((pad.left_x, pad.left_y), (0.8, -0.5));
-    assert_eq!((pad.right_x, pad.buttons), (0.0, 0));
+    assert_eq!((pad.right_x, pad.right_y), (0.75, -0.25));
+    assert_eq!(
+        (pad.left_trigger, pad.right_trigger, pad.buttons),
+        (0.5, 1.0, 0)
+    );
 }
 
 fn quick_chord(value: &str) -> u32 {

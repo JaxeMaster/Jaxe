@@ -677,6 +677,13 @@ pub extern "system" fn XDspDeactivate(stream: *mut Stream) -> HRESULT {
     S_OK
 }
 
+// Only the wet return goes through these mono DSP streams. The dry path
+// remains in the mixer. Keep the stream, command tickets and completion order.
+fn bypass_reverb() -> bool {
+    static BYPASS: OnceLock<bool> = OnceLock::new();
+    *BYPASS.get_or_init(|| std::env::var("JAXE_REVERB_BYPASS").as_deref() == Ok("1"))
+}
+
 /// Completes the command at once: a mono 1024-frame convolution's output is
 /// computed ([`conv`]); any other stream's is silence.
 pub extern "system" fn XDspSubmitCommand(
@@ -696,7 +703,9 @@ pub extern "system" fn XDspSubmitCommand(
         .submitted
         .fetch_add(1, Ordering::Relaxed)
         .wrapping_add(1);
-    if stream.conv.is_some()
+    let bypass = stream.conv.is_some() && bypass_reverb();
+    if !bypass
+        && stream.conv.is_some()
         && !command.output.is_null()
         && !command.input.is_null()
         && let Some(thread) = dsp_thread(stream.worker)
@@ -725,7 +734,7 @@ pub extern "system" fn XDspSubmitCommand(
         std::thread::yield_now();
     }
     if !command.output.is_null() {
-        if let (Some(c), false) = (stream.conv.as_ref(), command.input.is_null()) {
+        if let (Some(c), false) = (stream.conv.as_ref(), bypass || command.input.is_null()) {
             // SAFETY: the title's input and output buffers each hold one
             // block of the stream (1024 mono frames) and are apart.
             let (input, output) = unsafe {
@@ -816,7 +825,9 @@ mod tests {
 fn separate_streams_keep_ordered_tickets_and_drain_on_deactivate() {
     // Use a clean OnceLock without changing other tests' process environment.
     if std::env::var_os("JAXE_TEST_STREAM_PAIR").is_none() {
+        for bypass in ["0","1"] {
         let child = std::process::Command::new(std::env::current_exe().unwrap())
+            .env("JAXE_REVERB_BYPASS", bypass)
             .env("JAXE_TEST_STREAM_PAIR", "1")
             .env_remove("JAXE_DSP_WORKERS")
             .env_remove("JAXE_DSP_THREAD")
@@ -825,6 +836,7 @@ fn separate_streams_keep_ordered_tickets_and_drain_on_deactivate() {
             .status()
             .unwrap();
         assert!(child.success());
+        }
         return;
     }
     let mut dsp = Dsp {
@@ -852,7 +864,7 @@ fn separate_streams_keep_ordered_tickets_and_drain_on_deactivate() {
         dsp_thread(0).unwrap(),
         dsp_thread(1).unwrap()
     ));
-    let mut output = vec![[[0.0; conv::BLOCK]; 2]; 8];
+    let mut output = vec![[[1.0; conv::BLOCK]; 2]; 8];
     let mut expected = output.clone();
     let mut reference = [
         conv::Prepared::new(&ir).unwrap(),
@@ -879,5 +891,9 @@ fn separate_streams_keep_ordered_tickets_and_drain_on_deactivate() {
     }
     assert_eq!(*dsp.active.lock().unwrap(), 0);
     assert!(expected[1][0].iter().any(|v| v.abs() > 0.00001));
-    assert_eq!(expected, output);
+    if std::env::var("JAXE_REVERB_BYPASS").as_deref() == Ok("1") {
+        assert!(output.iter().flatten().flatten().all(|&x| x == 0.0));
+    } else {
+        assert_eq!(expected, output);
+    }
 }

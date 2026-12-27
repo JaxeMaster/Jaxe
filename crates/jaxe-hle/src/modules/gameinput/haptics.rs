@@ -29,6 +29,7 @@
 //! seconds.
 
 #[cfg(windows)]
+mod pad_route;
 use std::sync::Condvar;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
@@ -635,6 +636,14 @@ pub(super) unsafe fn apply_asked(base: usize, size: usize) {
         }
         std::ptr::copy_nonoverlapping(patch.as_ptr(), at as *mut u8, patch.len());
         VirtualProtect(at as *const _, patch.len(), old, &mut old);
+    }
+    if std::env::var("JAXE_PAD_ROUTE").as_deref() == Ok("1")
+        && speaker_requested(4, std::env::var("JAXE_DUALSENSE_SPEAKER").ok().as_deref())
+    {
+        // SAFETY: verified output hook, mapped image, before mixer startup.
+        if !unsafe { pad_route::install(base, size) } {
+            tracing::warn!("Controller effect routing unavailable, retaining the normal mix");
+        }
     }
     HOOKED.store(true, Ordering::Release);
     if setting == HapticsSetting::ForceOn || super::playstation::present() {

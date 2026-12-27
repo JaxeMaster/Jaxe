@@ -50,6 +50,7 @@ pub use crash::{
 };
 pub use detour::{
     DetourError, call_site, call_stub, call_stub_with_tail, detour, near_data, patch, replace,
+    table_displacement,
 };
 pub use hooks::watchdog_heartbeat;
 pub use prepare::{PrepareError, PreparedImage, prepare};

@@ -21,8 +21,16 @@ macro_rules! trial {
 }
 
 trial!(blas, "JAXE_BATCH_STATIC_BLAS");
-trial!(barriers, "JAXE_GROUP_TRANSITIONS");
-trial!(empty, "JAXE_EMPTY_GRIDS");
+trial!(grouped, "JAXE_GROUP_TRANSITIONS");
+trial!(skip_empty, "JAXE_EMPTY_GRIDS");
+pub(crate) fn barriers() -> bool {
+    crate::frame_lab::policy("barriers", grouped())
+}
+
+pub(crate) fn empty() -> bool {
+    crate::frame_lab::policy("empty", skip_empty())
+}
+
 trial!(schedule, "JAXE_LIGHTING_SCHEDULE");
 trial!(volumes, "JAXE_VOLUME_WORK");
 

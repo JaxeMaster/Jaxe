@@ -21,6 +21,10 @@ def measure(log, samples, limits=(128, 128), *, require_settled=False):
     times = [int(row["unix_ms"]) for row in samples]
     if any(b <= a for a, b in zip(times, times[1:])):
         raise ValueError("Sample timestamps must be strictly increasing")
+    metrics = {"ram_private_mb": limits[0], "vram_used_mb": limits[1]}
+    # Archived CSVs predate the separate process working set column.
+    if any("working_set_mb" in row for row in samples):
+        metrics["working_set_mb"] = limits[0]
     rows = []
     for i in range(count):
         start, end = [round(float(s) * 1000) for _, _, s in markers[2*i:2*i+2]]
@@ -39,18 +43,23 @@ def measure(log, samples, limits=(128, 128), *, require_settled=False):
             raise ValueError(f"Unsettled samples for lap {i+1}")
         if len(tail) < 2 or sample_end - int(tail[-1]["unix_ms"]) > 2000:
             raise ValueError(f"No usable endpoint for lap {i+1}")
-        row = dict(lap=i+1, end=end)
-        for key in ("ram_private_mb", "vram_used_mb"):
+        row = dict(lap=i+1, end=end, observed_ms=median(int(x["unix_ms"]) for x in tail))
+        for key in metrics:
             values = [int(x[key]) for x in tail]
             if min(values) <= 0:
                 raise ValueError(f"Missing memory reading for {key}")
             row[key] = median(values)
         rows.append(row)
     growth = {}
-    for key, limit in zip(("ram_private_mb", "vram_used_mb"), limits):
+    for key, limit in metrics.items():
         values = [r[key] for r in rows]
         rate = median((v - values[i]) / (j - i) for j, v in enumerate(values) for i in range(j))
-        growth[key] = dict(delta=values[-1]-values[0], mib_per_lap=rate,
+        hourly = median((v - values[i]) * 3_600_000 /
+                        (rows[j]["observed_ms"] - rows[i]["observed_ms"])
+                        for j, v in enumerate(values) for i in range(j))
+        growth[key] = dict(mib_per_hour=hourly, percent_per_hour=100*hourly/values[0],
+                           observed_seconds=(rows[-1]["observed_ms"]-rows[0]["observed_ms"])/1000,
+                           delta=values[-1]-values[0], mib_per_lap=rate,
                            investigate=rate > 0 and values[-1]-values[0] > limit)
     return dict(laps=rows, growth=growth)
 

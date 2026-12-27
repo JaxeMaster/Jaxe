@@ -236,6 +236,12 @@ fn reach(target: usize, hook: usize) -> Result<i32, DetourError> {
     Ok(jump)
 }
 
+/// Signed dispatch-table displacement to a host function with the same ABI.
+/// The relay allocator measures from the end of a five-byte call.
+pub fn table_displacement(table: usize, hook: usize) -> Result<i32, DetourError> {
+    reach(table.checked_sub(5).ok_or(DetourError::Reach(table))?, hook)
+}
+
 /// Puts `hook` in place of the function at `target` for good: the
 /// function's entry jumps to the hook (directly, or through a relay in a
 /// page of ours when the hook is out of a 32-bit jump's reach) and nothing

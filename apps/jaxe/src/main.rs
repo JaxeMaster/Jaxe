@@ -28,7 +28,7 @@ mod ziplogs;
 
 use std::path::PathBuf;
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use clap::{Parser, Subcommand, ValueEnum};
 
 /// The process's allocator: mimalloc, whose per-thread heaps keep the
@@ -179,7 +179,14 @@ enum Command {
     },
     /// Import a readable ASAV story file into a free manual slot while offline.
     ImportPs5Save {
-        file: PathBuf,
+        #[arg(required_unless_present = "list_slots", conflicts_with = "list_slots")]
+        file: Option<PathBuf>,
+        /// Show existing profiles and available manual slots without writing.
+        #[arg(long, conflicts_with_all = ["slot","profile"])]
+        list_slots: bool,
+        /// Existing profile name as printed by --list-slots.
+        #[arg(long)]
+        profile: Option<String>,
         /// Eight hexadecimal digits. Optional with just one local title.
         #[arg(long)]
         title: Option<String>,
@@ -338,7 +345,13 @@ fn main() -> Result<()> {
             }
             Ok(())
         }
-        Command::ImportPs5Save { file, slot, title } => {
+        Command::ImportPs5Save {
+            file,
+            slot,
+            title,
+            list_slots,
+            profile,
+        } => {
             let root = jaxe_core::Config::load()?.data_dir;
             let mut candidates = Vec::new();
             for entry in std::fs::read_dir(root)? {
@@ -359,7 +372,15 @@ fn main() -> Result<()> {
             let [saves] = &candidates[..] else {
                 anyhow::bail!("Select one existing title with --title");
             };
-            let name = jaxe_hle::modules::xgamesave::ps5::import(&file, saves, slot)
+            use jaxe_hle::modules::xgamesave::ps5;
+            if list_slots {
+                for (id, free) in ps5::free_slots(saves).map_err(anyhow::Error::msg)? {
+                    println!("Profile {id:?}  Free manual slots {free:?}");
+                }
+                return Ok(());
+            }
+            let file = file.context("Choose a readable story save")?;
+            let name = ps5::import_into(&file, saves, profile.as_deref(), slot)
                 .map_err(anyhow::Error::msg)?;
             println!("Imported story save into {name}");
             Ok(())

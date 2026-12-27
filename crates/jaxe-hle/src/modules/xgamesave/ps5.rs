@@ -236,8 +236,74 @@ pub fn convert(file: &[u8], slot: u32) -> Result<(Vec<u8>, Vec<u8>), String> {
     Ok((data, h.to_vec()))
 }
 
-/// Offline import. Require an unambiguous active provider and a new manual slot.
+fn plain_dir(path: &Path) -> Result<bool, String> {
+    let info = std::fs::symlink_metadata(path).map_err(|e| e.to_string())?;
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const REPARSE: u32 = 0x400;
+        if info.file_attributes() & REPARSE != 0 {
+            return Ok(false);
+        }
+    }
+    Ok(info.is_dir())
+}
+
+/// List existing profiles and manual slots. Never join user input onto the save path.
+fn profiles(saves: &Path) -> Result<Vec<(String, std::path::PathBuf)>, String> {
+    let user = saves.join(format!("{:016X}", xuser::XUID));
+    if !plain_dir(saves)? || !plain_dir(&user)? {
+        return Err("Select a regular local saves directory and account".into());
+    }
+    let mut roots = Vec::new();
+    for dir in std::fs::read_dir(user).map_err(|e| e.to_string())? {
+        let dir = dir.map_err(|e| e.to_string())?;
+        if plain_dir(&dir.path())?
+            && let Some(profile) = dir.file_name().to_str().and_then(super::decode)
+        {
+            roots.push((profile, dir.path()));
+        }
+    }
+    roots.sort();
+    Ok(roots)
+}
+
+fn available(root: &Path, name: &str) -> Result<bool, String> {
+    for path in [root.join(name), container_dir(root, name)] {
+        match std::fs::symlink_metadata(path) {
+            Ok(_) => return Ok(false),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
+            Err(e) => return Err(e.to_string()),
+        }
+    }
+    Ok(true)
+}
+
+pub fn free_slots(saves: &Path) -> Result<Vec<(String, Vec<u32>)>, String> {
+    let _guard = saves_lock();
+    let mut slots = Vec::new();
+    for (profile, root) in profiles(saves)? {
+        let mut free = Vec::new();
+        for n in 0..MANUAL_SLOTS {
+            if available(&root, &slot_name(n))? {
+                free.push(n + 1);
+            }
+        }
+        slots.push((profile, free));
+    }
+    Ok(slots)
+}
+
 pub fn import(file: &Path, saves: &Path, slot: Option<u32>) -> Result<String, String> {
+    import_into(file, saves, None, slot)
+}
+
+pub fn import_into(
+    file: &Path,
+    saves: &Path,
+    profile: Option<&str>,
+    slot: Option<u32>,
+) -> Result<String, String> {
     let mut input = Vec::new();
     let limit = super::MAX_UPDATE - HEADER;
     std::fs::File::open(file)
@@ -248,16 +314,10 @@ pub fn import(file: &Path, saves: &Path, slot: Option<u32>) -> Result<String, St
     }
     let save = inspect(&input)?;
     let _guard = saves_lock();
-    let user = saves.join(format!("{:016X}", xuser::XUID));
-    let mut roots = Vec::new();
-    for dir in std::fs::read_dir(&user).map_err(|e| e.to_string())? {
-        let dir = dir.map_err(|e| e.to_string())?;
-        if dir.file_type().map_err(|e| e.to_string())?.is_dir() {
-            roots.push(dir.path());
-        }
-    }
-    let [root] = roots.as_slice() else {
-        return Err("Select a profile with one existing save provider".into());
+    let mut roots = profiles(saves)?;
+    roots.retain(|(name, _)| profile.is_none_or(|p| p == name));
+    let [(_, root)] = roots.as_slice() else {
+        return Err("Select one existing profile using --list-slots and --profile".into());
     };
     for n in 0..MANUAL_SLOTS {
         if slot.is_some_and(|s| s != n + 1) {
@@ -265,7 +325,7 @@ pub fn import(file: &Path, saves: &Path, slot: Option<u32>) -> Result<String, St
         }
         let name = slot_name(n);
         let dir = container_dir(root, &name);
-        if root.join(&name).try_exists().map_err(|e| e.to_string())? {
+        if !available(root, &name)? {
             continue;
         }
         let (data, header) = convert(&input, n)?;
@@ -335,6 +395,22 @@ mod tests {
         assert_eq!(import(&file, &root, Some(1)).unwrap(), "SARC0000");
         assert!(import(&file, &root, Some(1)).is_err());
         assert_eq!(super::super::slots::list(&root).unwrap()[0].title, "Home");
+        std::fs::create_dir(account.with_file_name("other%20user")).unwrap();
+        assert!(import(&file, &root, None).is_err());
+        assert!(import_into(&file, &root, Some("../default"), Some(1)).is_err());
+        assert_eq!(
+            import_into(&file, &root, Some("other user"), Some(15)).unwrap(),
+            "SARC0014"
+        );
+        assert_eq!(
+            free_slots(&root).unwrap(),
+            vec![
+                ("default".into(), (2..=15).collect::<Vec<_>>()),
+                ("other user".into(), (1..=14).collect::<Vec<_>>()),
+            ]
+        );
+        assert!(import_into(&file, &root, Some("other user"), Some(15)).is_err());
+        std::fs::remove_dir_all(account.with_file_name("other%20user")).unwrap();
         bytes[0x11] |= 1;
         std::fs::write(&file, &bytes).unwrap();
         assert!(import(&file, &root, None).is_err());

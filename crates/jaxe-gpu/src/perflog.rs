@@ -132,7 +132,7 @@ process_cpu_pct,thread1,thread1_pct,thread2,thread2_pct,thread3,thread3_pct,subm
 ram_private_mb,ram_commit_mb,pc_free_mb,vram_used_mb,vram_budget_mb,shared_used_mb,\
 pipelines_making,shader_cache_hits,shader_cache_misses,\
 card_busy_pct,card_idle_ms,card_idle_behind_jaxe_ms,card_idle_title_ms,submit_stood_ms,card_both_queues_ms,\
-graphics_waits_compute_ms,compute_waits_graphics_ms,present_us";
+graphics_waits_compute_ms,compute_waits_graphics_ms,present_us,working_set_mb";
 
 struct Log {
     out: std::io::BufWriter<std::fs::File>,
@@ -192,7 +192,8 @@ pub(crate) fn second(s: &Second<'_>) {
             .map_or(0.0, |&t| f64::from(t) / 1000.0)
     };
     let cpu = cpu_fields(crate::overlay::threads::figures().as_ref());
-    let (private, commit) = (crate::host::private_resident(), commit_bytes());
+    let private = crate::host::private_resident();
+    let (commit, working_set) = process_memory();
     let card = crate::host::host()
         .and_then(|h| h.video_memory())
         .unwrap_or_default();
@@ -264,7 +265,7 @@ pub(crate) fn second(s: &Second<'_>) {
         }
         write!(row, "{us}").unwrap();
     }
-    row.push('\n');
+    writeln!(row, ",{:.0}", mb(working_set)).unwrap();
     if log
         .out
         .write_all(row.as_bytes())
@@ -319,6 +320,10 @@ fn file_name() -> String {
 
 /// The process's committed private bytes.
 pub(crate) fn commit_bytes() -> u64 {
+    process_memory().0
+}
+
+fn process_memory() -> (u64, u64) {
     use windows_sys::Win32::System::ProcessStatus::{
         K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS,
     };
@@ -329,7 +334,11 @@ pub(crate) fn commit_bytes() -> u64 {
     };
     // SAFETY: our own process and a sized structure.
     let ok = unsafe { K32GetProcessMemoryInfo(GetCurrentProcess(), &mut c, c.cb) } != 0;
-    if ok { c.PagefileUsage as u64 } else { 0 }
+    if ok {
+        (c.PagefileUsage as u64, c.WorkingSetSize as u64)
+    } else {
+        (0, 0)
+    }
 }
 
 /// The PC's physical memory free.

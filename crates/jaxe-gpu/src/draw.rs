@@ -3747,6 +3747,7 @@ impl State {
         if crate::perf_flags::stage_barriers() {
             list.stages.shader(false);
         }
+        crate::frame_lab::activated("empty");
         crate::gpu_cost::DRAWS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         true
     }
@@ -5994,6 +5995,7 @@ impl State {
         // GPU-populated indirect argument buffer. Consume reflection state
         // just like a dispatch, including on an RT-enabled frame.
         if !cfg!(feature = "diagnostics") && [x, y, z].contains(&0) && crate::gpu_cost::empty() {
+            crate::frame_lab::activated("empty");
             crate::gpu_cost::GRIDS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             return;
         }

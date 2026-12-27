@@ -248,10 +248,10 @@ fn watchdog_reports_operation_and_worker_transitions() {
 
 // Timed phase rotation adapted from ReVIctory ab.rs (97a29c8).
 // Only stateless, per-operation choices may change between presents.
-const OPTIONS: [&str; 3] = ["overlay", "present", "wc"];
+const OPTIONS: [&str; 5] = ["overlay", "present", "wc", "empty", "barriers"];
 struct Rotation {
     seconds: u64,
-    bit: [u32; 3],
+    bit: [u32; OPTIONS.len()],
     phases: u32,
 }
 
@@ -261,7 +261,7 @@ fn parse_rotation(value: &str) -> Option<Rotation> {
     if !(2..=3600).contains(&seconds) {
         return None;
     }
-    let mut bit = [0; 3];
+    let mut bit = [0; OPTIONS.len()];
     let mut phases = 1;
     for name in args {
         let i = OPTIONS.iter().position(|&s| s == name)?;
@@ -293,7 +293,7 @@ fn rotation() -> Option<&'static Rotation> {
 }
 
 static PHASE: AtomicU32 = AtomicU32::new(0);
-static HITS: [AtomicU64; 3] = [const { AtomicU64::new(0) }; 3];
+static HITS: [AtomicU64; OPTIONS.len()] = [const { AtomicU64::new(0) }; OPTIONS.len()];
 
 pub(crate) fn policy(name: &str, fallback: bool) -> bool {
     let Some(plan) = rotation() else {
@@ -319,7 +319,7 @@ fn rotate(us: u32) {
     let mut clock = CLOCK.lock().unwrap_or_else(|e| e.into_inner());
     let current = PHASE.load(Relaxed);
     if clock.0 == 0 {
-        tracing::info!(phase = current, bits = ?plan.bit, "timed A/B started [overlay,present,wc]");
+        tracing::info!(phase = current, bits = ?plan.bit, "timed A/B started [overlay,present,wc,empty,barriers]");
         crate::perflog::mark();
     }
     if clock.0 >= 1_000_000 {
@@ -340,7 +340,7 @@ fn rotate(us: u32) {
         .sum::<u64>()
         .checked_div(n as u64);
     tracing::info!(phase=current, frames=n, mean_us=?mean, p99_us=?p99, activations=?hits,
-        "timed A/B finished [overlay,present,wc]");
+        "timed A/B finished [overlay,present,wc,empty,barriers]");
     PHASE.store((current + 1) % plan.phases, Relaxed);
     clock.1.clear();
     clock.0 = 0;
@@ -349,7 +349,9 @@ fn rotate(us: u32) {
 #[test]
 fn rotation_refuses_unsafe_or_duplicate_switches() {
     let p = parse_rotation("10,wc,overlay").unwrap();
-    assert_eq!((p.bit, p.phases), ([2, 0, 1], 4));
+    assert_eq!((p.bit, p.phases), ([2, 0, 1, 0, 0], 4));
+    let p = parse_rotation("10,empty,barriers").unwrap();
+    assert_eq!((p.bit, p.phases), ([0, 0, 0, 1, 2], 4));
     for text in ["1,wc", "4", "3,rt", "5,overlay,overlay"] {
         assert!(parse_rotation(text).is_none());
     }
@@ -361,7 +363,7 @@ fn timed_frames_change_only_selected_policies_and_wrap() {
         let result = std::process::Command::new(std::env::current_exe().unwrap())
             .args(["--exact", "frame_lab::timed_frames_change_only_selected_policies_and_wrap"])
             .env("JAXE_TEST_ROTATION_CHILD", "1")
-            .env("JAXE_ROTATE", "2,present,wc")
+            .env("JAXE_ROTATE", "2,present,wc,empty,barriers")
             .env("JAXE_DRIVE_BENCH", "1")
             .output().unwrap();
         assert!(result.status.success() && String::from_utf8_lossy(&result.stdout).contains("1 passed"),
@@ -379,5 +381,12 @@ fn timed_frames_change_only_selected_policies_and_wrap() {
         assert_eq!(policy("present", !present), present);
         frame(20_000);
     }
-    assert!(!policy("present", true) || policy("wc", true));
+    for phase in 4..16 {
+        assert_eq!(crate::gpu_cost::empty(), phase & 4 != 0);
+        assert_eq!(crate::gpu_cost::barriers(), phase & 8 != 0);
+        for _ in 0..100 {
+            frame(20_000);
+        }
+    }
+    assert_eq!(PHASE.load(Relaxed), 0);
 }

@@ -1340,20 +1340,26 @@ impl std::hash::Hash for ReadyKey {
     }
 }
 
+mod hot_pages;
+
 #[derive(Default)]
 struct ReadyRows {
-    entries: std::collections::HashMap<Arc<ReadyKey>, (Arc<Vec<u8>>, bool)>,
+    entries: std::collections::HashMap<Arc<ReadyKey>, (Arc<Vec<u8>>, bool, u8)>,
     clock: std::collections::VecDeque<Arc<ReadyKey>>,
     bytes: usize,
 }
 
 impl ReadyRows {
     fn lookup(&mut self, key: &ReadyKey, total: usize) -> Option<Arc<Vec<u8>>> {
-        let (data, recent) = self.entries.get_mut(key)?;
+        let (data, recent, hits) = self.entries.get_mut(key)?;
         if data.len() != total {
             return None;
         }
         *recent = true;
+        *hits = hits.wrapping_add(1);
+        if *hits % 4 == 0 {
+            hot_pages::hit(data);
+        }
         Some(Arc::clone(data))
     }
 
@@ -1369,7 +1375,7 @@ impl ReadyRows {
         // misses. A lookup never grows the queue and eviction is bounded.
         while self.bytes + bytes.len() > budget || self.entries.len() >= limit {
             let victim = self.clock.pop_front().unwrap();
-            let (_, recent) = self.entries.get_mut(&victim).unwrap();
+            let (_, recent, _) = self.entries.get_mut(&victim).unwrap();
             if std::mem::take(recent) {
                 self.clock.push_back(victim);
             } else {
@@ -1379,7 +1385,7 @@ impl ReadyRows {
         self.bytes += bytes.len();
         let key = Arc::new(key);
         self.clock.push_back(key.clone());
-        self.entries.insert(key, (bytes, false));
+        self.entries.insert(key, (bytes, false, 0));
     }
 }
 

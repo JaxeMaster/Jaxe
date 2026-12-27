@@ -115,6 +115,12 @@ class FrameTools(unittest.TestCase):
         report = measure(log, rows)["growth"]
         self.assertTrue(report["ram_private_mb"]["investigate"])
         self.assertFalse(report["vram_used_mb"]["investigate"])
+        self.assertNotIn("working_set_mb", report)
+        measured = [dict(x, working_set_mb=6000-x["unix_ms"]//1000) for x in rows]
+        result = measure(log, measured)["growth"]
+        self.assertEqual(result["working_set_mb"]["mib_per_hour"], -3600)
+        self.assertEqual(result["vram_used_mb"]["mib_per_hour"], 0)
+        self.assertEqual(result["ram_private_mb"]["observed_seconds"], 20)
         for broken in (rows[:1] + rows, [rows[1], rows[0], *rows[2:]]):
             with self.assertRaisesRegex(ValueError, "timestamp"):
                 measure(log, broken)

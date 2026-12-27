@@ -1976,6 +1976,7 @@ impl Batch {
         if !(2..=8).contains(&n) || !crate::gpu_cost::barriers() || !self.join_group(next) {
             return false;
         }
+        crate::frame_lab::activated("barriers");
         crate::gpu_cost::TRANSITIONS.fetch_add(n as u64, std::sync::atomic::Ordering::Relaxed);
         true
     }
