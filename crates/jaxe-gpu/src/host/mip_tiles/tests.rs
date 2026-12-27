@@ -4,6 +4,32 @@ use crate::mips::Op;
 use crate::texevents::{Hosted, Maker, bc7_handle_shape, legacy_bc7_tail};
 
 #[test]
+fn new_reservations_cannot_accumulate_credit_across_idle_frames() {
+    let next = AtomicU64::new(0);
+    assert!(take_turn(&next, 0));
+    for frame in 0..4 {
+        assert!(!take_turn(&next, frame));
+    }
+    assert!(take_turn(&next, 4));
+    assert!(take_turn(&next, 200));
+    assert!(!take_turn(&next, 200));
+    assert!(!take_turn(&next, 199));
+}
+
+#[test]
+fn preflight_counts_bc_blocks_and_one_packed_tail_without_driver_padding() {
+    let mut d = image();
+    d.Width = 2048;
+    d.Height = 2048;
+    d.MipLevels = 12;
+    assert_eq!(minimum_tiles(&d, 1), Some(22));
+    assert_eq!(minimum_tiles(&d, 10), Some(1));
+    d.Format = windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_BC1_UNORM;
+    assert_eq!(minimum_tiles(&d, 1), Some(11));
+    assert_eq!(minimum_tiles(&d, 12), None);
+}
+
+#[test]
 fn arrays_multisampling_small_and_complete_textures_are_ineligible() {
     let d = image();
     assert!(eligible(&d, 1));
@@ -447,14 +473,17 @@ fn adds_a_physical_level_on_the_same_resource_and_preserves_tail() {
     large[6] = 4096;
     large[7] = 1 | (13 << 16);
     let mut compact = crate::texevents::handle_shape(&large, 1).unwrap();
-    let fallback = Hosted::for_stream(&large, &mut compact).unwrap();
+    assert!(Hosted::promote(&large, &mut compact).is_none());
+    assert_eq!(super::NO_ROOM.load(Relaxed), 1);
+    assert_eq!(super::FALLBACK.load(Relaxed), 0);
+    let fallback = Hosted::for_handle(&compact).unwrap();
     assert_eq!(compact.levels(), (1, 1));
     assert_eq!(fallback.desc().Width, 2048);
     assert!(!fallback.test_tiled());
 
     let mut shape = crate::texevents::handle_shape(&key, 2).unwrap();
     assert_eq!(shape.levels(), (2, 2));
-    let t = Hosted::for_stream(&key, &mut shape).unwrap();
+    let t = Hosted::promote(&key, &mut shape).unwrap();
     assert!(t.test_tiled());
     assert_eq!(shape.levels(), (0, 2));
     let n = STARTED.fetch_add(1, Ordering::AcqRel) + 1;

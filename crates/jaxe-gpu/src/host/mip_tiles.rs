@@ -16,6 +16,55 @@ static PLACED: AtomicU64 = AtomicU64::new(0);
 static FALLBACK: AtomicU64 = AtomicU64::new(0);
 static GROWTH: AtomicU64 = AtomicU64::new(0);
 static MAPS: AtomicU64 = AtomicU64::new(0);
+static THROTTLED: AtomicU64 = AtomicU64::new(0);
+static NO_ROOM: AtomicU64 = AtomicU64::new(0);
+static PROBES: AtomicU64 = AtomicU64::new(0);
+
+// Promotion is speculative. Give a burst of new handles one chance every
+// four presents without banking idle frames. Existing leases can grow
+// immediately. Never wait for a permit on the streaming thread.
+fn take_turn(next: &AtomicU64, frame: u64) -> bool {
+    next.fetch_update(Relaxed, Relaxed, |due| {
+        (frame >= due).then(|| frame.saturating_add(4))
+    })
+    .is_ok()
+}
+
+pub(crate) fn admit_stream() -> bool {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    if take_turn(&NEXT, crate::queue::presented()) {
+        true
+    } else {
+        THROTTLED.fetch_add(1, Relaxed);
+        false
+    }
+}
+
+// Tight BC blocks are a lower bound. Padding and the packed tail may
+// cost more. The actual driver layout and arena lease remain authoritative.
+fn minimum_tiles(d: &D3D12_RESOURCE_DESC, first: u32) -> Option<u32> {
+    if !eligible(d, first) {
+        return None;
+    }
+    let bytes = if matches!(d.Format.0, 70..=72 | 79..=81) { 8 } else { 16 };
+    let mut total = 0u64;
+    for level in first..u32::from(d.MipLevels) {
+        let w = (d.Width >> level).max(1).div_ceil(4);
+        let h = u64::from((d.Height >> level).max(1)).div_ceil(4);
+        total = total.checked_add(w.checked_mul(h)?.checked_mul(bytes)?)?;
+    }
+    total.div_ceil(TILE).try_into().ok()
+}
+
+pub(crate) fn has_room(d: &D3D12_RESOURCE_DESC, first: u32) -> bool {
+    if minimum_tiles(d, first).is_some_and(arena::may_fit) {
+        PROBES.fetch_add(1, Relaxed);
+        true
+    } else {
+        NO_ROOM.fetch_add(1, Relaxed);
+        false
+    }
+}
 
 pub(crate) fn enabled() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
@@ -29,6 +78,9 @@ pub(crate) fn report() {
     let (committed, live, created, reused) = arena::stats();
     tracing::info!(
         placed = PLACED.load(Relaxed),
+        probes = PROBES.load(Relaxed),
+        throttled = THROTTLED.load(Relaxed),
+        no_room = NO_ROOM.load(Relaxed),
         fallback = FALLBACK.load(Relaxed),
         added_ranges = GROWTH.load(Relaxed),
         mappings = MAPS.load(Relaxed),

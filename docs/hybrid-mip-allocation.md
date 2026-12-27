@@ -6,13 +6,15 @@ The experimental allocator is **off by default**. Set `JAXE_MIP_TILES=1` before 
 
 A streamed texture can already be small. For example, when a 2048 × 2048 texture starts at its second level, the host usually creates a 1024 × 1024 resource. That handle has no unused prefix. Creating a reserved texture and mapping tiles would add work with no space to recover.
 
-The allocator tests the first held level relative to the **host** resource (`held - base`). With the switch enabled, streaming can reserve a full virtual chain for a large single-slice BC texture. The compact layout stays available until the tile allocation succeeds. The reservation happens while opening a change under the handle lock. Measure lock time before promotion. Whole chains, compact chains, loaded textures, backup textures and ordinary placements keep the existing allocator.
+The allocator tests the first held level relative to the **host** resource (`held - base`). With the switch enabled, streaming can reserve a full virtual chain for a large single-slice BC texture. The compact layout stays available until the tile allocation succeeds. Only new in-place handles with no cached image and no CPU reader can request promotion. Whole ranges, level drops and new images for already open handles use their normal layout. The initial reservation runs outside the shared handle lock, before the handle is published. Whole chains, compact chains, loaded textures, backup textures and ordinary placements keep the existing allocator.
 
 A candidate must pass all of these checks.
 
 - A single 2D BC texture with no extra resource flags, one sample, a long edge of at least 1024 texels and 2–16 levels.
 - At least one unused host level and tiled resource tier 2 or higher.
 - The driver's tiling must permit the remaining levels to fit in at most 64 tiles. The reduction must be at least half the chain **and** at least eight 64 KiB tiles (512 KiB). The calculation includes the complete packed tail.
+
+A burst can request at most one speculative promotion every four presented frames. Unused opportunities do not carry over. The allocator checks the minimum BC payload against available space and contiguous runs before asking D3D12 for a reserved resource. The check is only an estimate. The driver's layout and successful acquisition of an actual lease still determine eligibility. Growth of an existing allocation does not use this throttle.
 
 The allocator acquires the entire range before publishing a handle. If the layout, budget, heap, clear buffer or range check fails, creation falls back to the existing placed allocator. A published handle keeps its backing. A level change can create another handle with a different allocation.
 
@@ -29,7 +31,11 @@ With the switch enabled, search the periodic log for `physical mip pool`.
 | Field | Meaning |
 | --- | --- |
 | `placed` | Streamed handle descriptions that skipped the pool before reservation |
-| `fallback` | Candidate reservations that returned to the placed allocator |
+| `probes` | Speculative requests that passed the space check and reached reservation |
+| `throttled` | New requests left on the compact path by the per-frame limit |
+| `no_room` | Requests declined before driver allocation because the suffix cannot fit |
+| `fallback` | Attempted reservations that returned to the placed allocator |
+| `added_ranges` | Extra tile ranges mapped on existing textures |
 | `mappings` | First-use mapping calls issued to the graphics queue |
 | `committed_bytes` | Current size of the pool's tile heaps, including free space |
 | `held_bytes` | Tile ranges currently held, including those awaiting retirement |
@@ -45,6 +51,8 @@ Run the following PowerShell checks in a disposable process on a tier 2 or highe
 $env:JAXE_PRELOAD_THREADS = '24'
 $env:JAXE_MIP_TILES = '1'
 $cases = @(
+    'mips::only_growable_handles_can_spend_the_frame_reservation'
+    'host::mip_tiles::tests::adds_a_physical_level_on_the_same_resource_and_preserves_tail'
     'texevents::complete_and_compact_handles_keep_placed_storage'
     'texevents::native_shape_selects_tiles_only_for_a_missing_host_prefix'
     'host::mip_tiles::tests::queued_writes_copy_and_retirement_isolate_recycled_tiles'

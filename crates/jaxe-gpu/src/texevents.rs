@@ -153,6 +153,9 @@ pub(crate) struct Shape {
     /// The host texture's description (the title's from `base` on).
     desc: [u32; 14],
     footprints: OnceLock<Option<Footprints>>,
+    // The full host layout depends only on this cached description and
+    // held level. No handles, resources or pool availability live here.
+    expanded: OnceLock<Option<Arc<Shape>>>,
 }
 
 /// The uploaded subresources as the host lays them out for a copy (offsets
@@ -164,6 +167,13 @@ struct Footprints {
 }
 
 impl Shape {
+    pub(crate) fn can_expand(&self) -> bool {
+        self.base != 0
+            && self.layout.desc.block > 1
+            && self.layout.slices == 1
+            && self.layout.desc.width.max(self.layout.desc.height) >= 1024
+    }
+
     /// The console layout of the full description.
     pub(crate) fn layout(&self) -> &jaxe_formats::texture::Layout {
         &self.layout
@@ -445,6 +455,7 @@ fn make_shape(key: &[u32; 14], first: u32, handle: bool) -> Option<Shape> {
         len,
         desc: crate::resource::placed_desc_from(key, base, mips),
         footprints: OnceLock::new(),
+        expanded: OnceLock::new(),
         layout,
     })
 }
@@ -605,34 +616,35 @@ impl Hosted {
 
     /// Keep a compact allocation as the fallback. Only commit to a larger
     /// virtual description after acquiring physical backing for its suffix.
-    pub(crate) fn for_stream(key: &[u32; 14], shape: &mut Arc<Shape>) -> Option<Arc<Hosted>> {
-        if let Some(full) = Self::expandable(key, shape)
-            && let Some(candidate) = Self::for_handle(&full)
-            && candidate.first_tiled != 0
-            && candidate.materialize(Maker::Thread, true).is_some()
+    pub(crate) fn promote(key: &[u32; 14], shape: &mut Arc<Shape>) -> Option<Arc<Hosted>> {
+        let full = Self::expandable(key, shape)?;
+        let candidate = Self::for_handle(&full)?;
+        if candidate.first_tiled == 0
+            || !crate::host::mip_tiles::has_room(&candidate.desc, candidate.first_tiled)
         {
-            *shape = full;
-            return Some(candidate);
+            return None;
         }
-        Self::for_handle(shape)
+        candidate.materialize(Maker::Thread, true)?;
+        *shape = full;
+        Some(candidate)
     }
 
     /// The host resource can outlive a change of mip level. Views, offsets
     /// and copies must use its actual base even on a retained store hit.
     pub(crate) fn expandable(key: &[u32; 14], shape: &Shape) -> Option<Arc<Shape>> {
-        if shape.base == 0
-            || !crate::host::mip_tiles::enabled()
-            || shape.layout.desc.block <= 1
-            || shape.layout.slices != 1
-            || shape.layout.desc.width.max(shape.layout.desc.height) < 1024
-        {
+        if !shape.can_expand() || !crate::host::mip_tiles::enabled() {
             return None;
         }
-        let mut full = make_shape(key, shape.held, true)?;
-        full.base = 0;
-        full.levels = full.layout.desc.mips;
-        full.desc = crate::resource::placed_desc_from(key, 0, full.levels);
-        Some(Arc::new(full))
+        shape
+            .expanded
+            .get_or_init(|| {
+                let mut full = make_shape(key, shape.held, true)?;
+                full.base = 0;
+                full.levels = full.layout.desc.mips;
+                full.desc = crate::resource::placed_desc_from(key, 0, full.levels);
+                Some(Arc::new(full))
+            })
+            .clone()
     }
 
     /// A texture of the same description, not made yet: where a texture's
