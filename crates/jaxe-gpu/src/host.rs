@@ -8370,11 +8370,11 @@ fn relay_worker() {
                         fence(&line.line[0]).expect("only a pending flight blocks the relay")
                     );
                 }
-                break Ok(line.begin_landing(n, completed));
+                break Ok((line.begin_landing(n, completed), completed));
             }
         };
         match next {
-            Ok(items) => host.relay_land(items, &mut fetch),
+            Ok((items, completed)) => host.relay_land(items, completed, &mut fetch),
             Err((queue, target)) => {
                 let waiting = std::time::Instant::now();
                 let _noted = crate::stall::doing(crate::stall::Doing::CardWait, target);
@@ -8414,9 +8414,34 @@ impl Line {
     }
 }
 
+fn check_relay_completion(
+    completed: [u64; 2],
+    wine: bool,
+    query: impl FnOnce() -> windows::core::Result<()>,
+) -> windows::core::Result<()> {
+    // Native GetCompletedValue reports UINT64_MAX on removal. For normal
+    // values the fences already certify this prefix. Asking the driver again
+    // can block the relay with completed readbacks and list slots still held.
+    if completed.contains(&u64::MAX) {
+        query()?;
+        // Never retire an unproven flight, even if the driver disagrees.
+        return Err(DXGI_ERROR_DEVICE_REMOVED.into());
+    }
+    // vkd3d-proton can report ordinary fence values after device loss.
+    if wine {
+        return query();
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+static RELAY_QUERIES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 /// The relay can be waiting inside D3D12 even after the fence event fired.
 /// Keep the wait note scoped to the query, excluding readbacks and DRED.
 fn relay_device_status(device: &ID3D12Device, first: u64) -> windows::core::Result<()> {
+    #[cfg(test)]
+    RELAY_QUERIES.fetch_add(1, Ordering::Relaxed);
     let checking = crate::stall::doing(crate::stall::Doing::RelayDeviceCheck, first);
     // SAFETY: a plain query on the relay's live device.
     let status = unsafe { device.GetDeviceRemovedReason() };
@@ -12475,7 +12500,12 @@ impl Host {
     /// then, in the line's order, each flight's read-backs, its
     /// bottom-of-pipe writes and the fence signals behind it. Title memory
     /// is complete before the title is told anything.
-    fn relay_land(&self, items: Vec<Late>, fetch: &mut Option<RelayFetch>) {
+    fn relay_land(
+        &self,
+        items: Vec<Late>,
+        completed: [u64; 2],
+        fetch: &mut Option<RelayFetch>,
+    ) {
         let _zone = jaxe_tracy::zone!("relay: land flights");
         let landing = std::time::Instant::now();
         let _phase = crate::vmcalls::enter(crate::vmcalls::Phase::RelayLand);
@@ -12488,7 +12518,9 @@ impl Host {
                 })
                 .collect();
             if let Some(first) = flights.first() {
-                if let Err(reason) = relay_device_status(&self.device, first.number) {
+                if let Err(reason) = check_relay_completion(completed, on_wine(), || {
+                    relay_device_status(&self.device, first.number)
+                }) {
                     // A removed device's fences read as reached (vkd3d-proton
                     // with its fault report and breadcrumbs off), so these are
                     // every flight the line held, the ones the card finished
@@ -21613,6 +21645,23 @@ mod in_flight_tests {
     }
 
     #[test]
+    fn relay_normal_native_landing_does_not_enter_the_device_query() {
+        let completed = [24, 11];
+        let work = [Some((0, 24)), Some((1, 11)), None, Some((1, 12))];
+        assert_eq!(landable(work.into_iter(), completed), 3);
+        check_relay_completion(completed, false, || panic!("blocked in device query")).unwrap();
+        for fences in [[u64::MAX, 11], [24, u64::MAX], [u64::MAX; 2]] {
+            let removed =
+                check_relay_completion(fences, false, || Err(DXGI_ERROR_DEVICE_HUNG.into()));
+            assert_eq!(removed.unwrap_err().code(), DXGI_ERROR_DEVICE_HUNG);
+            let inconsistent = check_relay_completion(fences, false, || Ok(()));
+            assert_eq!(inconsistent.unwrap_err().code(), DXGI_ERROR_DEVICE_REMOVED);
+        }
+        let wine = check_relay_completion(completed, true, || Err(DXGI_ERROR_DEVICE_HUNG.into()));
+        assert_eq!(wine.unwrap_err().code(), DXGI_ERROR_DEVICE_HUNG);
+    }
+
+    #[test]
     #[ignore = "run alone, explicitly removes this process's D3D12 software device"]
     fn relay_device_status_distinguishes_healthy_and_removed_warp() -> windows::core::Result<()> {
         // SAFETY: this test creates only a local software device and fence.
@@ -21627,7 +21676,10 @@ mod in_flight_tests {
             assert_eq!(fence.GetCompletedValue(), 7);
             relay_device_status(&device, 1)?;
             device.cast::<ID3D12Device5>()?.RemoveDevice();
-            let reason = relay_device_status(&device, 2).unwrap_err();
+            let completed = [fence.GetCompletedValue(), 0];
+            let reason =
+                check_relay_completion(completed, false, || relay_device_status(&device, 2))
+                    .unwrap_err();
             assert_eq!(reason.code(), DXGI_ERROR_DEVICE_REMOVED);
             assert_eq!(fence.GetCompletedValue(), u64::MAX);
         }
@@ -21649,6 +21701,9 @@ mod in_flight_tests {
         assert_eq!(line().lists, 0);
         assert!(!relay_report().contains("landing targets"));
         eprintln!("{} landed submission {number}", host.adapter_name());
+        if !on_wine() {
+            assert_eq!(RELAY_QUERIES.load(Ordering::Relaxed), 0);
+        }
     }
 
     #[test]
