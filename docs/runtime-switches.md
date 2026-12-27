@@ -176,6 +176,7 @@ References include launcher settings, tools and tests. Check the linked consumer
 | `JAXE_DSP_PREP` | [dsp.rs](../crates/jaxe-hle/src/modules/dsp.rs) |
 | `JAXE_DSP_THREAD` | [dsp.rs](../crates/jaxe-hle/src/modules/dsp.rs), [jaxe.ps1](../release/jaxe.ps1) |
 | `JAXE_DSP_WORKERS` | [dsp.rs](../crates/jaxe-hle/src/modules/dsp.rs) |
+| `JAXE_DSTORAGE_AUTO_WORKERS` | [dstorage.rs](../crates/jaxe-hle/src/modules/dstorage.rs), [streaming.rs](../crates/jaxe-hle/src/modules/dstorage/streaming.rs), [jaxe.ps1](../release/jaxe.ps1) |
 | `JAXE_DSTORAGE_BYPASS` | [dstorage.rs](../crates/jaxe-hle/src/modules/dstorage.rs) |
 | `JAXE_DSTORAGE_CACHE_CHECK` | [store.rs](../crates/jaxe-hle/src/modules/dstorage/store.rs) |
 | `JAXE_DSTORAGE_CACHE_GB` | [store.rs](../crates/jaxe-hle/src/modules/dstorage/store.rs), [jaxe.ps1](../release/jaxe.ps1) |
@@ -183,7 +184,7 @@ References include launcher settings, tools and tests. Check the linked consumer
 | `JAXE_DSTORAGE_PRIORITY` | [dstorage.rs](../crates/jaxe-hle/src/modules/dstorage.rs), [jaxe.ps1](../release/jaxe.ps1) |
 | `JAXE_DSTORAGE_STAGING_MB` | [dstorage.rs](../crates/jaxe-hle/src/modules/dstorage.rs) |
 | `JAXE_DSTORAGE_STORE_ZLIB` | [store.rs](../crates/jaxe-hle/src/modules/dstorage/store.rs), [jaxe.ps1](../release/jaxe.ps1) |
-| `JAXE_DSTORAGE_WORKERS` | [dstorage.rs](../crates/jaxe-hle/src/modules/dstorage.rs), [jaxe.ps1](../release/jaxe.ps1) |
+| `JAXE_DSTORAGE_WORKERS` | [dstorage.rs](../crates/jaxe-hle/src/modules/dstorage.rs), [streaming.rs](../crates/jaxe-hle/src/modules/dstorage/streaming.rs), [jaxe.ps1](../release/jaxe.ps1) |
 | `JAXE_DSTORAGE_ZLIB_CAP_MB` | [store.rs](../crates/jaxe-hle/src/modules/dstorage/store.rs), [jaxe.ps1](../release/jaxe.ps1) |
 | `JAXE_DS_HAPTICS` | [haptics.rs](../crates/jaxe-hle/src/modules/gameinput/haptics.rs) |
 | `JAXE_DS_LIGHTBAR` | [playstation.rs](../crates/jaxe-hle/src/modules/gameinput/playstation.rs) |
@@ -335,6 +336,7 @@ References include launcher settings, tools and tests. Check the linked consumer
 | `JAXE_LIST_BENCH_DIR` | [created.rs](../crates/jaxe-gpu/src/pipeline/created.rs) |
 | `JAXE_LOADING_FPS` | [frame.rs](../crates/jaxe-gpu/src/frame.rs), [threads.rs](../crates/jaxe-gpu/src/overlay/threads.rs), [jaxe.ps1](../release/jaxe.ps1) |
 | `JAXE_LOAD_RESET` | [hooks.rs](../apps/jaxe/src/hooks.rs), [jaxe.ps1](../release/jaxe.ps1) |
+| `JAXE_LOCAL_RADIO` | [radio.rs](../crates/jaxe-hle/src/radio.rs), [jaxe.ps1](../release/jaxe.ps1) |
 | `JAXE_LOCAL_SHADOW_ISOLATION` | [local_shadow.rs](../crates/jaxe-gpu/src/local_shadow.rs), [jaxe.ps1](../release/jaxe.ps1) |
 | `JAXE_LOG` | [logging.rs](../crates/jaxe-core/src/logging.rs), [hitches.rs](../crates/jaxe-gpu/src/host/hitches.rs), [threads.rs](../crates/jaxe-gpu/src/overlay/threads.rs), [gameinput.rs](../crates/jaxe-hle/src/modules/gameinput.rs), [jaxe.ps1](../release/jaxe.ps1) |
 | `JAXE_LOOP_FOLD` | [mod.rs](../crates/jaxe-shader/src/emit/mod.rs), [lib.rs](../crates/jaxe-shader/src/lib.rs), [probe.rs](../crates/jaxe-shader/tests/probe.rs) |
@@ -381,7 +383,7 @@ References include launcher settings, tools and tests. Check the linked consumer
 | `JAXE_NOTE_BUFFERS` | [host.rs](../crates/jaxe-gpu/src/host.rs) |
 | `JAXE_NO_ADVISOR` | [advisor.rs](../apps/jaxe/src/advisor.rs) |
 | `JAXE_NO_LIVE_QUADS` | [host.rs](../crates/jaxe-gpu/src/host.rs), [mod.rs](../crates/jaxe-shader/src/emit/mod.rs), [lib.rs](../crates/jaxe-shader/src/lib.rs), [tinted_glass.rs](../crates/jaxe-shader/tests/tinted_glass.rs), [jaxe.ps1](../release/jaxe.ps1) |
-| `JAXE_NO_MODS` | [mods.rs](../apps/jaxe/src/mods.rs), [jaxe.ps1](../release/jaxe.ps1) |
+| `JAXE_NO_MODS` | [mods.rs](../apps/jaxe/src/mods.rs), [radio.rs](../crates/jaxe-hle/src/radio.rs), [jaxe.ps1](../release/jaxe.ps1) |
 | `JAXE_NO_RT_LIGHTING` | [shader_replace.rs](../crates/jaxe-gpu/src/shader_replace.rs) |
 | `JAXE_NO_RT_PRUNE` | [no_rt.rs](../apps/jaxe/src/no_rt.rs) |
 | `JAXE_NO_TEARING` | [host.rs](../crates/jaxe-gpu/src/host.rs), [jaxe.ps1](../release/jaxe.ps1) |
@@ -453,6 +455,7 @@ References include launcher settings, tools and tests. Check the linked consumer
 | `JAXE_QUIT_LABEL` | [mousehook.rs](../crates/jaxe-hle/src/mousehook.rs) |
 | `JAXE_RADEON_LIGHTING` | [shader_replace.rs](../crates/jaxe-gpu/src/shader_replace.rs), [jaxe.ps1](../release/jaxe.ps1) |
 | `JAXE_RADIO_SCROLL` | [native_mouse.rs](../crates/jaxe-hle/src/modules/gameinput/native_mouse.rs), [jaxe.ps1](../release/jaxe.ps1) |
+| `JAXE_RADIO_VOLUME` | [radio.rs](../crates/jaxe-hle/src/radio.rs), [jaxe.ps1](../release/jaxe.ps1) |
 | `JAXE_RAIN_FIX` | [rain.rs](../apps/jaxe/src/rain.rs), [jaxe.ps1](../release/jaxe.ps1) |
 | `JAXE_RAYMISS_KEEP` | [draw.rs](../crates/jaxe-gpu/src/draw.rs) |
 | `JAXE_RAY_BINNING_GUARD` | [build.rs](../apps/jaxe/build.rs), [shader_replace.rs](../crates/jaxe-gpu/src/shader_replace.rs) |
@@ -576,7 +579,10 @@ References include launcher settings, tools and tests. Check the linked consumer
 | `JAXE_STORE_QUIT` | [mousehook.rs](../crates/jaxe-hle/src/mousehook.rs), [store.rs](../crates/jaxe-hle/src/mousehook/store.rs) |
 | `JAXE_STREAMED_FINAL_CHECK` | [finals.rs](../crates/jaxe-gpu/src/finals.rs), [streamed.rs](../crates/jaxe-gpu/src/streamed.rs) |
 | `JAXE_STREAM_AUTO` | [pager.rs](../crates/jaxe-gpu/src/pager.rs), [jaxe.ps1](../release/jaxe.ps1) |
+| `JAXE_STREAM_COOPERATE` | [streaming.rs](../crates/jaxe-hle/src/modules/dstorage/streaming.rs) |
+| `JAXE_STREAM_FIFO` | [dstorage.rs](../crates/jaxe-hle/src/modules/dstorage.rs), [streaming.rs](../crates/jaxe-hle/src/modules/dstorage/streaming.rs) |
 | `JAXE_STREAM_FLOOR_MB` | [pager.rs](../crates/jaxe-gpu/src/pager.rs), [jaxe.ps1](../release/jaxe.ps1) |
+| `JAXE_STREAM_GUARD` | [streaming.rs](../crates/jaxe-hle/src/modules/dstorage/streaming.rs) |
 | `JAXE_STREAM_KEEP_TOTAL` | [pager.rs](../crates/jaxe-gpu/src/pager.rs), [jaxe.ps1](../release/jaxe.ps1) |
 | `JAXE_STREAM_LOAN` | [pager.rs](../crates/jaxe-gpu/src/pager.rs) |
 | `JAXE_STREAM_PRESSURE_MB` | [pager.rs](../crates/jaxe-gpu/src/pager.rs) |

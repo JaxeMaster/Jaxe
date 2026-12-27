@@ -291,6 +291,21 @@ Close the game and compiler. **Tools → Repair Pipelines** checks the lengths a
 
 </details>
 
+## Local radio
+
+**Jaxe Radio** is an experimental local player for single-player on Windows. Create a `Music` folder next to the launcher's `bin` folder. Put your own MP3, FLAC, Ogg Vorbis or PCM WAV files directly in it for **Jaxe Radio**, or use folders such as `Music\Rock` and `Music\Jazz` for named stations. Use mono or stereo files. Jaxe reads the top level and one folder below it in filename order, up to six stations with 4,096 tracks each. Restart after changing files.
+
+In **System → Diagnostics → Advanced switches**, enter `JAXE_LOCAL_RADIO=1`. Disable other radio add-ons first. Start single-player, get into a vehicle and use the normal radio wheel. Look for the colored **JAXE 01** through **JAXE 06** tiles. The number follows the station's position in the local list. Jaxe adds the artwork in memory and leaves the game's files alone. A brief overlay shows the artist and title when available, with the filename as a fallback. Track names may be visible in recordings.
+
+| While tuned to a local station | Shortcut |
+| --- | --- |
+| Previous or next track | Alt + Page Up or Page Down |
+| Pause or resume | Alt + Home |
+| Toggle shuffle | Alt + End |
+| Adjust volume | Alt + Up or Down |
+
+Playback uses the default Windows multimedia output, independently of the game's mixer, spatial effects and music slider. Set the starting level with `JAXE_RADIO_VOLUME=35` (0–100). The player stops output on vehicle exit, pause or a switch to a regular station. Remove `JAXE_LOCAL_RADIO=1` and restart to disable it. The community **Get Custom Radio** download is separate. Jaxe Radio runs without VISE.
+
 ## Mods and multiplayer
 
 - **[VISE](https://github.com/letilav0/VISE)** is off by default. Turn it on in **Mods → Mod menu**; it then downloads on demand, for single-player. New profiles and the exact old launcher default move to <kbd>Insert</kbd>. Jaxe keeps customized profiles. Check **Mods → Mod menu** for your key.
@@ -618,6 +633,7 @@ Open the source checkout in Codex and say `process prs`. The [PR review skill](.
 Jaxe is a modified version of GPL-3.0 code distributed under the [GNU GPL v3.0 or later](LICENSE). Third-party components retain their own licences, including Intel XeSS, AMD FidelityFX, OptiScaler and the mod menus.
 
 - **NVIDIA mesh shader warmup** draws on [VODKA](https://git.vodka.build/skuza/vodka/releases/tag/v0.9.0). `skuza-oss` added [memory checks before preloading](https://git.vodka.build/skuza/vodka/commit/7240810e0fadaf8247d2bd959f243448bcc8fce9) and `skuzadev` [delayed optional work while keeping requested jobs eligible](https://git.vodka.build/skuza/vodka/commit/0585b4086b34ce767e0e2e16274ddab240ceba9a). Jaxe uses its own [512 MiB per compile estimate](crates/jaxe-gpu/src/pipeline/compile.rs) to decide when to wait for the first draw.
+- **Local radio** uses [Symphonia](https://crates.io/crates/symphonia/0.6.1) under [MPL 2.0](https://www.mozilla.org/MPL/2.0/). The [GTA6-FM](https://github.com/mastersword64/GTA6-FM) and [Custom Radio](https://github.com/kunaiss/GTA-6-Custom-Radio-Station) projects documented the wheel layout. Jaxe uses its own implementation.
 - **Texture streaming** uses Sergey Aksenov’s [fast-bcpack](https://github.com/SergeAx/fast-bcpack), based on Ahmet Dedeler’s [bcpack-rs](https://github.com/Ahmet-Dedeler/bcpack-rs). See the [decoder notices](release/fast-bcpack-notices.md).
 - **Ultrawide support** integrates [VI-Ultrawide by PicaroDL](crates/jaxe-ultrawide/README.md) under the MIT licence.
 - **PS5 Pro graphics** use the preset selector identified by Hufflez and documented in [PengVIn](https://git.gtahub.st/Panzanella/PengVIn/src/commit/709744f53c56551fbba6647fec31e7b763bd25b0/crates/pengvin-game/src/console_preset.rs) and [VIne-xmem](https://git.gtahub.st/Wellearned/VIne-xmem/src/commit/75244757e6ed9692b555bcf55261f839f03e1c36/crates/victory-loader/src/console_preset.rs).

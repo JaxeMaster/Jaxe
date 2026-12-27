@@ -2425,6 +2425,20 @@ unsafe fn vehicle_seat_for_player(base: usize, local_player: u64) -> VehicleSeat
     }
 }
 
+/// The radio tick also runs with mouse input disabled. Use the read-only
+/// base so that a controller-only session can follow vehicle exit.
+pub(crate) fn radio_in_vehicle() -> bool {
+    let base = READ_BASE.load(Ordering::Acquire);
+    if base == 0 || pause_for_cap() {
+        return false;
+    }
+    // SAFETY: the title's radio update owns this sample, on the matched image.
+    unsafe {
+        let player = ((base + LOCAL_PLAYER) as *const u64).read_unaligned();
+        ptr_ok(player) && vehicle_ped_is_in(base, player, ((player + 0x9c) as *const u32).read_unaligned()).is_some()
+    }
+}
+
 /// Pure-memory read of the local player's current vehicle seat (`None`, `Driver`,
 /// `AircraftPilot`, or `Passenger`), safe to call from the 8 ms input poll thread
 /// and camera hooks.

@@ -456,6 +456,8 @@ sw.JAXE_CABLE_BARRIER|Sur RX 7900 XT/XTX, le profil utilise full8 pour tracer le
 sw.JAXE_OWNED_SLAB|D\u00e9sactive le placement de copies appartenant au GPU dans des heaps partag\u00e9s pour \u00e9viter les blocages du GPU au chargement du monde sur cartes AMD RX 7000 (RDNA 3).
 sw.JAXE_D3D12_DRED|Donn\u00e9es de plantage : enregistre les d\u00e9tails des plantages GPU. Co\u00fbte des FPS (environ 13 % mesur\u00e9 ailleurs) ; \u00e0 utiliser seulement pour capturer un plantage.
 sw.JAXE_PERF_OVERLAY|Panneau de performance F1 activ\u00e9 au d\u00e9marrage.
+sw.JAXE_LOCAL_RADIO|Radio exp\u00e9rimentale en solo. Placez les fichiers dans Music \u00e0 c\u00f4t\u00e9 de bin. Chaque sous-dossier ajoute une station. Red\u00e9marrez pour actualiser.
+sw.JAXE_RADIO_VOLUME|Volume initial de la radio locale (0-100). R\u00e9glage en jeu avec Alt + Haut ou Bas.
 sw.JAXE_NO_MODS|1 ne charge aucun mod du dossier mods.
 sw.JAXE_OWNED_ADDONS|0 = \u00e9dition Standard : sans le contenu de la mise \u00e0 niveau Ultimate ni du pack additionnel.
 sw.JAXE_VIGNETTE|R\u00e9tablit les bords assombris de l'\u00e9cran du jeu (d\u00e9sactiv\u00e9s par d\u00e9faut).

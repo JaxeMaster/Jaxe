@@ -38,6 +38,14 @@ try {
     [IO.File]::WriteAllText("$fixture\launcher.ps1", $source, [Text.UTF8Encoding]::new($true))
     . "$fixture\launcher.ps1"
     $script:gameTimer.Stop()
+    $radioEnv = (Get-Launch $hw $s).Env
+    if ($Mode -eq 'restart') {
+        Assert-Ui ($radioEnv.JAXE_LOCAL_RADIO -eq '1' -and $radioEnv.JAXE_RADIO_VOLUME -eq '22') 'Radio switches lost on restart'
+        $s.Extra = ''; $xt.Text = ''
+        Assert-Ui (!(Get-Launch $hw $s).Env.Contains('JAXE_LOCAL_RADIO')) 'Radio stayed enabled after removal'
+    } else {
+        Assert-Ui (!$radioEnv.Contains('JAXE_LOCAL_RADIO')) 'Radio must be opt-in'
+    }
     $script:padTimer.Stop()
     $script:nrAutoPrompted = $true
     function Show-Msg { throw "Unexpected message $args" }
@@ -168,6 +176,8 @@ try {
         $win.Close()
     }
     if ($Mode -eq 'upgrade') {
+        $xt.Text = 'JAXE_LOCAL_RADIO=1;JAXE_RADIO_VOLUME=22'
+        $s.Extra = $xt.Text
         Save-Settings $s
         [IO.File]::Copy($Ini, $ProfilePath, $true)
     }
@@ -190,6 +200,11 @@ try {
             "$($bindings.LightLT) + $($bindings.LTLess) / $($bindings.LTMore)", $bindings.FullRT, 'F10'
         foreach ($lang in @('English') + @($LangShow.Keys | Where-Object { $_ -ne 'English' })) {
             $s.Language = $lang
+            if ($lang -ne 'English') {
+                foreach ($key in 'JAXE_LOCAL_RADIO','JAXE_RADIO_VOLUME') {
+                    Assert-Ui ((TL "sw.$key" '') -ne '') "Missing $key in $lang"
+                }
+            }
             Show-ControlsGuide
             $text = @(Get-GuideText $script:capturedDialog.Body)
             $script:capturedDialog.Win.Close()

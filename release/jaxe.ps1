@@ -9541,6 +9541,7 @@ function Show-SwitchesGuide {
         JAXE_DSTORAGE_ZLIB_CAP_MB = '8192'; JAXE_DSTORAGE_CACHE_GB = '256'; JAXE_KEEP_MIN_FREE_MB = '4096'
         JAXE_ANTILAG2 = '0'; JAXE_EVEN_PACING = '0'; JAXE_BORDERLESS_SHORT = '0'; JAXE_NO_TEARING = '0'; JAXE_VSYNC = '0'; JAXE_MNK = '1'
         JAXE_HDR = '0'; JAXE_STREAM_AUTO = '0'; JAXE_FEED_DIRECT = '1'; JAXE_PIPELINE_SMOOTH = '0'; JAXE_LOAD_RESET = '1'
+        JAXE_LOCAL_RADIO = '0'; JAXE_RADIO_VOLUME = '35'
         JAXE_OWNED_SLAB = '0'; JAXE_PERF_OVERLAY = '0'; JAXE_NO_MODS = '0'; JAXE_OWNED_ADDONS = '1'
         JAXE_VIGNETTE = 'off'; JAXE_DOF = 'off'; JAXE_GUARD_MESH_INDIRECT = '0'; JAXE_CABLE_BARRIER = '0'
         JAXE_MESH_GUARD_LITE = '0'; JAXE_MESH_BARRIER = '0'
@@ -9670,6 +9671,8 @@ function Show-SwitchesGuide {
         ,@('JAXE_OWNED_SLAB', '1', 'Disables placing GPU-owned copies into shared heaps to prevent world-load GPU hangs on AMD RX 7000 (RDNA 3) cards.')
         ,@('JAXE_D3D12_DRED', '1', 'Crash data: records GPU crash details. Costs frame rate (about 13 % measured elsewhere); use only to catch a crash.')
         ,@('JAXE_PERF_OVERLAY', '1', 'F1 performance panel on at start.')
+        ,@('JAXE_LOCAL_RADIO', '1', 'Experimental single-player radio. Put local audio in Music beside bin. Each subfolder adds a station. Restart to rescan.')
+        ,@('JAXE_RADIO_VOLUME', '35', 'Initial volume of local radio (0-100). Alt + Up or Down changes it during play.')
         ,@('JAXE_NO_MODS', '1', '1 loads no mods from the mods folder.')
         ,@('JAXE_OWNED_ADDONS', '0', '0 = Standard edition: no Ultimate upgrade or add-on pack content.')
         ,@('JAXE_VIGNETTE', 'on', 'Brings back the game''s darkened screen edges (off by default).')

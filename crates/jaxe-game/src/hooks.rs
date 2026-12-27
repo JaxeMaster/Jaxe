@@ -1213,7 +1213,22 @@ pub struct LoadingStream {
     pub cleanup_code: [u8; 10],
 }
 
+/// Local radio. The game constructs, ticks and frees its own stations.
+#[derive(Clone, Copy)]
+pub struct Radio {
+    pub open_pack: Function,
+    pub release: Function,
+    pub load: Function,
+    pub update: Function,
+    pub clear: Function,
+    pub dictionary: Function,
+    pub allocate: Function,
+    pub construct: Function,
+    pub prepare: Function,
+}
+
 pub struct Hooks {
+    pub radio: Option<Radio>,
     /// BLAKE3 of the original executable, hex.
     pub blake3: &'static str,
     pub pieces: Option<Pieces>,
@@ -1323,6 +1338,53 @@ pub struct Hooks {
 }
 
 const HOOKS: &[Hooks] = &[Hooks {
+    radio: Some(Radio {
+        open_pack: Function {
+            rva: 0xF4_35F0,
+            entry: &[0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54],
+            rip_relative: &[],
+        },
+        release: Function {
+            rva: 0x4D9_C130,
+            entry: &[0xE9, 0x1B, 0, 0, 0],
+            rip_relative: &[],
+        },
+        load: Function {
+            rva: 0x1DF_F060,
+            entry: &[0x41, 0x57, 0x41, 0x56, 0x56, 0x57, 0x53],
+            rip_relative: &[],
+        },
+        update: Function {
+            rva: 0x245_D970,
+            entry: &[0x41, 0x57, 0x41, 0x56, 0x41, 0x55],
+            rip_relative: &[],
+        },
+        clear: Function {
+            rva: 0x243_0B90,
+            entry: &[0x41, 0x57, 0x41, 0x56, 0x56, 0x57, 0x55, 0x53],
+            rip_relative: &[],
+        },
+        dictionary: Function {
+            rva: 0x4F_FE10,
+            entry: &[0x56, 0x48, 0x83, 0xEC, 0x20],
+            rip_relative: &[],
+        },
+        allocate: Function {
+            rva: 0x4F9_7130,
+            entry: &[0xBA, 0x10, 0, 0, 0],
+            rip_relative: &[],
+        },
+        construct: Function {
+            rva: 0x198_4410,
+            entry: &[0x41, 0x56, 0x56, 0x57, 0x53],
+            rip_relative: &[],
+        },
+        prepare: Function {
+            rva: 0x242_ECB0,
+            entry: &[0x41, 0x57, 0x41, 0x56, 0x41, 0x54],
+            rip_relative: &[],
+        },
+    }),
     blake3: "b99f876b74d4a77f03af5f878223b27bd647b5c35a79d5decd9f716504239e93",
     fence_wait: Some(FenceWait {
         wait: Function {

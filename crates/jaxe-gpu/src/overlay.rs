@@ -298,6 +298,21 @@ pub(crate) fn notice(text: &str) -> u64 {
     show_at_top_numbered(notice_panel(text))
 }
 
+/// Dropping the owner clears its notice, leaving any newer panel intact.
+pub struct Notice(u64);
+
+impl Notice {
+    pub fn show(text: &str) -> Self {
+        Self(notice(text))
+    }
+}
+
+impl Drop for Notice {
+    fn drop(&mut self) {
+        hide_top_if(self.0);
+    }
+}
+
 fn notice_panel(text: &str) -> Panel {
     Panel {
         columns: jaxe_core::i18n::display_width(text) as u16,
@@ -371,11 +386,15 @@ fn camera_notice_centers_proportional_text_without_moving_right_aligned_values()
 
 #[test]
 fn latest_flash_replaces_the_previous_notice_and_expires() {
-    let old = notice("Screenshot saved");
+    let top = &SLOTS[Place::Top as usize];
+    let local = Notice::show("Local station");
+    assert!(top.shown.load(Ordering::Acquire));
+    drop(local);
+    assert!(!top.shown.load(Ordering::Acquire));
+    let old = Notice::show("Screenshot saved");
     let label = jaxe_core::i18n::text("menu.camera.auto");
     flash(label);
-    hide_top_if(old);
-    let top = &SLOTS[Place::Top as usize];
+    drop(old);
     assert!(top.shown.load(Ordering::Acquire));
     {
         let held = top.panel.lock().unwrap();

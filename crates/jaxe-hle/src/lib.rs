@@ -41,6 +41,7 @@ pub mod joinwake;
 pub mod mapmouse;
 pub mod modules;
 pub mod mousehook;
+pub mod radio;
 pub mod rainrange;
 pub mod reflections;
 mod registry;
