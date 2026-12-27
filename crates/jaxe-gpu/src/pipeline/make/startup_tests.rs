@@ -99,7 +99,7 @@ fn create(shader: &Shader) -> crate::object::This {
 #[ignore = "D3D12 and JAXE_TEST_SHADER_LIST pointing to a private created-shaders.bin"]
 fn menu_preparation_and_first_dispatch() {
     let Ok(case) = env::var("JAXE_TEST_STARTUP_CASE") else {
-        for case in ["blocked", "lazy", "eager", "delay", "strict"] {
+        for case in ["blocked", "lazy", "eager", "delay", "strict", "slow", "first-load"] {
             let result = std::process::Command::new(env::current_exe().unwrap())
                 .args([
                     "--ignored",
@@ -124,7 +124,10 @@ fn menu_preparation_and_first_dispatch() {
                     "JAXE_STRICT_SHADERS",
                     if case == "strict" { "1" } else { "0" },
                 )
-                .env("JAXE_LAZY_COMPUTE", if case == "lazy" { "1" } else { "0" })
+                .env(
+                    "JAXE_LAZY_COMPUTE",
+                    if matches!(case, "lazy" | "slow" | "first-load") { "1" } else { "0" },
+                )
                 .output()
                 .unwrap();
             let log = String::from_utf8_lossy(&result.stdout);
@@ -147,7 +150,36 @@ fn menu_preparation_and_first_dispatch() {
     let mut list = created::ListedShaders::new(&bytes);
     let first = list.resolve("compute", "022eb4531da1421b").unwrap();
     let later = list.resolve("compute", "982f3cccd5c04294").unwrap();
-    if matches!(case.as_str(), "lazy" | "eager") {
+    if case == "first-load" {
+        // The two consecutive waits in #32 on a first install. No cache,
+        // recorded opening or shader list has been provided to the engine.
+        let mut objects = Vec::new();
+        for (hash, key) in [
+            ("0a12de46c4d5db08", "dd53f91a785cab219aa59e528815667e"),
+            ("d1934235b4c1a802", "0002de32eb160820dc1658b25b67dd56"),
+        ] {
+            let shader = list.resolve("compute", hash).unwrap();
+            assert_eq!(Pending::new(vec![shader.clone()], None).key(), key);
+            objects.push(create(&shader));
+        }
+        let other = create(&later);
+        until(|| LISTED_QUEUED.load(Ordering::Acquire));
+        until(pipeline::ready_for_benchmark);
+        for obj in objects {
+            assert!(pipeline::published_host(obj).is_some(), "late first load");
+            assert!(pipeline::host_pipeline(obj).is_some());
+        }
+        assert!(pipeline::published_host(other).is_none());
+        assert!(pipeline::host_pipeline(other).is_some());
+        pipeline::blobs::end();
+        fs::remove_dir_all(dir).unwrap();
+        return;
+    }
+    if case == "slow" {
+        let p = Pending::new(vec![later.clone()], None);
+        fs::write(dir.join("slow-compute-keys.txt"), p.key()).unwrap();
+    }
+    if matches!(case.as_str(), "lazy" | "eager" | "slow") {
         for shader in [&first, &later] {
             let p = Pending::new(vec![shader.clone()], None);
             let mut record = created::Record::new(false);
@@ -193,9 +225,13 @@ fn menu_preparation_and_first_dispatch() {
     until(pipeline::ready_for_benchmark);
     assert_eq!(WORKERS.load(Ordering::Relaxed), 24);
     assert!(pipeline::host_pipeline(obj).is_some());
-    if matches!(case.as_str(), "lazy" | "eager") {
+    if matches!(case.as_str(), "lazy" | "eager" | "slow") {
         assert_eq!(later.translated.get().is_none(), case == "lazy");
-        assert!(pipeline::host_pipeline(create(&later)).is_some());
+        let obj = create(&later);
+        if case == "slow" {
+            assert!(pipeline::published_host(obj).is_some());
+        }
+        assert!(pipeline::host_pipeline(obj).is_some());
     }
     if case == "blocked" {
         assert_eq!(crate::shader_cache::counts(), (0, 1));

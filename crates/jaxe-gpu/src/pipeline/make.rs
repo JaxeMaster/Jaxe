@@ -1460,7 +1460,8 @@ fn queue(p: &Arc<Pending>) -> bool {
     }
     if p.computes() && !compute_all() && !was_used(&p.key) {
         let legacy = jaxe_shader::emit::ray_misses();
-        let known = legacy && super::opening::previous().is_some_and(|keys| keys.contains(&p.key));
+        // A slow key can survive an interrupted run with a stale usage list.
+        let known = super::opening::previous().is_some_and(|keys| keys.contains(&p.key));
         if !known {
             if super::opening::enabled()
                 && !(legacy && polaris_resolve(p.shaders[0].compute_symbol()))
