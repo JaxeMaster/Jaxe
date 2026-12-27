@@ -1268,7 +1268,7 @@ pub(crate) fn ram_idle_ms(available: Option<u64>, [normal, moderate, high]: [u64
     }
 }
 
-/// The least free physical RAM, in MiB, for making new host copies on the card
+/// The least free RAM and process commit, in MiB, for new card-side copies
 /// (`JAXE_HOST_RAM_FLOOR_MB`, default 768; `0` turns the gate off; ported from
 /// upstream, GPL-3.0-or-later).
 fn host_ram_floor_mb() -> u64 {
@@ -1285,13 +1285,13 @@ fn host_ram_floor_from(value: Option<&str>) -> u64 {
         .min(1 << 26)
 }
 
-fn host_ram_ok_for(avail: Option<u64>, floor_mb: u64) -> bool {
-    floor_mb == 0 || avail.map_or(true, |a| (a >> 20) >= floor_mb)
+fn host_ram_ok_for(avail: Option<(u64, u64)>, floor_mb: u64) -> bool {
+    floor_mb == 0 || avail.is_none_or(|(ram, commit)| (ram.min(commit) >> 20) >= floor_mb)
 }
 
 /// Whether an optional card-side shadow copy may be made now.
 pub(crate) fn host_ram_ok() -> bool {
-    host_ram_ok_for(available_physical_ram(), host_ram_floor_mb())
+    host_ram_ok_for(system_memory(), host_ram_floor_mb())
 }
 
 #[cfg(test)]
@@ -1308,15 +1308,18 @@ mod host_ram_floor_tests {
 
     #[test]
     fn the_measured_death_state_is_not_room() {
-        assert!(!host_ram_ok_for(Some(147 << 20), 768));
-        assert!(host_ram_ok_for(Some(768 << 20), 768));
-        assert!(!host_ram_ok_for(Some((768 << 20) - (1 << 20)), 768));
+        assert!(!host_ram_ok_for(Some((147 << 20, 8 << 30)), 768));
+        assert!(host_ram_ok_for(Some((768 << 20, 8 << 30)), 768));
+        assert!(!host_ram_ok_for(Some(((768 << 20) - (1 << 20), 8 << 30)), 768));
     }
 
     #[test]
     fn unknown_ram_and_a_zero_floor_count_as_room() {
+        assert!(!host_ram_ok_for(Some((12 << 30, 767 << 20)), 768));
+        assert!(host_ram_ok_for(Some((12 << 30, 768 << 20)), 768));
+        assert!(host_ram_ok_for(Some((12 << 30, 0)), 0));
         assert!(host_ram_ok_for(None, 768));
-        assert!(host_ram_ok_for(Some(0), 0));
+        assert!(host_ram_ok_for(Some((0, 8 << 30)), 0));
         assert!(host_ram_ok_for(None, 0));
     }
 }

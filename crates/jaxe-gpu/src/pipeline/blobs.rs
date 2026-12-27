@@ -881,7 +881,7 @@ fn send(job: Job) -> bool {
                     }
                     Job::TrimIdleHeaps => {
                         let now = crate::host::now_ms();
-                        let available = crate::host::available_physical_ram();
+                        let available = crate::host::memory_headroom();
                         crate::heaps::release_idle(now, available);
                         TRIM_PENDING.store(false, Relaxed);
                     }

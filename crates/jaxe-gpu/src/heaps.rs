@@ -648,7 +648,13 @@ pub(crate) fn may_have_spare() -> bool {
 
 const NORMAL_SPARE_MS: u64 = 60_000;
 
-pub(crate) fn ram_spare_ms(available: Option<u64>) -> u64 {
+fn ram_spare_ms(headroom: Option<(u64, u64)>) -> u64 {
+    // Physical pages can still be plentiful when Windows refuses another
+    // commit (1455). Use the same emergency threshold as cardmem::auto.
+    if headroom.is_some_and(|(_, commit)| commit < 512 << 20) {
+        return 0;
+    }
+    let available = headroom.map(|(ram, commit)| ram.min(commit));
     let timeouts = if crate::memory_saver::enabled() {
         [20_000, 5_000, 2_000]
     } else {
@@ -658,9 +664,9 @@ pub(crate) fn ram_spare_ms(available: Option<u64>) -> u64 {
 }
 
 /// Releases empty spare heaps whose idle age exceeds their timeout.
-/// RAM-backed heaps (`Upload`, `ReadBack`, `Shared`) scale against available Windows RAM;
+/// RAM-backed heaps (`Upload`, `ReadBack`, `Shared`) track RAM and commit headroom;
 /// `Card` keeps the 60 s timeout. Called from the background pipeline-blobs worker thread.
-pub(crate) fn release_idle(now: u64, available: Option<u64>) {
+pub(crate) fn release_idle(now: u64, available: Option<(u64, u64)>) {
     let ram_ms = ram_spare_ms(available);
     let released = {
         let mut pools = pools();
@@ -924,6 +930,48 @@ pub(crate) fn counts() -> [u64; 5] {
 #[cfg(test)]
 mod release_tests {
     use super::*;
+
+    #[test]
+    fn ram_spares_retire_on_critical_commit_with_free_physical_memory() {
+        let plenty = 12 << 30;
+        assert_eq!(ram_spare_ms(Some((plenty, (512 << 20) - 1))), 0);
+        assert_eq!(ram_spare_ms(Some((plenty, 512 << 20))), 2_000);
+        assert_eq!(ram_spare_ms(Some((1 << 30, plenty))), 2_000);
+        assert_eq!(ram_spare_ms(Some((plenty, plenty))), ram_spare_ms(None));
+    }
+
+    #[test]
+    #[ignore = "isolated WARP device and process-wide heap pools"]
+    fn critical_commit_releases_only_unused_ram_heaps() -> windows::core::Result<()> {
+        use windows::Win32::Graphics::Direct3D::D3D_FEATURE_LEVEL_12_0;
+        use windows::Win32::Graphics::Dxgi::*;
+        // SAFETY: create a local software adapter and device.
+        let device = unsafe {
+            let adapter = CreateDXGIFactory2::<IDXGIFactory4>(DXGI_CREATE_FACTORY_FLAGS(0))?
+                .EnumWarpAdapter::<IDXGIAdapter1>()?;
+            let mut warp: Option<ID3D12Device> = None;
+            D3D12CreateDevice(&adapter, D3D_FEATURE_LEVEL_12_0, &mut warp)?;
+            warp.unwrap()
+        };
+        let (upload, slot, at) = take(&device, Kind::Upload, STEP).unwrap();
+        let (card, other, offset) = take(&device, Kind::Card, STEP).unwrap();
+        drop(card);
+        put_back(Kind::Card as usize, other, offset, STEP);
+        let pressure = Some((12 << 30, 128 << 20));
+        release_idle(crate::host::now_ms(), pressure);
+        assert!(pools()[Kind::Upload as usize].heaps[slot].is_some());
+        drop(upload);
+        put_back(Kind::Upload as usize, slot, at, STEP);
+        let now = crate::host::now_ms();
+        release_idle(now, Some((12 << 30, 8 << 30)));
+        assert!(pools()[Kind::Upload as usize].heaps[slot].is_some());
+        release_idle(now, pressure);
+        assert!(pools()[Kind::Upload as usize].heaps[slot].is_none());
+        assert!(pools()[Kind::Card as usize].heaps[other].is_some());
+        release_idle(now + NORMAL_SPARE_MS, pressure);
+        assert!(pools()[Kind::Card as usize].heaps[other].is_none());
+        Ok(())
+    }
 
     #[test]
     #[ignore = "run alone with JAXE_COMPACT_HEAPS=1 and JAXE_CARD_HEAP_MB unset"]
