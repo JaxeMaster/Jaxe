@@ -970,6 +970,37 @@ mod release_tests {
         assert!(pools()[Kind::Card as usize].heaps[other].is_some());
         release_idle(now + NORMAL_SPARE_MS, pressure);
         assert!(pools()[Kind::Card as usize].heaps[other].is_none());
+
+        // Repeat across two minutes of simulated one-second sweeps. Hold
+        // one piece while returning its neighbour, then release the last
+        // piece. Critical pressure must not strand slots or free live data.
+        for kind in [Kind::Upload, Kind::ReadBack] {
+            let pool = kind as usize;
+            let slots = pools()[pool].heaps.len().max(1);
+            let before = IDLE_RELEASES.load(Ordering::Relaxed);
+            for second in 0..120 {
+                let (live, index, at) = take(&device, kind, STEP).unwrap();
+                let (adjacent, same, next) = take(&device, kind, STEP).unwrap();
+                assert_eq!(index, same);
+                drop(adjacent);
+                put_back(pool, same, next, STEP);
+                let tick = now + second * 1_000;
+                release_idle(tick, pressure);
+                assert!(pools()[pool].heaps[index].is_some());
+                drop(live);
+                put_back(pool, index, at, STEP);
+                release_idle(tick, pressure);
+                assert!(pools()[pool].heaps[index].is_none());
+                assert_eq!(pools()[pool].heaps.len(), slots);
+            }
+            assert_eq!(IDLE_RELEASES.load(Ordering::Relaxed) - before, 120);
+            let (recovered, index, at) = take(&device, kind, STEP).unwrap();
+            drop(recovered);
+            put_back(pool, index, at, STEP);
+            release_idle(crate::host::now_ms(), Some((12 << 30, 8 << 30)));
+            assert!(pools()[pool].heaps[index].is_some());
+            release_idle(crate::host::now_ms() + NORMAL_SPARE_MS, pressure);
+        }
         Ok(())
     }
 
