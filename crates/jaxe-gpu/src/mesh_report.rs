@@ -52,7 +52,7 @@ pub(crate) struct Probe {
 }
 
 pub(crate) fn show(heap: &crate::descriptor::host::HostHeap, base: u32) {
-    if !crate::indirect::mesh_guard_enabled() {
+    if !crate::indirect::mesh_probes_enabled() {
         return;
     }
     if base != jaxe_shader::emit::heap_view_slot() {

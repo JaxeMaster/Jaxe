@@ -2822,7 +2822,7 @@ fn fail_with_reason(what: std::fmt::Arguments, reason: Option<windows::core::Err
             text.push_str(&format!(
                 "; descriptor guard: sweep_overlaps={overlaps} refused_nulls={nulls}"
             ));
-            if crate::indirect::mesh_guard_enabled() {
+            if crate::indirect::mesh_probes_enabled() {
                 let totals = MESH_GUARD.each_ref().map(|n| n.load(Ordering::Relaxed));
                 for probe in &crate::mesh_report::PROBES {
                     text.push_str("; ");

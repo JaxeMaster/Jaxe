@@ -630,6 +630,13 @@ try {
     $hw.Gpu = 'AMD Radeon RX 7900 XT'
     $hw.Gen = 'RDNA3'
     $hw.VramGB = 20
+    $Defaults.Extra = 'JAXE_GUARD_MESH_INDIRECT=reported'
+    foreach ($game in $false, $true) {
+        $guard = (Get-Launch $hw $Defaults -ForGame:$game).Env.JAXE_GUARD_MESH_INDIRECT
+        if ($guard -cne 'reported') { throw "Reported mesh guard lost, ForGame=$game" }
+    }
+    $Defaults.Extra = ''
+    if ((Get-Launch $hw $Defaults -ForGame).Env.JAXE_GUARD_MESH_INDIRECT -ne 0) { throw 'Reported guard leaked' }
     foreach ($value in '', '1', '0', '') {
         $Defaults.Extra = if ($value) { "JAXE_CABLE_BARRIER=$value" } else { '' }
         $actual = (Get-Launch $hw $Defaults).Env.JAXE_CABLE_BARRIER

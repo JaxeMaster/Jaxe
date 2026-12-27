@@ -9915,14 +9915,17 @@ impl State {
             let bounded = if parts.is_some() {
                 crate::indirect::bound_split(list, (&args.buffer, offset))
                     .map(|(scratch, at)| (Cow::Owned(scratch), at))
-            } else if kind == MESH && max != 0 && crate::indirect::mesh_guard_enabled() {
+            } else if kind == MESH
+                && max != 0
+                && crate::indirect::mesh_guard_enabled()
+                && let Some(watch) = crate::indirect::mesh_guard().select(match p.stages.as_slice() {
+                    [mesh, pixel, ..] => Some((mesh.shader.hash.as_str(), pixel.shader.hash.as_str())),
+                    _ => None,
+                })
+            {
                 let count_arg = counter.as_ref().map(|(s, at)| (&s.buffer, s.offset(*at)));
                 let src = (&args.buffer, offset);
                 use crate::indirect::MeshWatch;
-                let watch = match p.stages.as_slice() {
-                    [mesh, pixel, ..] => crate::mesh_report::watch(&mesh.shader.hash, &pixel.shader.hash),
-                    _ => MeshWatch::Other,
-                };
                 match crate::indirect::bound_mesh(list, src, stride, max, count_arg, watch) {
                     Some(scratch) => {
                         mesh_guarded = true;
@@ -9937,8 +9940,15 @@ impl State {
                         }
                         static FIRST: std::sync::Once = std::sync::Once::new();
                         FIRST.call_once(|| {
+                            let mode = crate::indirect::mesh_guard();
+                            let setting = if mode == crate::indirect::MeshGuard::Reported {
+                                "reported"
+                            } else {
+                                "1"
+                            };
                             tracing::info!(
-                                "indirect mesh guard recorded (JAXE_GUARD_MESH_INDIRECT=1)"
+                                ?mode, pair = %p.name,
+                                "indirect mesh guard recorded (JAXE_GUARD_MESH_INDIRECT={setting})"
                             )
                         });
                         Some((Cow::Owned(scratch.0), scratch.1))
