@@ -813,8 +813,23 @@ enum Job {
     },
     /// The list of the title's creations, and the counts' line after it.
     Created,
+    /// Only the small priority lists, without rebuilding the creation cache.
+    Waits,
     /// Release empty spare D3D12 buffer heaps that exceeded their idle timeout.
     TrimIdleHeaps,
+}
+
+static WAITS_PENDING: AtomicBool = AtomicBool::new(false);
+
+/// A prolonged wait must not pile up jobs behind a busy cache writer.
+pub(super) fn save_waits_soon() {
+    if dir().is_some()
+        && !ENDING.load(Relaxed)
+        && !WAITS_PENDING.swap(true, Relaxed)
+        && !send(Job::Waits)
+    {
+        WAITS_PENDING.store(false, Relaxed);
+    }
 }
 
 /// Hands `blob` to the writer.
@@ -878,6 +893,11 @@ fn send(job: Job) -> bool {
                     Job::Created => {
                         save_created();
                         say("a save of the list");
+                    }
+                    Job::Waits => {
+                        super::wait_rank::save();
+                        super::opening::save_slow();
+                        WAITS_PENDING.store(false, Relaxed);
                     }
                     Job::TrimIdleHeaps => {
                         let now = crate::host::now_ms();
