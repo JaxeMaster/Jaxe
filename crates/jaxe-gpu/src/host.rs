@@ -18823,6 +18823,54 @@ impl Plots {
     }
 }
 
+#[test]
+fn game_window_keeps_jaxe_name_when_frame_stats_refresh() {
+    // SAFETY: this thread owns the hidden window and pumps the caption worker's messages.
+    unsafe {
+        let hwnd = CreateWindowExW(
+            WINDOW_EX_STYLE(0),
+            w!("STATIC"),
+            w!("Guest"),
+            WS_POPUP,
+            0,
+            0,
+            100,
+            100,
+            None,
+            None,
+            None,
+            None,
+        )
+        .unwrap();
+        let read = || {
+            let mut buf = [0u16; 128];
+            let n = GetWindowTextW(hwnd, &mut buf);
+            String::from_utf16_lossy(&buf[..n as usize])
+        };
+        let previous = TITLE_WINDOW.load(Ordering::Acquire);
+        note_title_window(hwnd.0);
+        let initial = read();
+        TITLE_WINDOW.store(previous, Ordering::Release);
+        SetWindowTextW(hwnd, w!("Changed")).unwrap();
+        let mut meter = Meter::new();
+        meter.since -= std::time::Duration::from_secs(2);
+        meter.frame(hwnd);
+        let start = std::time::Instant::now();
+        let mut msg = MSG::default();
+        while !read().contains(" fps ") && start.elapsed().as_secs() < 3 {
+            let _ = PeekMessageW(&mut msg, None, 0, 0, PM_NOREMOVE);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let updated = read();
+        DestroyWindow(hwnd).unwrap();
+        assert_eq!(initial, "Jaxe", "after refresh: {updated}");
+        assert!(
+            updated.starts_with("Jaxe | ") && updated.ends_with(" draws/frame"),
+            "{updated}"
+        );
+    }
+}
+
 /// The frame rate, shown in the window's caption every second and logged
 /// every few seconds.
 struct Meter {
@@ -18841,8 +18889,6 @@ struct Meter {
     hitches: hitches::Tracker,
     last_hitches: Option<(u32, u32)>,
     sampled_gpu: bool,
-    /// The caption the window had, once read.
-    caption: Option<Vec<u16>>,
     plots: Plots,
 }
 
@@ -18867,7 +18913,6 @@ impl Meter {
             hitches: hitches::Tracker::default(),
             last_hitches: None,
             sampled_gpu: false,
-            caption: None,
             plots: Plots::new(),
         }
     }
@@ -19480,17 +19525,8 @@ impl Meter {
                 }
             }
         }
-        if self.caption.is_none() {
-            // The window's own text, read without a message.
-            let mut buffer = vec![0u16; 512];
-            // SAFETY: a window handle and a buffer of that length.
-            let n = unsafe { InternalGetWindowText(hwnd, &mut buffer) };
-            buffer.truncate(n.max(0) as usize);
-            self.caption = Some(buffer);
-        }
-        let Some(caption) = &self.caption else { return };
-        let text = format!(" | jaxe {fps:.0} fps {ms:.1} ms/frame {draws:.0} draws/frame");
-        let mut text: Vec<u16> = caption.iter().copied().chain(text.encode_utf16()).collect();
+        let text = format!("Jaxe | {fps:.0} fps {ms:.1} ms/frame {draws:.0} draws/frame");
+        let mut text: Vec<u16> = text.encode_utf16().collect();
         text.push(0);
         // Setting the text waits for the window's thread (a title thread,
         // which may not pump for a while), so a thread of ours does it and
@@ -20433,6 +20469,11 @@ static TITLE_WINDOW: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicU
 /// runs in front of. The picture is shown there: the map's and menus' mouse (the wheel's zoom, drags, hover,
 /// clicks) is handled by that procedure only, and a window of ours passes none of it on.
 pub fn note_title_window(hwnd: *mut std::ffi::c_void) {
+    // Set the caption on the creating thread before the presenter can show the window.
+    // SAFETY: the window hook just created this window on this thread.
+    unsafe {
+        let _ = SetWindowTextW(HWND(hwnd), w!("Jaxe"));
+    }
     TITLE_WINDOW.store(hwnd as usize, Ordering::Release);
 }
 
@@ -22347,7 +22388,7 @@ fn make_window(width: u32, height: u32) -> windows::core::Result<HWND> {
         let hwnd = CreateWindowExW(
             WINDOW_EX_STYLE(0),
             CLASS,
-            w!("jaxe"),
+            w!("Jaxe"),
             WS_OVERLAPPEDWINDOW,
             CW_USEDEFAULT,
             CW_USEDEFAULT,

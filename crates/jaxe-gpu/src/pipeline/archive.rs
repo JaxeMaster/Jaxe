@@ -10,7 +10,10 @@ const HEADER: &[u8] = b"JaxeShaders2\n";
 const CATALOG: &str = "pipelines/created-pipelines.bin";
 const SHADERS: &str = "pipelines/created-shaders.bin";
 const MAX: u64 = 8 << 30;
-const COUNT: usize = 250_000;
+// Old, unsealed translations can outnumber usable records in an upgraded cache.
+// Bound the directory index separately from the records we can export and restore.
+const MAX_PATHS: usize = 1_000_000;
+const MAX_RECORDS: usize = 500_000;
 
 fn hex(key: &str, len: usize) -> bool {
     key.len() == len
@@ -104,7 +107,10 @@ fn walk(root: &Path, dir: &str, names: &mut BTreeSet<String>) -> Result<()> {
             local(&item.path())?;
             ensure!(item.file_type()?.is_file());
             names.insert(name);
-            ensure!(names.len() <= COUNT);
+            ensure!(
+                names.len() <= MAX_PATHS,
+                "shader backup exceeds {MAX_PATHS} candidate files"
+            );
         }
     }
     Ok(())
@@ -117,7 +123,7 @@ fn record(hash: &mut blake3::Hasher, name: &str, data: &[u8]) {
         .update(data);
 }
 
-fn export(root: &Path, file: &Path, id: blake3::Hash) -> Result<usize> {
+fn export(root: &Path, file: &Path, id: blake3::Hash, max_records: usize) -> Result<usize> {
     let mut names = BTreeSet::new();
     for dir in ["shaders", "pipelines"] {
         walk(root, dir, &mut names)?;
@@ -140,21 +146,27 @@ fn export(root: &Path, file: &Path, id: blake3::Hash) -> Result<usize> {
         for name in names {
             let path = root.join(&name);
             let limit = allowed(&name).unwrap();
-            let input = File::open(path)?;
+            let mut input = File::open(path)?;
             ensure!(input.metadata()?.len() <= limit, "oversized cache entry");
             let mut data = Vec::new();
-            input.take(limit + 1).read_to_end(&mut data)?;
-            ensure!(data.len() as u64 <= limit);
-            // Old unsealed translations are ignored by the current runtime.
-            if name.starts_with("shaders/")
-                && data.starts_with(b"VSH1")
-                && data.get(32..36) != Some(b"VSH1")
-            {
-                continue;
+            if name.starts_with("shaders/") {
+                // Check both possible magic offsets before reading the rest of an old entry.
+                (&mut input).take(36).read_to_end(&mut data)?;
+                if data.starts_with(b"VSH1") && data.get(32..36) != Some(b"VSH1") {
+                    continue;
+                }
             }
+            ensure!(
+                count < max_records,
+                "shader backup exceeds the record limit of {max_records}"
+            );
+            input
+                .take(limit + 1 - data.len() as u64)
+                .read_to_end(&mut data)?;
+            ensure!(data.len() as u64 <= limit, "oversized cache entry");
             ensure!(valid(&name, &data), "invalid cache entry {name}");
             total += data.len() as u64;
-            ensure!(total <= MAX);
+            ensure!(total <= MAX, "shader backup exceeds 8 GiB of cache data");
             record(&mut hash, &name, &data);
             out.write_all(&(name.len() as u16).to_le_bytes())?;
             out.write_all(name.as_bytes())?;
@@ -213,7 +225,11 @@ fn restore(root: &Path, file: &Path, id: blake3::Hash) -> Result<usize> {
             if n == 0 {
                 break;
             }
-            ensure!(n < 128 && names.len() < COUNT);
+            ensure!(n < 128);
+            ensure!(
+                names.len() < MAX_RECORDS,
+                "shader backup exceeds {MAX_RECORDS} records"
+            );
             let mut name = vec![0; n];
             input.read_exact(&mut name)?;
             let name = String::from_utf8(name)?;
@@ -270,8 +286,42 @@ pub fn transfer(root: &Path, file: &Path, identity: &str, import: bool) -> Resul
     if import {
         restore(root, file, id)
     } else {
-        export(root, file, id)
+        export(root, file, id, MAX_RECORDS)
     }
+}
+
+#[test]
+fn ignored_translations_do_not_use_the_last_backup_record() {
+    let dir = std::env::temp_dir().join(format!("jaxe-archive-limit-{}", std::process::id()));
+    fs::create_dir(&dir).unwrap();
+    let source = dir.join("source");
+    fs::create_dir(&source).unwrap();
+    let legacy = format!("shaders/ab/{}", "c".repeat(62));
+    fs::write(
+        parent(&source, &legacy).unwrap(),
+        [b"VSH1".as_slice(), &[0; 64]].concat(),
+    )
+    .unwrap();
+    let kept = "pipelines/used-pipelines.txt";
+    fs::write(parent(&source, kept).unwrap(), "a".repeat(32)).unwrap();
+    let id = blake3::hash(b"driver");
+    let file = dir.join("archive");
+    assert_eq!(export(&source, &file, id, 1).unwrap(), 1);
+    let dest = dir.join("restored");
+    assert_eq!(transfer(&dest, &file, "driver", true).unwrap(), 1);
+    assert!(dest.join(kept).is_file());
+    assert!(!dest.join(legacy).exists());
+
+    fs::write(source.join("pipelines/hot-pipelines.txt"), "b".repeat(32)).unwrap();
+    let other = dir.join("too-many");
+    let error = export(&source, &other, id, 1).unwrap_err();
+    assert!(error.to_string().contains("record limit of 1"));
+    assert!(!other.exists());
+    assert!(
+        !dir.join(format!("too-many.{}.partial", std::process::id()))
+            .exists()
+    );
+    fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]

@@ -291,6 +291,7 @@ msg.shaderOffer|As configura\u00e7\u00f5es de shaders mudaram. Preparar os shade
 msg.shaderReset|Todo o cache foi movido para {0}. O jogo vai recri\u00e1-lo conforme necess\u00e1rio. A pr\u00f3xima inicializa\u00e7\u00e3o pode demorar mais.
 tool.Shader Cache Folder|Pasta do cache
 tooldesc.Shader Cache Folder|Move todo o cache, incluindo shaders e dados do jogo decodificados, para outra unidade sem recompilar. A pasta padr\u00e3o \u00e9 %LOCALAPPDATA%\\jaxe\\cache.
+msg.cacheOverlap|Escolha uma pasta separada. Nenhuma das duas pastas de cache pode conter a outra.
 msg.pickCache|Escolha uma pasta para o cache do Jaxe. A pasta atual \u00e9 {0}.
 msg.cacheMoved|O cache do Jaxe agora est\u00e1 em {0}.
 ui.cacheMeasuring|calculando...

@@ -423,7 +423,10 @@ try {
     [IO.File]::WriteAllText("$fixture\compiler.ps1", @'
 [IO.File]::WriteAllText("$PSScriptRoot\compiler-opt.txt", "$env:JAXE_PROBE_OPT")
 Start-Sleep -Milliseconds 500  # Let the launcher poll the empty log before the first progress line.
-if ([IO.File]::Exists("$PSScriptRoot\finishing.txt")) {
+if ([IO.File]::Exists("$PSScriptRoot\summary.txt")) {
+    # Both lines can arrive between two polls of the last line.
+    [Console]::WriteLine("precompile: Preparing pipelines 4 / 4  100% in 0.3s`ndone: 4 pipeline jobs processed in 1.1s including cache writes")
+} elseif ([IO.File]::Exists("$PSScriptRoot\finishing.txt")) {
     [Console]::WriteLine('precompile: Preparing pipelines 4 / 4  100% in 1.0s')
 } else {
     [Console]::WriteLine('precompile: Preparing shaders 1 / 4  25% | Preparing pipelines 0 / 9  0%')
@@ -442,7 +445,10 @@ exit [int][IO.File]::ReadAllText("$PSScriptRoot\compiler-exit.txt")
         }
         Initialize-SettingRow $script:uiRows.ShaderOptimizer
         $compileTool = @($script:compileTools)[0]
-        foreach ($exit in 0, 5) {
+        foreach ($phase in 'count', 'summary', 'partial') {
+            $exit = if ($phase -eq 'partial') { 5 } else { 0 }
+            if ($phase -eq 'summary') { [IO.File]::WriteAllText("$fixture\summary.txt", '') }
+            else { [IO.File]::Delete("$fixture\summary.txt") }
             if ($exit -eq 0) { [IO.File]::WriteAllText("$fixture\finishing.txt", '') }
             else { [IO.File]::Delete("$fixture\finishing.txt") }
             [IO.File]::Delete("$fixture\compiler-exit.txt")
@@ -467,7 +473,7 @@ exit [int][IO.File]::ReadAllText("$PSScriptRoot\compiler-exit.txt")
             try { Start-Compile } finally { $probe.Stop() }
             $seen = $script:compileSeen
             $expectedPart = if ($exit -eq 0) { 1 } else { 0.25 }
-            Assert-Ui ($seen -and $seen.Bar -eq 'Visible' -and $seen.Overlay -eq 'Collapsed' -and $seen.Part -eq $expectedPart) 'Compile progress must not cover the settings'
+            Assert-Ui ($seen -and $seen.Bar -eq 'Visible' -and $seen.Overlay -eq 'Collapsed' -and $seen.Part -eq $expectedPart) "Missing or incorrect inline compile progress at $phase"
             Assert-Ui (!$seen.Play -and !$seen.Tool -and !$seen.Browse -and !$seen.Job -and $seen.StillLocked) 'Play, tools and downloads must wait for the compiler'
             Assert-Ui ($seen.Row -and $seen.Edited -eq 'Original' -and $s.ShaderOptimizer -eq 'Original') 'Settings must accept edits during a compile'
             Assert-Ui ([IO.File]::ReadAllText("$fixture\compiler-opt.txt") -eq 'auto') 'The compiler must keep the switches it started with'

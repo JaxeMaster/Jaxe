@@ -524,6 +524,13 @@ $Defaults = [ordered]@{
 # share what did not change and never read another's. An install's old cache\ moves there once; a shipped
 # cache-pack\ (the release's precompiled shaders and pipeline lists) is merged in once per version.
 $Cache = Join-Path $env:LOCALAPPDATA 'jaxe\cache'
+# Compare whole Windows directory names. A sibling like cache-old is safe.
+function Test-CacheOverlap($from, $to) {
+    $a = [IO.Path]::GetFullPath($from).TrimEnd('\') + '\'
+    $b = [IO.Path]::GetFullPath($to).TrimEnd('\') + '\'
+    $a.StartsWith($b, [StringComparison]::OrdinalIgnoreCase) -or
+        $b.StartsWith($a, [StringComparison]::OrdinalIgnoreCase)
+}
 # Moves (or, across drives, copies) a cache tree into the shared one. On one drive: folder renames, instant. Across
 # drives: robocopy in a window of its own showing progress, so this window never freezes on gigabytes.
 function Merge-Tree($from, $to, $move) {
@@ -545,18 +552,18 @@ function Merge-Tree($from, $to, $move) {
 function Initialize-Cache {
     New-Item -ItemType Directory -Force $Cache | Out-Null
     $old = Join-Path $Root 'cache'
-    # An install in %LOCALAPPDATA%\jaxe has the shared cache as its own cache folder: moving it into itself
-    # deleted the whole cache at every start (minutes of compiling, nothing kept).
-    $isShared = [IO.Path]::GetFullPath($old).TrimEnd('\') -ieq [IO.Path]::GetFullPath($Cache).TrimEnd('\')
+    # Keep using the selected cache. Moving nested trees can move a folder into
+    # itself or delete the destination during cleanup of the old cache.
+    $overlap = Test-CacheOverlap $old $Cache
     # On another drive: used where it is (made the cache folder) instead of copying gigabytes across drives, which
     # sat at 0% for minutes and, left unfinished, started again at every start.
     $otherDrive = ([IO.Path]::GetPathRoot($old)) -ne ([IO.Path]::GetPathRoot($Cache))
     # (Only while the shared cache has no pipelines yet: one with them is kept, so nothing compiled is lost.)
     $sharedHas = Test-Path -LiteralPath (Join-Path $Cache 'pipelines\created-pipelines.bin')
     $oldNonEmpty = (Test-Path -LiteralPath $old) -and [bool](Get-ChildItem -LiteralPath $old -Force -ErrorAction SilentlyContinue | Select-Object -First 1)
-    if (-not $isShared -and $otherDrive -and -not $sharedHas -and -not $s.CacheDir -and $oldNonEmpty) {
+    if (-not $overlap -and $otherDrive -and -not $sharedHas -and -not $s.CacheDir -and $oldNonEmpty) {
         $script:Cache = $old; $s.CacheDir = $old; Save-Settings $s
-    } elseif (-not $isShared -and (Test-Path -LiteralPath $old)) {
+    } elseif (-not $overlap -and (Test-Path -LiteralPath $old)) {
         if ($f) { $f.Hide() }
         [void](Merge-Tree $old $Cache $true)
         if ($f) { $f.Show() }
@@ -6540,19 +6547,26 @@ function New-DesktopShortcut($s, [bool]$force = $false) {
         if (!$force -and !$repair -and $s.Shortcut -eq 'Made') { return $false }
         $sh = New-Object -ComObject WScript.Shell
         $l = $sh.CreateShortcut($lnk)
+        $packaged = [IO.File]::Exists($starter)
+        $shell = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+        $scriptArgs = "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$PSCommandPath`""
+        $icon = Join-Path $Root 'jaxe.ico'
         if ($repair) {
-            # Repair only a shortcut we made for this installation, even if its EXE is gone.
-            if ($l.TargetPath -ne "$Root\jaxe Launcher.exe" -or $l.WorkingDirectory -ne $Root -or
-                $l.Description -ne 'jaxe launcher' -or $l.Arguments -or ![IO.File]::Exists($starter)) { return $false }
+            # Only migrate our old EXE or the exact script fallback for this installation.
+            if (!$packaged -or $l.WorkingDirectory -ne $Root -or $l.Description -ne 'jaxe launcher') { return $false }
+            $oldExe = $l.TargetPath -eq "$Root\jaxe Launcher.exe" -and !$l.Arguments
+            $fallback = $l.TargetPath -eq $shell -and $l.Arguments -ceq $scriptArgs -and
+                $l.IconLocation -in "$icon,0", "$icon, 0"
+            if (!$oldExe -and !$fallback) { return $false }
         }
-        if ([IO.File]::Exists($starter)) { $l.TargetPath = $starter; $l.Arguments = '' }
+        if ($packaged) { $l.TargetPath = $starter; $l.Arguments = '' }
         else {
             # Source checkouts have the script but no packaged CMD.
-            $l.TargetPath = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
-            $l.Arguments = "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$PSCommandPath`""
+            $l.TargetPath = $shell
+            $l.Arguments = $scriptArgs
         }
         $l.WorkingDirectory = $Root
-        $l.IconLocation = "$(Join-Path $Root 'jaxe.ico'),0"
+        $l.IconLocation = "$icon,0"
         $l.Description = 'jaxe launcher'
         $l.Save()
         if ($s.Shortcut -ne 'Made') { $s.Shortcut = 'Made'; Save-Settings $s }
@@ -7494,18 +7508,19 @@ function Wait-CompileInline($process, [string]$log) {
         if ($script:closing -or $w.Process.HasExited) { $w.Frame.Continue = $false; return }
         if (!$w.Log) { return }  # Progress is in the console when the log directory is unavailable.
         $line = Get-Content -LiteralPath $w.Log -Tail 1 -ErrorAction SilentlyContinue
-        if (!$line -or $line -notmatch '^precompile: (.+)$') { return }
-        $uiCompileSub.Text = $Matches[1]
-        # The final count precedes cache writes and process exit. Leave
-        # subsequent cache progress and intermediate phase counts visible.
-        if ($line -match '^precompile: [^|]+ (\d+) / \1\s+100% in [\d.]+s$') {
+        # A warm run can print the final count and the cache summary between polls.
+        # Keep Play locked until exit, even if only the summary is visible.
+        if ($line -match '^done: \d+ pipeline jobs processed in [\d.]+s including cache writes$' -or
+            $line -match '^precompile: [^|]+ (\d+) / \1\s+100% in [\d.]+s$') {
             $uiCompileSub.Text = TL 'msg.compileFinishing' 'Finishing shader preparation...'
-        }
-        if ($line -match '(\d+) / (\d+)' -and [double]$Matches[2] -gt 0) {
+            $part = 1
+        } elseif ($line -match '^precompile: (.+)$') {
+            $uiCompileSub.Text = $Matches[1]
+            if ($line -notmatch '(\d+) / (\d+)' -or [double]$Matches[2] -le 0) { return }
             $part = [math]::Min([double]1, [double]$Matches[1] / [double]$Matches[2])
-            $uiCompileDone.Width = New-Object Windows.GridLength $part, 'Star'
-            $uiCompileLeft.Width = New-Object Windows.GridLength (1 - $part), 'Star'
-        }
+        } else { return }
+        $uiCompileDone.Width = New-Object Windows.GridLength $part, 'Star'
+        $uiCompileLeft.Width = New-Object Windows.GridLength (1 - $part), 'Star'
     })
     try {
         Set-CompileBar $true
@@ -12295,6 +12310,10 @@ Add-Tool 'Shaders' 'E8B7' 'Shader Cache Folder' "Move the entire cache, includin
     if (-not $picked) { return }
     $new = Join-Path $picked 'jaxe-cache'
     if ([IO.Path]::GetFullPath($new).TrimEnd([char]92) -ieq [IO.Path]::GetFullPath($Cache).TrimEnd([char]92)) { return }
+    if (Test-CacheOverlap $Cache $new) {
+        Show-Msg (TL 'msg.cacheOverlap' 'Choose a separate folder. Neither cache folder can contain the other.') 'OK' 'Warning' | Out-Null
+        return
+    }
     if (Test-Path -LiteralPath $Cache) { if ($f) { $f.Hide() }; $ok = Merge-Tree $Cache $new $true; if ($f) { $f.Show() }; if (-not $ok) { Show-Msg 'Moving the cache failed (disk full?). It stays where it was.' 'OK' 'Warning' | Out-Null; return } }
     else { New-Item -ItemType Directory -Force $new | Out-Null }
     $script:Cache = $new; $s.CacheDir = $new; Save-Settings $s
