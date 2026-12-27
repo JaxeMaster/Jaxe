@@ -48,6 +48,15 @@ The implementation adapts ideas from ReVIctory dev `97a29c8`. The timing, contro
 - Hitch reports include `accounted_us` and `unexplained_us`. The recorder clips completed submission, pipeline-wait, residency and presentation spans to the frame, then counts their union. It excludes unrelated background IO. Shorter than 50 microseconds, missed, still-running or excess spans can increase the residual. Each interval holds up to 512 spans. A high residual alone cannot identify the cause.
 - `JAXE_ROTATE=30,overlay,present,wc` cycles through eight combinations, starting with all listed choices off. Use one name for a pair. The duration is 2 to 3600 seconds per phase. The first second is excluded from mean and p99. Look for the activation counts in the log. The overlay needs a visible panel, split presentation requires that preparation, and write-combined writes need an eligible registered mapping. A zero count means the phase did not exercise the feature. Rotation is for diagnosis. Separate launches are still needed to evaluate startup, caches and scheduling defaults.
 
+## Ray tracing and variable refresh
+
+All four options are off by default. Unset the variables and restart to restore normal operation.
+
+- Set `JAXE_VRR_HZ` to the display's maximum refresh rate. For example, `JAXE_VRR_HZ=144` requests a 141 FPS ceiling on an eligible native swap chain with tearing enabled. VSync, proxies and generated frames bypass this limiter.
+- `JAXE_RT_STANDBY=1` suspends eligible dynamic updates and top-level builds while rays are paused. Fresh inputs rebuild missing structures on resume. One-shot geometry, mixed batches, compaction and queries keep running.
+- With `JAXE_RT=off`, set `JAXE_NO_RT_LIGHTING` to `low`, `medium` or `high` for directional contact shading with 4, 8 or 16 depth samples. Reflections and indirect lighting keep their existing fallback. Look for `replacement lighting dispatches` to confirm actual use. Queue selection follows the existing scheduler.
+- With `JAXE_RT=off`, `JAXE_NO_RT_PRUNE=1` skips selected ray binning, secondary traces and readback. The image and every signature must match before any work is skipped. A temporary RT pause alone leaves these passes intact.
+
 ## Camera stops and unattended runs
 
 Set `JAXE_CHECKPOINTS` to a UTF-8 text file on a detached camera drive. Each line contains a one-based waypoint number, yaw in degrees, pitch in degrees and hold time in milliseconds. Use increasing points. Yaw is -360 to 360, pitch -89 to 89 and hold time 100 to 600000 ms. The two example stops look in different directions for one and three seconds respectively.

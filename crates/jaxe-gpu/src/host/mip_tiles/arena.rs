@@ -8,7 +8,7 @@ pub(super) const MAX_RUN: u32 = 64;
 const LIMIT: u32 = 1024; // 64 MiB total, including outstanding heap creation.
 const MIN_BLOCK: u32 = 16; // Keep at most one idle block of 1 MiB.
 
-#[derive(Clone, Copy, Default)]
+#[derive(Default)]
 struct Slots {
     live: u64,
     touched: u64,
@@ -124,20 +124,6 @@ fn create(host: &Host, size: u32) -> Option<ID3D12Heap> {
     // SAFETY: a whole number of tiles on the host's live device.
     unsafe { host.device.CreateHeap(&desc, &mut heap).ok()? };
     heap
-}
-
-// This is an admission hint, never a reservation. Probe a copy of the
-// bitmap to account for fragmentation without touching live leases.
-pub(super) fn may_fit(n: u32) -> bool {
-    if !(1..=MAX_RUN).contains(&n) {
-        return false;
-    }
-    let a = lock();
-    a.committed() + a.pending + n.next_power_of_two().max(MIN_BLOCK) <= LIMIT
-        || a.blocks.iter().any(|b| {
-            let mut probe = b.slots;
-            probe.take(b.size, n).is_some()
-        })
 }
 
 pub(super) fn acquire(host: &Host, n: u32) -> Option<Lease> {

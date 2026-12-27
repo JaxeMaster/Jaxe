@@ -108,7 +108,7 @@ const KEPT: &[Kept] = &[
         // #780 corrected packed pixel signatures. Only the exact trial-off
         // source matches that revision. Never restore the older signature key.
         path: "emit/shader.rs",
-        ours: 0xdaac14a075402144,
+        ours: 0xddd81408da6117a2,
         upstream: include_str!("../key-sources/a8041f8/emit/shader.rs.txt"),
         upstream_fnv: 0x067d576ba19af974,
     },
@@ -124,7 +124,7 @@ const KEPT: &[Kept] = &[
     // Polaris uses the current sources directly, bypassing this alias.
     Kept {
         path: "emit/lower.rs",
-        ours: 0x37c377a037e0fd2f,
+        ours: 0x8bed7db7cc87674c,
         upstream: include_str!("../key-sources/v2026.12.22.3/emit/lower.rs.txt"),
         upstream_fnv: 0x0a889a00ccaeb94f,
     },
@@ -132,7 +132,7 @@ const KEPT: &[Kept] = &[
     // lib.rs adds per-program switches to the test allowlist.
     Kept {
         path: "lib.rs",
-        ours: 0xe8659e9b24a54ffd,
+        ours: 0xd7d5dff8b3bc8678,
         upstream: include_str!("../key-sources/v2026.12.22.3/lib.rs.txt"),
         upstream_fnv: 0xab11cfb7d02ff7f9,
     },
@@ -140,7 +140,7 @@ const KEPT: &[Kept] = &[
     // for the selected programs. Their rule keys include the mask.
     Kept {
         path: "emit/mod.rs",
-        ours: 0xd7e19b1241987d46,
+        ours: 0x19bed76ebea24216,
         upstream: include_str!("../key-sources/v2026.12.22.3/emit/mod.rs.txt"),
         upstream_fnv: 0xdfe8dedf6d1e83a7,
     },

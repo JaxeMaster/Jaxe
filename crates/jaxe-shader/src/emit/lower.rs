@@ -15540,7 +15540,6 @@ impl<'a> Lower<'a> {
         // The results to take the channels from: one, or one per sampler a branch chooses
         // between, with the number of the chosen one (`chosen_samplers`).
         let mut chosen = None;
-        let mut feedback=None;
         let rs = if sample {
             let ss = self
                 .descriptors
@@ -15968,14 +15967,6 @@ impl<'a> Lower<'a> {
                             &args,
                         ));
                     }
-                    if opcode==62 && self.s.pixel && kind==2 && !uav && guard.is_none()
-                        && !offset_word && chosen.is_none() && op==62
-                        && let Some(target)=super::sampler_feedback::at(inst.machine.offset)
-                        && let Some(&(_,index))=self.s.feedback_indices.as_ref()
-                            .and_then(|v|v.iter().find(|(handle,_)|*handle==h))
-                    {
-                        feedback=Some((target,index,sh,[cs[0],cs[1],fu,fu],*args.last().unwrap()));
-                    }
                     rs
                 }
                 None => Vec::new(),
@@ -16069,9 +16060,6 @@ impl<'a> Lower<'a> {
         }
         for (k, x) in xs.into_iter().enumerate() {
             self.write(inst, Reg::V(reg + k as u8), x, guard);
-        }
-        if let Some((target,index,sh,uv,lod))=feedback {
-            self.cur=super::sampler_feedback::write_if_target(&mut self.s,c,target,index,h,sh,uv,lod);
         }
         Ok(())
     }
@@ -18465,101 +18453,6 @@ mod int_image_load_tests {
         super::TEST_HOST_AMD.set(was_amd);
         super::TEST_HOST_WAVE32.set(was_wave32);
         lowered.expect("lower").dxil
-    }
-
-    #[test]
-    fn instrumented_sample_matches_the_heap_and_leaves_normal_translation_unchanged() {
-        use super::super::sampler_feedback::{with_site,SamplerFeedback};
-        use crate::native::RootType;
-        let words = [
-            0xBE81_0380u32, // s_mov_b32 s1, 0
-            0xF40C_0000,
-            0xFA00_0000, // s_load_dwordx8 s[0:7], s[0:1], null
-            0xBE88_0380, // s_mov_b32 s8, 0
-            0xBE89_0380, // s_mov_b32 s9, 0
-            0xBE8A_0380, // s_mov_b32 s10, 0
-            0xBE8B_0380, // s_mov_b32 s11, 0
-            0x7E00_02F0, // v_mov_b32 v0, 0.5 (comparison reference)
-            0x7E02_02F0, // v_mov_b32 v1, 0.5 (u)
-            0x7E04_02F0, // v_mov_b32 v2, 0.5 (v)
-            0xBF8C_0070, // s_waitcnt vmcnt(0) lgkmcnt(0)
-            0xF080_0108,
-            0x0040_0301, // image_sample v3, v[1:2], s[0:7], s[8:11]
-            0xF0A0_0108,
-            0x0040_0400, // image_sample_c v4, v[0:2], s[0:7], s[8:11]
-            0xF0BC_0108,
-            0x0040_0500, // image_sample_c_lz v5, v[0:2], s[0:7], s[8:11]
-            0xF09C_0108,
-            0x0040_0601, // image_sample_lz v6, v[1:2], s[0:7], s[8:11]
-            0xBF8C_3F70, // s_waitcnt vmcnt(0)
-            0xF800_180F,
-            0x0605_0403, // exp mrt0, v3, v4, v5, v6 done vm
-            0xBF81_0000,
-        ];
-        let native = NativeProgram {
-            stage: HwStage::Ps,
-            wave64: false,
-            vgprs: 7,
-            layout: vec![crate::native::RootParam {
-                root: RootType::Table,
-                table_offset_dwords: 0,
-                sgprs: 1,
-                base_register: 0,
-                user_data: 0,
-                slot: 0,
-            }],
-            used: vec![crate::native::UsedResource {
-                kind: crate::native::ResourceType::Srv,
-                root: RootType::Table,
-                table_offset_dwords: 0,
-                lower_bound: 0,
-                stride: 0,
-                dwords: 8,
-                user_data: 0,
-                slot: 0,
-            }],
-            io: StageIo::Ps {
-                inputs: vec![],
-                input_addr: 0,
-                db_shader_control: 0,
-                cb_shader_mask: 15,
-                patches: vec![],
-            },
-            code: words.iter().flat_map(|w| w.to_le_bytes()).collect(),
-        };
-        let p = ir::build(&native.code, native.wave64, native.vgprs).expect("ir::build");
-        let st = structure::structure(&p).expect("structure");
-        let res =
-            resource::track(&p, &native.layout, native.stage, Some(&st)).expect("resource::track");
-        let stage_io = io::raise(&p, &native).expect("io::raise");
-        let target = super::SigElement {
-            name: "SV_Target".into(),
-            index: 0,
-            kind: 16,
-            comp: 9,
-            interp: 0,
-            row: Some(0),
-            col: 0,
-            cols: 4,
-            usage: 15,
-            half: false,
-        };
-        let site=p.blocks.iter().flat_map(|b|&b.insts).find(|i|i.name()=="image_sample_lz").unwrap().machine.offset;
-        let request=SamplerFeedback{instruction:site,texture_descriptor:42,descriptor:123};
-        let run=||super::lower(&super::Parts{
-            native:&native,p:&p,st:&st,io:&stage_io,res:&res,inputs:vec![],outputs:vec![target.clone()],
-            prims:vec![],mesh_stride:0,unused_texcoords:&[],
-        });
-        let normal=run().unwrap().dxil;
-        let probe=with_site(request,run).unwrap().dxil;
-        assert_ne!(normal,probe);
-        assert!(with_site(SamplerFeedback{instruction:usize::MAX,..request},run).is_err());
-        assert!(with_site(SamplerFeedback{descriptor:42,..request},run).is_err());
-        assert_eq!(normal,run().unwrap().dxil);
-        #[cfg(windows)]
-        if let Some(path)=super::super::validator::Validator::default_path(){
-            super::super::validator::Validator::load(Some(&path)).unwrap().validate(&mut probe.clone()).unwrap();
-        }
     }
 
     #[test]

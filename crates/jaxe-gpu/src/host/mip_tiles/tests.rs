@@ -4,32 +4,6 @@ use crate::mips::Op;
 use crate::texevents::{Hosted, Maker, bc7_handle_shape, legacy_bc7_tail};
 
 #[test]
-fn new_reservations_cannot_accumulate_credit_across_idle_frames() {
-    let next = AtomicU64::new(0);
-    assert!(take_turn(&next, 0));
-    for frame in 0..4 {
-        assert!(!take_turn(&next, frame));
-    }
-    assert!(take_turn(&next, 4));
-    assert!(take_turn(&next, 200));
-    assert!(!take_turn(&next, 200));
-    assert!(!take_turn(&next, 199));
-}
-
-#[test]
-fn preflight_counts_bc_blocks_and_one_packed_tail_without_driver_padding() {
-    let mut d = image();
-    d.Width = 2048;
-    d.Height = 2048;
-    d.MipLevels = 12;
-    assert_eq!(minimum_tiles(&d, 1), Some(22));
-    assert_eq!(minimum_tiles(&d, 10), Some(1));
-    d.Format = windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_BC1_UNORM;
-    assert_eq!(minimum_tiles(&d, 1), Some(11));
-    assert_eq!(minimum_tiles(&d, 12), None);
-}
-
-#[test]
 fn arrays_multisampling_small_and_complete_textures_are_ineligible() {
     let d = image();
     assert!(eligible(&d, 1));
@@ -459,45 +433,4 @@ fn unrelated_submission_leaves_copy_pending_until_a_reader() {
     read_mips(h, &[(&fallback, 0, 0x55), (&fallback, 11, 0x55)]);
     FINISHED.store(sent, Ordering::Release);
     bury(sent);
-}
-
-#[test]
-#[ignore = "isolated D3D12 host with JAXE_MIP_TILES=1"]
-fn adds_a_physical_level_on_the_same_resource_and_preserves_tail() {
-    let h = host().unwrap();
-    let key = crate::texevents::BC7_HANDLE_KEY;
-    // The suffix of a 4096-square BC7 image from level 1 exceeds the
-    // maximum single lease. It must keep its original compact layout.
-    let mut large = key;
-    large[4] = 4096;
-    large[6] = 4096;
-    large[7] = 1 | (13 << 16);
-    let mut compact = crate::texevents::handle_shape(&large, 1).unwrap();
-    assert!(Hosted::promote(&large, &mut compact).is_none());
-    assert_eq!(super::NO_ROOM.load(Relaxed), 1);
-    assert_eq!(super::FALLBACK.load(Relaxed), 0);
-    let fallback = Hosted::for_handle(&compact).unwrap();
-    assert_eq!(compact.levels(), (1, 1));
-    assert_eq!(fallback.desc().Width, 2048);
-    assert!(!fallback.test_tiled());
-
-    let mut shape = crate::texevents::handle_shape(&key, 2).unwrap();
-    assert_eq!(shape.levels(), (2, 2));
-    let t = Hosted::promote(&key, &mut shape).unwrap();
-    assert!(t.test_tiled());
-    assert_eq!(shape.levels(), (0, 2));
-    let n = STARTED.fetch_add(1, Ordering::AcqRel) + 1;
-    crate::mips::test_queue([upload(h, &t, 2, 0x22), upload(h, &t, 11, 0x11)]);
-    h.texture_send(n, None);
-    read_mips(h, &[(&t, 2, 0x22), (&t, 11, 0x11)]);
-    let resource = t.made().unwrap().clone();
-    let before = t.bytes().unwrap();
-    t.grow(2, 1).unwrap();
-    assert!(t.grow(2, 1).is_none());
-    assert!(t.bytes().unwrap() > before);
-    let n = STARTED.fetch_add(1, Ordering::AcqRel) + 1;
-    crate::mips::test_queue([upload(h, &t, 1, 0x44)]);
-    h.texture_send(n, None);
-    assert_eq!(t.made().unwrap(), &resource);
-    read_mips(h, &[(&t, 1, 0x44), (&t, 2, 0x22), (&t, 11, 0x11)]);
 }

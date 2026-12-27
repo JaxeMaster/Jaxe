@@ -77,7 +77,6 @@ const PROBE_SOURCES: &[(&str, &str)] = &[
         "emit/bitcode/opt/place.rs",
         include_str!("emit/bitcode/opt/place.rs"),
     ),
-    ("emit/sampler_feedback.rs", include_str!("emit/sampler_feedback.rs")),
     ("emit/probe.rs", include_str!("emit/probe.rs")),
 ];
 

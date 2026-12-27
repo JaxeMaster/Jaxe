@@ -281,7 +281,6 @@ pub(crate) struct Shader {
     pub m: Module,
     pub t: Types,
     pub pixel: bool,
-    pub feedback_indices:Option<Vec<(V,V)>>,
     pub inputs: Vec<SigElement>,
     pub outputs: Vec<SigElement>,
     /// A mesh shader's per-primitive outputs.
@@ -394,7 +393,6 @@ impl Shader {
                 res_ret,
             },
             pixel,
-            feedback_indices:super::sampler_feedback::tracking().then(Vec::new),
             inputs: Vec::new(),
             outputs: Vec::new(),
             prims: Vec::new(),
@@ -903,13 +901,7 @@ impl Shader {
         } else {
             props0
         };
-        let handle=self.annotate(block, h, props0, props.1);
-        // Remember the actual index after uniformization and heap clamping,
-        // including when this handle is reused later in the block.
-        if !sampler && let Some(entries)=self.feedback_indices.as_mut() {
-            entries.push((handle,index));
-        }
-        handle
+        self.annotate(block, h, props0, props.1)
     }
 
     /// The host reserves these UAV slots outside the title's descriptor range.

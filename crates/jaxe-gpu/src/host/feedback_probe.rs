@@ -184,7 +184,8 @@ fn sampler_feedback_maps_only_the_requested_bc7_mip() {
     );
     let code = std::fs::read(&shader).unwrap();
     std::fs::remove_file(shader).unwrap();
-    // SAFETY: private descriptor pair, tier-2 null tile reads and a readback fence.
+    // SAFETY: private descriptor pair and readback fence. The dispatch requests
+    // a level via feedback only, without reading any unbacked BC7 blocks.
     unsafe {
         let d8: ID3D12Device8 = device.cast().unwrap();
         let mut options = D3D12_FEATURE_DATA_D3D12_OPTIONS7::default();
@@ -344,19 +345,13 @@ fn sampler_feedback_maps_only_the_requested_bc7_mip() {
             }
         }
         out.Unmap(0, None);
-        assert_eq!(wants, vec![(2, 2, 1), (22, 4, 9)]);
-        // The bound view spans all eleven mips. Only two cells were touched.
-        let first = wants.iter().map(|&(_, _, level)| level).min().unwrap();
-        tiles.extend(h, &desc, 9, first).unwrap();
-        assert_eq!(tiles.first(), 1);
-        assert!(tiles.bytes() > before);
+        assert_eq!(wants, vec![(2, 2, 1)]);
+        // The returned level determines the visible range of a new backing.
+        let (replacement, extra) = mip_tiles::reserve(h, desc, wants[0].2).unwrap();
+        assert_eq!(extra.first(), 1);
+        assert!(extra.bytes() >= before);
         let (wait, empty) = h.small_list().unwrap();
-        tiles.activate_growth(
-            h,
-            &res,
-            &empty,
-            D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
-        );
+        extra.activate(h, &replacement, &empty);
         submit(h, &empty);
         wait.closed();
     }

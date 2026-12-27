@@ -113,17 +113,6 @@ enum Command {
         #[arg(long)]
         disasm: bool,
     },
-    /// Emit a diagnostic pixel shader for one sample into a new DXIL file.
-    FeedbackShader {
-        input: PathBuf,
-        output: PathBuf,
-        #[arg(long)]
-        instruction: usize,
-        #[arg(long)]
-        texture: u32,
-        #[arg(long)]
-        feedback: u32,
-    },
     /// Run every shader found (containers, SGD5 files) through the
     /// translator and report what it cannot handle yet.
     Translate {
@@ -287,33 +276,6 @@ fn main() -> Result<()> {
             verbose,
             disasm,
         } => shader::run(paths, verbose || disasm, disasm),
-        Command::FeedbackShader {
-            input,
-            output,
-            instruction,
-            texture,
-            feedback,
-        } => {
-            use jaxe_shader::emit::{
-                SamplerFeedback, translate_with_sampler_feedback, validator::Validator,
-            };
-            use std::io::Write;
-            let source = std::fs::read(input)?;
-            let target = SamplerFeedback {
-                instruction,
-                texture_descriptor: texture,
-                descriptor: feedback,
-            };
-            let mut probe = translate_with_sampler_feedback(&source, target)
-                .map_err(|e| anyhow::anyhow!("{e:?}"))?;
-            let mut validator = Validator::load(Validator::default_path().as_deref())
-                .map_err(anyhow::Error::msg)?;
-            validator
-                .validate(&mut probe.dxil)
-                .map_err(anyhow::Error::msg)?;
-            std::fs::File::create_new(output)?.write_all(&probe.dxil)?;
-            Ok(())
-        }
         Command::Translate {
             paths,
             validate,
