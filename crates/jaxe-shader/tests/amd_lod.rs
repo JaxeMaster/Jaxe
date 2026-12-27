@@ -4,7 +4,7 @@
 use jaxe_shader::emit::{self, host::Host, validator::Validator};
 use std::{collections::HashMap, fs, process::Command};
 
-const PAIRS: [(&str, &str); 15] = [
+const PAIRS: [(&str, &str); 16] = [
     ("9bfc2a16c35cb95b", "6590393ed93ff071"),
     ("7f7b42a21c8e68e3", "b5640b1075483a54"),
     ("38ad582f523fd7cf", "d42a2d8a9d2c954a"),
@@ -21,6 +21,8 @@ const PAIRS: [(&str, &str); 15] = [
     ("9e3584abcc819e6c", "b8df138593588098"),
     // Same mesh as the dive, but a material that needs alpha clipping.
     ("9bfc2a16c35cb95b", "8a5351822b1a4929"),
+    // The dive shader's twin, taken by `wide` alone.
+    ("db4835a364449a45", "09eb0a73df63b87d"),
 ];
 
 fn disassemble(dxil: &[u8]) -> String {
@@ -43,9 +45,11 @@ fn lod_fix_keeps_mesh_draws_alpha_clipping_and_quad_masks() {
             ("33493247", ""),
             ("33493247", "rdna3"),
             ("33493247", "all"),
+            ("33493247", "wide"),
             ("16716031", ""),
             ("16716031", "rdna3"),
             ("16716031", "all"),
+            ("16716031", "wide"),
             ("33493247", "0"),
             ("33493247", "1"),
             ("16716031", "0"),
@@ -99,7 +103,7 @@ fn lod_fix_keeps_mesh_draws_alpha_clipping_and_quad_masks() {
     let host = Host::new().unwrap();
     let mut validator = Validator::load(Validator::default_path().as_deref()).unwrap();
     let mode = std::env::var("JAXE_AMD_LOD_FIX").unwrap_or_default();
-    let trial = matches!(mode.as_str(), "" | "rdna3" | "all");
+    let trial = matches!(mode.as_str(), "" | "rdna3" | "all" | "wide");
     assert_eq!(emit::rdna3_lod_trial(), trial);
     // One remaining kill alone could also mean the alpha test was lost.
     // Check both positions in the native program that feeds translation.
@@ -122,7 +126,11 @@ fn lod_fix_keeps_mesh_draws_alpha_clipping_and_quad_masks() {
                 pixel,
                 "6590393ed93ff071" | "b5640b1075483a54" | "271a87c54ac648a5" | "a5650efaef2741c6"
             ),
-            "all" => !matches!(pixel, "d42a2d8a9d2c954a" | "8a5351822b1a4929"),
+            "all" => !matches!(
+                pixel,
+                "d42a2d8a9d2c954a" | "8a5351822b1a4929" | "09eb0a73df63b87d"
+            ),
+            "wide" => pixel != "d42a2d8a9d2c954a",
             _ => false,
         };
         assert_eq!(
@@ -148,6 +156,9 @@ fn lod_fix_keeps_mesh_draws_alpha_clipping_and_quad_masks() {
                     emit::live_quad_kills(samples[pixel]),
                     if fixed { 1 } else { 2 }
                 );
+            } else if pixel == "8a5351822b1a4929" {
+                // `wide` skips its fade. The alpha test must stay.
+                assert!(kills > usize::from(quad), "lost alpha test");
             } else if fixed {
                 assert_eq!(kills, usize::from(quad), "{pixel} quad={quad}");
                 assert_eq!(asm.matches("call void @dx.op.storeOutput").count(), 18);

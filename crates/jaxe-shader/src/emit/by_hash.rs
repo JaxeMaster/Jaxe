@@ -169,12 +169,18 @@ const ALL_FADES: &[(u64, Code)] = &[
     ),
 ];
 
+// By DexterZoo: the `wide` mode and its 69 more programs with the same
+// five-instruction fade, first used in VAPOR 18.0.21 B (24 December 2026).
+// Opt-in: a lead for hangs that remain with `all`.
+const WIDE_FADES: &[(u64, Code)] = include!("by_hash/lod_fades.rs");
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum LodFix {
     Off,
     Legacy,
     Rdna3,
     All,
+    Wide,
 }
 
 impl LodFix {
@@ -183,6 +189,7 @@ impl LodFix {
             "1" => Self::Legacy,
             "auto" | "rdna3" => Self::Rdna3,
             "all" => Self::All,
+            "wide" => Self::Wide,
             _ => Self::Off,
         }
     }
@@ -190,18 +197,20 @@ impl LodFix {
     fn for_host(self, amd_windows: bool, rdna3: bool) -> Self {
         match self {
             Self::Legacy if amd_windows => self,
-            Self::Rdna3 | Self::All if amd_windows && rdna3 => self,
+            Self::Rdna3 | Self::All | Self::Wide if amd_windows && rdna3 => self,
             _ => Self::Off,
         }
     }
 
-    fn fades(self) -> &'static [(u64, Code)] {
-        match self {
-            Self::Off => &[],
-            Self::Legacy => LOD_FADES,
-            Self::Rdna3 => RDNA3_FADES,
-            Self::All => ALL_FADES,
-        }
+    fn fades(self) -> impl Iterator<Item = &'static (u64, Code)> {
+        let (fades, wide): (&'static [_], &'static [_]) = match self {
+            Self::Off => (&[], &[]),
+            Self::Legacy => (LOD_FADES, &[]),
+            Self::Rdna3 => (RDNA3_FADES, &[]),
+            Self::All => (ALL_FADES, &[]),
+            Self::Wide => (ALL_FADES, WIDE_FADES),
+        };
+        fades.iter().chain(wide)
     }
 }
 
@@ -225,10 +234,10 @@ fn lod_fix() -> LodFix {
 
 /// The RDNA3 modes keep the cable fade and change only its raster state.
 pub fn rdna3_lod_trial() -> bool {
-    matches!(lod_fix(), LodFix::Rdna3 | LodFix::All)
+    matches!(lod_fix(), LodFix::Rdna3 | LodFix::All | LodFix::Wide)
 }
 
-fn lod_fades() -> &'static [(u64, Code)] {
+fn lod_fades() -> impl Iterator<Item = &'static (u64, Code)> {
     lod_fix().fades()
 }
 
@@ -243,6 +252,7 @@ fn lod_trials_require_amd_windows_and_the_selected_rdna3_adapter() {
         (" 1 ", Legacy, 3),
         ("rdna3", Rdna3, 4),
         ("all", All, 13),
+        (" wide ", Wide, 82),
     ] {
         assert_eq!(LodFix::parse(value), mode);
         assert_eq!(mode.for_host(false, true), Off);
@@ -250,7 +260,7 @@ fn lod_trials_require_amd_windows_and_the_selected_rdna3_adapter() {
             mode.for_host(true, false),
             if mode == Legacy { Legacy } else { Off }
         );
-        assert_eq!(mode.for_host(true, true).fades().len(), count);
+        assert_eq!(mode.for_host(true, true).fades().count(), count);
     }
 }
 
@@ -259,24 +269,43 @@ fn lod_fix_keys_only_exact_programs_on_the_selected_host() {
     let selected = |len, fnv| feed_code(&mut Feed(blake3::Hasher::new()), len, fnv);
     for amd in [false, true] {
         let prior = super::lower::TEST_HOST_AMD.replace(Some(amd));
-        for &(id, ref code) in LOD_FADES.iter().chain(ALL_FADES) {
-            let expected = lod_fades().iter().any(|(hash, _)| *hash == id);
+        for &(id, ref code) in LOD_FADES.iter().chain(ALL_FADES).chain(WIDE_FADES) {
+            let expected = lod_fades().any(|(hash, _)| *hash == id);
             assert!(!expected || (amd && !super::on_wine()));
             assert_eq!(amd_lod_fix(id), expected);
             assert_eq!(selected(code.len, code.fnv), expected);
             assert!(!selected(code.len + 4, code.fnv));
             assert!(!selected(code.len, code.fnv ^ 1));
         }
-        // Same mesh, alpha-clipped material.
+        // Same mesh, alpha-clipped material: only `wide` takes its fade.
         assert!(!amd_lod_fix(0x8a53_5182_2b1a_4929));
         assert!(!selected(5056, 0xb889_2794_add4_ae85));
         super::lower::TEST_HOST_AMD.set(prior);
     }
 }
 
+#[test]
+fn wide_lod_fades_extend_all_without_repeating_a_program_or_the_cable_fade() {
+    use std::collections::HashSet;
+    let all: Vec<_> = LodFix::All.fades().map(|(id, _)| *id).collect();
+    let wide: Vec<_> = LodFix::Wide.fades().map(|(id, _)| *id).collect();
+    assert_eq!(wide[..all.len()], all);
+    assert_eq!(wide.iter().collect::<HashSet<_>>().len(), wide.len());
+    let codes: HashSet<_> = LodFix::Wide
+        .fades()
+        .map(|(_, c)| (c.len, c.fnv))
+        .collect();
+    assert_eq!(codes.len(), wide.len());
+    assert!(!wide.contains(&0xd42a_2d8a_9d2c_954a));
+    for (id, code) in LodFix::Wide.fades() {
+        assert_eq!(code.to - code.from, 5 * 4, "{id:016x}");
+        assert!(code.from % 4 == 0 && code.to <= code.len, "{id:016x}");
+    }
+}
+
 /// Report the same selection on a translation cache hit as on a miss.
 pub fn amd_lod_fix(hash: u64) -> bool {
-    lod_fades().iter().any(|&(id, _)| id == hash)
+    lod_fades().any(|&(id, _)| id == hash)
 }
 
 fn reflection_enabled() -> bool {
@@ -308,7 +337,7 @@ fn reflection_rule_enabled(len: usize, fnv: u64) -> bool {
 
 fn code_rules_for(len: usize, fnv: u64) -> impl Iterator<Item = &'static Code> {
     CODE.iter()
-        .chain(lod_fades().iter().map(|(_, code)| code))
+        .chain(lod_fades().map(|(_, code)| code))
         .chain(if fog_enabled() { FOG_CODE } else { &[] })
         .chain(fog_fix::history(len, fnv))
         .chain(if reflection_rule_enabled(len, fnv) {
