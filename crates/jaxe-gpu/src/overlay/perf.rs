@@ -482,6 +482,26 @@ mod sampler {
         )
     }
 
+    fn neural_row(shown: &str, loaded: bool, native: Option<(String, bool)>) -> Row {
+        // The proxy DLL can load without a usable runtime or model.
+        match native {
+            Some((value, active)) => {
+                let tone = if active { Tone::Rgb(GENERATED) } else { Tone::Dim };
+                line("NEURAL RENDERING", value, tone)
+            }
+            None if shown.is_empty() => line("NEURAL RENDERING", "OFF", Tone::Dim),
+            None if !loaded => line("NEURAL RENDERING", "NOT LOADED", Tone::Dim),
+            None => {
+                let label = "AMD-NR REQUESTED";
+                if label.len() + 1 + shown.len() > COLUMNS as usize {
+                    line("NEURAL RENDERING", "REQUESTED", Tone::Dim)
+                } else {
+                    line(label, shown, Tone::Dim)
+                }
+            }
+        }
+    }
+
     /// A row of a label at the left and its value at the right.
     fn line(label: &str, value: impl Into<String>, tone: Tone) -> Row {
         Row {
@@ -1597,9 +1617,6 @@ mod sampler {
                     .unwrap_or("Other");
                 rows.push(line(jaxe_core::i18n::text("perf.gpu_profile"), profile, VALUE));
                 rows.push(line("RT", rt_line.0, rt_line.1));
-                // AMD-NR (Neural Rendering page): the launcher names what it set up (JAXE_NR_SHOWN) and the proxy DLL
-                // it put in bin (JAXE_NR_PROXY); ON only while that DLL is loaded in this process. Path tracing: the
-                // path-traced denoiser profile of its Ray Regeneration (JAXE_PT_SHOWN), so off without AMD-NR loaded.
                 let nr_shown = std::env::var("JAXE_NR_SHOWN").unwrap_or_default();
                 let nr_loaded = !nr_shown.is_empty()
                     && std::env::var("JAXE_NR_PROXY").is_ok_and(|p| {
@@ -1608,20 +1625,10 @@ mod sampler {
                         !unsafe { windows_sys::Win32::System::LibraryLoader::GetModuleHandleW(wide.as_ptr()) }
                             .is_null()
                     });
-                let nr = match (nr_shown.as_str(), nr_loaded) {
-                    ("", _) => ("OFF".to_owned(), Tone::Dim),
-                    (s, true) => (s.to_owned(), Tone::Rgb(GENERATED)),
-                    (_, false) => ("NOT LOADED".to_owned(), Tone::Dim),
-                };
-                let nr = match crate::nr::status() {
-                    Some((value, true)) => (value, Tone::Rgb(GENERATED)),
-                    Some((value, false)) => (value, Tone::Dim),
-                    None => nr,
-                };
-                rows.push(line("NEURAL RENDERING", nr.0, nr.1));
+                rows.push(neural_row(&nr_shown, nr_loaded, crate::nr::status()));
                 let pt = std::env::var("JAXE_PT_SHOWN").unwrap_or_default();
                 let pt = match pt.as_str() {
-                    "ON" | "AUTO" if nr_loaded => (pt.clone(), Tone::Rgb(GENERATED)),
+                    "ON" | "AUTO" if nr_loaded => (format!("REQUESTED {pt}"), Tone::Dim),
                     _ => ("OFF".to_owned(), Tone::Dim),
                 };
                 rows.push(line("PATH TRACING", pt.0, pt.1));
@@ -1748,6 +1755,21 @@ mod sampler {
     mod tests {
         use super::super::{ALL_ITEMS, ITEMS};
         use super::*;
+
+        #[test]
+        fn f9_proxy_requests_do_not_claim_active_neural_rendering() {
+            assert_eq!(neural_row("", false, None), line("NEURAL RENDERING", "OFF", Tone::Dim));
+            assert_eq!(neural_row("AUTO X1", false, None), line("NEURAL RENDERING", "NOT LOADED", Tone::Dim));
+            assert_eq!(neural_row("AUTO X1", true, None), line("AMD-NR REQUESTED", "AUTO X1", Tone::Dim));
+            assert_eq!(
+                neural_row("AUTO X1 + RTGI + GI + LOOK", true, None),
+                line("NEURAL RENDERING", "REQUESTED", Tone::Dim)
+            );
+            assert_eq!(
+                neural_row("AUTO X1", true, Some(("MOCHI".into(), true))),
+                line("NEURAL RENDERING", "MOCHI", Tone::Rgb(GENERATED))
+            );
+        }
 
         #[test]
         fn f9_cycles_full_compact_load_strip_transparent_counter_then_hidden() {
