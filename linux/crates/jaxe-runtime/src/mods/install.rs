@@ -323,8 +323,8 @@ fn check(dir: &Path) -> Result<(Manifest, PathBuf)> {
     if !elf {
         return Err(format!("{} is not a Linux library", library.file_name().unwrap_or_default().display()));
     }
-    match super::exports::refusal(&library) {
-        Some(why) => Err(why),
+    match super::exports::unusable(&library) {
+        Some(why) => Err(format!("{} {why}", library.file_name().unwrap_or_default().display())),
         None => Ok((manifest, library)),
     }
 }
@@ -513,15 +513,32 @@ fn switch(root: &Path, id: &str, on: bool) -> Result<()> {
 mod tests {
     use std::io::{Cursor, Write};
     use std::os::unix::fs::PermissionsExt;
+    use std::process::Command;
+    use std::sync::LazyLock;
 
     use zip::ZipWriter;
     use zip::write::SimpleFileOptions;
 
-    use crate::mods::{save_enabled_override, switched_on};
+    use crate::mods::{HostServices, InitEnv, input, save_enabled_override, switched_on};
 
     use super::*;
 
-    const LIBRARY: &[u8] = b"\x7fELF of a mod";
+    const ENTRY: &str = "_Bool jaxe_mod_entry(const void *host, void *callbacks) { return 1; }";
+
+    fn built(code: &str) -> Vec<u8> {
+        let dir = tempfile::tempdir().unwrap();
+        let (source, library) = (dir.path().join("mod.c"), dir.path().join("mod.so"));
+        fs::write(&source, code).unwrap();
+        let cc = Command::new("cc").args(["-shared", "-fPIC", "-o"]).args([&library, &source]).status();
+        assert!(cc.expect("invoke cc").success(), "{code}");
+        fs::read(library).unwrap()
+    }
+
+    /// A mod that loads and does nothing.
+    fn library() -> &'static [u8] {
+        static BUILT: LazyLock<Vec<u8>> = LazyLock::new(|| built(ENTRY));
+        &BUILT
+    }
 
     fn about(version: &str) -> String {
         format!("name = 'Lights'\nversion = '{version}'\nlibrary = 'liblights.so'\nenabled = true\n")
@@ -561,7 +578,7 @@ mod tests {
 
         fn lights(&self, folder: &str, version: &str) -> Result<Installed> {
             self.install(&[
-                (&format!("{folder}liblights.so"), LIBRARY),
+                (&format!("{folder}liblights.so"), library()),
                 (&format!("{folder}mod.toml"), about(version).as_bytes()),
                 (&format!("{folder}data/lamps.txt"), version.as_bytes()),
             ])
@@ -670,7 +687,7 @@ mod tests {
         let mods = Folder::new();
         let root = mods.root();
         fs::create_dir_all(&root).unwrap();
-        fs::write(root.join("lights.so"), LIBRARY).unwrap();
+        fs::write(root.join("lights.so"), library()).unwrap();
         assert!(mods.lights("lights/", "1.0").unwrap_err().contains("already in the mods folder"));
         remove(&root, "lights").unwrap();
         assert_eq!(mods.all(), Vec::<String>::new());
@@ -700,23 +717,23 @@ mod tests {
         let link = {
             let mut zip = ZipWriter::new(Cursor::new(Vec::new()));
             zip.start_file("lights/liblights.so", SimpleFileOptions::default()).unwrap();
-            zip.write_all(LIBRARY).unwrap();
+            zip.write_all(library()).unwrap();
             zip.add_symlink("lights/data", "/etc", SimpleFileOptions::default()).unwrap();
             zip.finish().unwrap().into_inner()
         };
         let cases: Vec<(Vec<u8>, &str)> = vec![
             (b"not a zip".to_vec(), "this is not a zip file"),
             (link, "a link"),
-            (zipped(&[("lights/liblights.so", LIBRARY), ("lights/../../evil.txt", b"")]), "outside its own folder"),
-            (zipped(&[("lights/liblights.so", LIBRARY), ("/tmp/evil.txt", b"")]), "outside its own folder"),
-            (zipped(&[("lights/liblights.so", LIBRARY), ("lights\\..\\..\\evil.txt", b"")]), "outside its own folder"),
+            (zipped(&[("lights/liblights.so", library()), ("lights/../../evil.txt", b"")]), "outside its own folder"),
+            (zipped(&[("lights/liblights.so", library()), ("/tmp/evil.txt", b"")]), "outside its own folder"),
+            (zipped(&[("lights/liblights.so", library()), ("lights\\..\\..\\evil.txt", b"")]), "outside its own folder"),
             (zipped(&[("Lights.asi", b"MZ"), ("readme.txt", b"")]), "made for Windows"),
             (zipped(&[("lights.luau", b"")]), "VISE scripts folder"),
             (zipped(&[("readme.txt", b"")]), "no Linux mod"),
             (zipped(&[("lights/mod.toml", toml), ("lights/src/lib.rs", b"")]), "ready-built"),
             (zipped(&[("lights/mod.toml", toml), ("lights/liblights.so", b"MZ of Windows")]), "not a Linux library"),
-            (zipped(&[("lights/mod.toml", newer.as_bytes()), ("lights/liblights.so", LIBRARY)]), "newer Jaxe"),
-            (zipped(&[("a/mod.toml", toml), ("a/liblights.so", LIBRARY), ("b/mod.toml", toml)]), "more than one mod"),
+            (zipped(&[("lights/mod.toml", newer.as_bytes()), ("lights/liblights.so", library())]), "newer Jaxe"),
+            (zipped(&[("a/mod.toml", toml), ("a/liblights.so", library()), ("b/mod.toml", toml)]), "more than one mod"),
         ];
         let mods = Folder::new();
         mods.lights("lights/", "1.0").unwrap();
@@ -731,7 +748,7 @@ mod tests {
 
     fn fog(folder: &str) -> Vec<(String, Vec<u8>)> {
         let toml = "name = 'Fog'\nversion = '3.0'\nlibrary = 'libfog.so'\n";
-        vec![(format!("{folder}libfog.so"), LIBRARY.to_vec()), (format!("{folder}mod.toml"), toml.into())]
+        vec![(format!("{folder}libfog.so"), library().to_vec()), (format!("{folder}mod.toml"), toml.into())]
     }
 
     fn install_all(mods: &Folder, files: &[(String, Vec<u8>)]) -> Result<Installed> {
@@ -813,14 +830,14 @@ mod tests {
         save_enabled_override(&root, "lights", true).unwrap();
         let before = contents(&mods);
         let lights = |folder: &str| {
-            vec![(format!("{folder}liblights.so"), LIBRARY.to_vec()), (format!("{folder}mod.toml"), about("2.0").into_bytes())]
+            vec![(format!("{folder}liblights.so"), library().to_vec()), (format!("{folder}mod.toml"), about("2.0").into_bytes())]
         };
-        let loose = vec![("extra/fog/libfog.so".to_owned(), LIBRARY.to_vec())];
+        let loose = vec![("extra/fog/libfog.so".to_owned(), library().to_vec())];
         for (one, other) in [
             (lights("lights/"), fog("extra/fog/")),
             (lights("extra/more/lights/"), fog("fog/")),
             (lights("lights/"), loose.clone()),
-            (vec![("lights/lights.so".to_owned(), LIBRARY.to_vec())], loose),
+            (vec![("lights/lights.so".to_owned(), library().to_vec())], loose),
         ] {
             let error = install_all(&mods, &[one, other].concat()).unwrap_err();
             assert!(error.contains("more than one mod"), "{error}");
@@ -890,11 +907,90 @@ mod tests {
         assert_eq!(contents(&mods), before);
     }
 
+    /// Whether the mod `id` is on and starts, as at a start of the title.
+    fn loads(root: &Path, id: &str) -> Result<()> {
+        let plan = discover(root);
+        let found = plan.load_order.iter().map(|&at| &plan.all[at]).find(|found| found.id == id).ok_or("it is not to be loaded")?;
+        let mut start = InitEnv::new(root, 0x10000, 0x1000, 0, HostServices::noop(), input::InputState::new());
+        let loaded = start.open(found, found.library.as_deref().unwrap())?;
+        start.finish(vec![loaded], false, |_| Ok(())).unwrap().shutdown(false);
+        Ok(())
+    }
+
+    fn lights_with(mods: &Folder, version: &str, library: &[u8]) -> Result<Installed> {
+        mods.install(&[("lights/liblights.so", library), ("lights/mod.toml", about(version).as_bytes())])
+    }
+
+    #[test]
+    fn an_update_the_loader_cannot_use_leaves_the_working_mod_its_switch_and_the_copy_before_it() {
+        let mods = Folder::new();
+        let root = mods.root();
+        lights_with(&mods, "0.9", library()).unwrap();
+        save_enabled_override(&root, "lights", true).unwrap();
+        fs::write(root.join("lights/settings.ini"), "bright").unwrap();
+        lights_with(&mods, "1.0", library()).unwrap();
+        loads(&root, "lights").unwrap();
+        let before = contents(&mods);
+
+        let mut arm = library().to_vec();
+        arm[18] = 183;
+        let half = &library()[..library().len() / 2];
+        for (library, why) in [
+            (built("int lamp(void) { return 1; }"), "no mod entry"),
+            (built("int jaxe_mod_entry;"), "no mod entry"),
+            (library()[..10].to_vec(), "cut short"),
+            (half.to_vec(), "cut short"),
+            (library()[..library().len() - 1].to_vec(), "cut short"),
+            (arm, "x86-64"),
+        ] {
+            let error = lights_with(&mods, "2.0", &library).unwrap_err();
+            assert!(error.contains(why), "{error:?} should say {why:?}");
+            assert_eq!(contents(&mods), before, "{why}");
+            assert!(switched_on(&root, "lights"));
+            assert_eq!((mods.version().as_deref(), previous(&root)[0].version.as_str()), (Some("1.0"), "0.9"));
+            loads(&root, "lights").unwrap();
+        }
+
+        let done = lights_with(&mods, "2.0", library()).unwrap();
+        assert_eq!((done.replaced.as_deref(), done.kept), (Some("1.0"), 1));
+        assert_eq!(mods.read("lights/settings.ini").as_deref(), Some("bright"));
+        assert_eq!(previous(&root)[0].version, "1.0");
+        loads(&root, "lights").unwrap();
+    }
+
+    #[test]
+    fn a_zip_with_any_entry_the_loader_takes_is_installed_and_loads() {
+        let bare = |mut library: Vec<u8>| {
+            library[40..48].fill(0);
+            library[58..64].fill(0);
+            library
+        };
+        let mods = Folder::new();
+        assert!(lights_with(&mods, "1.0", &bare(built("int lamp(void) { return 1; }"))).unwrap_err().contains("no mod entry"));
+        lights_with(&mods, "1.0", &bare(library().to_vec())).unwrap();
+        save_enabled_override(&mods.root(), "lights", true).unwrap();
+        loads(&mods.root(), "lights").unwrap();
+
+        for code in [
+            ENTRY.to_owned(),
+            ENTRY.replace("jaxe_", "other_"),
+            "_Bool jaxe_mod_v2(void) { return 1; }".to_owned(),
+            "_Bool jaxe_mod_v1(void) { return 1; }".to_owned(),
+            "_Bool other_mod_v2(void) { return 1; } _Bool other_mod_v1(void) { return 1; }".to_owned(),
+            "__asm__(\".globl jaxe_mod_entry\\njaxe_mod_entry: mov $1, %eax\\nret\");".to_owned(),
+        ] {
+            let mods = Folder::new();
+            lights_with(&mods, "1.0", &built(&code)).unwrap_or_else(|why| panic!("{code}: {why}"));
+            save_enabled_override(&mods.root(), "lights", true).unwrap();
+            loads(&mods.root(), "lights").unwrap_or_else(|why| panic!("{code}: {why}"));
+        }
+    }
+
     #[test]
     fn a_helper_program_stays_one_but_gains_no_other_mode_bit() {
         let mut zip = ZipWriter::new(Cursor::new(Vec::new()));
         zip.start_file("lights/liblights.so", SimpleFileOptions::default()).unwrap();
-        zip.write_all(LIBRARY).unwrap();
+        zip.write_all(library()).unwrap();
         zip.start_file("lights/helper", SimpleFileOptions::default().unix_permissions(0o4777)).unwrap();
         let mods = Folder::new();
         mods.install_bytes(&zip.finish().unwrap().into_inner()).unwrap();
