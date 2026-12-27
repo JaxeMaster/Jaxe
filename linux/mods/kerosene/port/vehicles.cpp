@@ -283,13 +283,14 @@ float* physicsIn(uint8_t* comp, uint32_t field, bool pair) {
 // ---- what was changed, and the car's own to put back ----
 struct Spot {
     float* at = nullptr;
-    float own = 0.f;
+    float own = 0.f, wrote = 0.f;  // the car's own, and what was last written here: a place it left isn't written again
 };
 struct Held {  // one field of one car
     Vehicle car;
     uint8_t* comp = nullptr;  // its handling component then: another one now means another car
     Kind kind = Kind::None;
     float value = 0.f;
+    bool held = true;        // false after a reset, while a place that was away then may still come back with the value set here
     int now = 0, count = 0;  // the places it is at now come first, then ones it was at before
     Spot spots[2 * kMaxWheels];
 };
@@ -325,9 +326,10 @@ int spotsOf(const Vehicle& v, uint8_t* comp, Kind kind, int i, uint32_t field, b
 }
 // The places as they are now, before anything is written to them: one it had keeps the car's own value from before, one that
 // is new (a wheel or a physics block the game replaced) gives its own. One that went and comes back is the old one only while
-// it still has the value set here. False when nothing moved, or a place can't be read (h stays as it was then).
+// it still has what was last written there. After a reset that goes for every place, as the game may write them then.
+// False when nothing moved, or a place can't be read (h stays as it was then).
 bool follow(Held& h, float* const at[], int n) {
-    bool same = n == h.now;
+    bool same = h.held && n == h.now;
     for (int k = 0; same && k < n; ++k) same = h.spots[k].at == at[k];
     if (same) return false;
     float is[kMaxWheels] = {};
@@ -340,9 +342,9 @@ bool follow(Held& h, float* const at[], int n) {
     if (!ok) return false;
     const Held was = h;
     for (int k = 0; k < n; ++k) {
-        h.spots[k] = {at[k], is[k]};
+        h.spots[k] = {at[k], is[k], is[k]};
         for (int w = 0; w < was.count; ++w)
-            if (was.spots[w].at == at[k] && (w < was.now || is[k] == was.value)) h.spots[k].own = was.spots[w].own;
+            if (was.spots[w].at == at[k] && ((h.held && w < was.now) || is[k] == was.spots[w].wrote)) h.spots[k].own = was.spots[w].own;
     }
     h.count = h.now = n;
     for (int w = 0; w < was.count && h.count < 2 * kMaxWheels; ++w)
@@ -356,6 +358,12 @@ void put(float* p, uint32_t field, float v) {
         if (field == VH_HANDLING_STEERING_LOCK) p[1] = 1.f / v;
     } __except (EXCEPTION_EXECUTE_HANDLER) {
     }
+}
+// To the places it is at now, once follow has their own: the held value, or each its own back.
+void write(Held& h, float* const at[], int n, uint32_t field, bool own) {
+    for (int k = 0; k < n; ++k)
+        for (int w = 0; w < h.now; ++w)
+            if (h.spots[w].at == at[k]) put(at[k], field, h.spots[w].wrote = own ? h.spots[w].own : h.value);
 }
 uint8_t* dataOf(uint8_t* comp) {
     __try {
@@ -399,7 +407,7 @@ void onSetMass(SafetyHookContext& c) {
 void publishMasses() {
     int n = 0;
     for (const auto& h : g_held) {
-        if (h.first.second != VH_HANDLING_MASS || n == kArchMax) continue;
+        if (h.first.second != VH_HANDLING_MASS || !h.second.held || n == kArchMax) continue;
         const uint64_t a = uint64_t(h.second.spots[0].at) - 0x4C;
         if (g_arch[n].load(std::memory_order_relaxed) != a) g_arch[n].store(~0ull, std::memory_order_release);
         g_archMass[n].store(h.second.value, std::memory_order_relaxed);
@@ -520,14 +528,14 @@ BOOL vehicleHandlingSet(Vehicle v, uint32_t field, float value) {
     const std::pair<uint8_t*, uint32_t> key{comp, field};
     auto it = g_held.find(key);
     const bool again = it != g_held.end() && it->second.car == v;
-    const int n = spotsOf(v, comp, kind, i, field, !again, at);
+    const int n = spotsOf(v, comp, kind, i, field, !again || !it->second.held, at);
     if (!n) return FALSE;
     Held h;
     if (again) h = it->second;
-    if (!follow(h, at, n) && !again) return FALSE;
-    h.car = v, h.comp = comp, h.kind = kind, h.value = value;
+    if (!follow(h, at, n) && (!again || !h.held)) return FALSE;
+    h.car = v, h.comp = comp, h.kind = kind, h.value = value, h.held = true;
+    write(h, at, n, field, false);
     g_held[key] = h;
-    for (int k = 0; k < n; ++k) put(at[k], field, value);
     if (field == VH_HANDLING_MASS) publishMasses(), hookMass();
     return TRUE;
 }
@@ -535,19 +543,21 @@ BOOL vehicleHandlingSet(Vehicle v, uint32_t field, float value) {
 void vehicleHandlingReset(Vehicle v) {
     if (!onScript()) return;
     for (auto it = g_held.begin(); it != g_held.end();) {
-        Held h = it->second;
+        Held& h = it->second;
         if (v.valid() && !(h.car == v)) { ++it; continue; }
         const uint32_t field = it->first.second;
         int i;
         const Kind kind = kindOf(field, &i);
         float* at[kMaxWheels] = {};
         // Only on the car it was: a car that's gone, or came back as another object, is left alone.
-        const int n = componentOf(h.car) == h.comp ? spotsOf(h.car, h.comp, kind, i, field, false, at) : 0;
+        const bool there = componentOf(h.car) == h.comp;
+        const int n = there ? spotsOf(h.car, h.comp, kind, i, field, false, at) : 0;
         if (n) follow(h, at, n);  // a part replaced since the last frame keeps what it has
-        for (int k = 0; k < n; ++k)
-            for (int w = 0; w < h.now; ++w)
-                if (h.spots[w].at == at[k]) put(at[k], field, h.spots[w].own);
-        it = g_held.erase(it);
+        else h.now = 0;
+        write(h, at, n, field, true);
+        h.held = false;
+        // A part that is away now is given its own when it comes back
+        it = there && h.count > h.now && (kind == Kind::Grip || kind == Kind::Physics) ? std::next(it) : g_held.erase(it);
     }
     publishMasses();
     for (auto it = g_copies.begin(); it != g_copies.end();) {
@@ -615,8 +625,12 @@ void tick() {
         if (h.kind == Kind::Grip || h.kind == Kind::Physics) {
             float* at[kMaxWheels] = {};
             const int n = spotsOf(h.car, h.comp, h.kind, 0, field, false, at);
-            if (n && follow(h, at, n)) masses |= field == VH_HANDLING_MASS;
-            for (int k = 0; k < n; ++k) put(at[k], field, h.value);
+            if (n && follow(h, at, n)) masses |= h.held && field == VH_HANDLING_MASS;
+            write(h, at, n, field, !h.held);
+            if (!h.held && h.count == h.now) {  // all are back
+                it = g_held.erase(it);
+                continue;
+            }
         }
         ++it;
     }
@@ -627,6 +641,7 @@ void tick() {
 void close() {
     if (onScript()) {
         vehicleHandlingReset(Vehicle{});
+        g_held.clear();
         for (const Vehicle& v : g_sirens)
             if (exists(v)) actAsSiren(v, false);
         g_sirens.clear();

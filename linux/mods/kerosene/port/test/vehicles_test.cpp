@@ -200,6 +200,39 @@ int main() {
         for (int w = 0; w < 4; ++w) ok &= near(wheel(1, w), 1.f);
         expect(ok, moved < 0 ? "through the undo list: grip, mass and gears come back" : moved ? "and with a wheel and the physics replaced" : "and with the first wheel replaced");
     }
+    // Set again while a wheel and the physics block are away: back again, they still get their own
+    for (int moved : {0, 2})
+        for (bool again : {false, true})
+            for (bool away : {false, true}) {  // away: they come back only after it's undone
+                make(0), make(1), memset(g_swap, 0, sizeof g_swap);
+                uint8_t* const block = g_cars[0].phys;
+                bool ok = want(a, VH_HANDLING_GRIP, .5f) && want(a, VH_HANDLING_MASS, 3000.f) && want(other, VH_HANDLING_GRIP, .7f);
+                frame();
+                put(g_spare[0], 0xB08, 1.25f), g_swap[moved] = g_spare[0];
+                memcpy(g_block, block, sizeof g_block), put(g_block, 0x22C, 1750.f), put(g_block, 0x23C, 1.f / 1750.f), put(g_cars[0].link, 0x38, g_block);
+                frame();
+                if (again) ok &= want(a, VH_HANDLING_GRIP, .75f) && want(a, VH_HANDLING_MASS, 2000.f);
+                frame();
+                const auto back = [&] { g_swap[moved] = nullptr, put(g_cars[0].link, 0x38, block), frame(), frame(); };
+                if (!away) {
+                    back();
+                    for (int w = 0; w < 4; ++w) ok &= near(wheel(0, w), again ? .75f : .5f);
+                    ok &= near(get<float>(block, 0x22C), again ? 2000.f : 3000.f);
+                }
+                ok &= undo::unsetAll(undo::kKerosene, undo::handling(a, VH_HANDLING_GRIP));
+                if (away) {
+                    ok &= near(get<float>(g_spare[0], 0xB08), 1.25f) && near(get<float>(g_block, 0x22C), 1750.f);
+                    back();
+                }
+                for (int w = 0; w < 4; ++w) ok &= near(wheel(0, w), 1.f) && near(wheel(1, w), .7f);
+                ok &= near(get<float>(block, 0x22C), 1565.f) && near(get<float>(block, 0x23C) * 1565.f, 1.f);
+                undo::unsetAll(undo::kKerosene, undo::handling(other, VH_HANDLING_GRIP));
+                frame();
+                for (int w = 0; w < 4; ++w) ok &= near(wheel(1, w), 1.f);
+                char what[120];
+                snprintf(what, sizeof what, "wheel %d and the physics away, %s, back %s it's undone: their own again", moved, again ? "set again" : "not set again", away ? "after" : "before");
+                expect(ok, what);
+            }
     puts(g_bad ? "undo_test: FAILED" : "undo_test: ok");
     fflush(stdout);
     _exit(g_bad != 0);
@@ -282,7 +315,58 @@ int main() {
     g_swap[1] = g_spare[0], kj::vehicles::tick(), g_swap[1] = g_spare[1], g_swap[3] = g_spare[0], kj::vehicles::tick(), g_swap[1] = nullptr, kj::vehicles::tick();
     vehicleHandlingReset(a);
     expect(near(grip(0), 1.f) && near(grip(1), 1.f) && near(grip(2), 1.f) && near(grip(3), 1.25f), "wheels that move and come back keep their own too");
+    // Set again while a wheel is away. What comes back is the old wheel with the grip it last got, or a new one in its place.
+    for (int first : {2, 0})
+        for (bool ticked : {true, false})
+            for (bool undo : {false, true})
+                for (bool reused : {false, true}) {
+                    make(0), make(1), memset(g_swap, 0, sizeof g_swap), put(g_spare[0], 0xB08, 1.25f);
+                    bool ok = vehicleHandlingSet(a, VH_HANDLING_GRIP, .5f) && vehicleHandlingSet(other, VH_HANDLING_GRIP, .7f);
+                    g_swap[first] = g_spare[0], kj::vehicles::tick();
+                    ok &= vehicleHandlingSet(a, VH_HANDLING_GRIP, .75f) && near(get<float>(c.wheel[first], 0xB08), .5f);
+                    if (reused) put(c.wheel[first], 0xB08, 1.1f);
+                    g_swap[first] = nullptr;
+                    if (ticked) kj::vehicles::tick(), ok &= near(grip(first), .75f);
+                    if (undo) ok &= vehicleHandlingSet(a, VH_HANDLING_GRIP, 1.f);
+                    vehicleHandlingReset(a);
+                    for (int w = 0; w < 4; ++w) ok &= near(grip(w), reused && w == first ? 1.1f : 1.f) && near(get<float>(g_cars[1].wheel[w], 0xB08), .7f);
+                    vehicleHandlingReset(other);
+                    for (int w = 0; w < 4; ++w) ok &= near(get<float>(g_cars[1].wheel[w], 0xB08), 1.f);
+                    char what[140];
+                    snprintf(what, sizeof what, "grip set again while wheel %d is away, %s back, %s, %s: its own again", first, reused ? "a new one" : "the same one", ticked ? "seen by a frame" : "not seen yet", undo ? "undone" : "reset");
+                    expect(ok, what);
+                }
+    // Reset while a wheel is away: it gets its own when it comes back, and nothing is written before or after that.
+    for (int then : {0, 1, 2}) {  // 1: a new wheel comes in its place, 2: the grip is set once more first
+        make(0), memset(g_swap, 0, sizeof g_swap), put(g_spare[0], 0xB08, 1.25f);
+        bool ok = vehicleHandlingSet(a, VH_HANDLING_GRIP, .5f);
+        g_swap[2] = g_spare[0], kj::vehicles::tick();
+        vehicleHandlingReset(a), kj::vehicles::tick();
+        ok &= near(grip(0), 1.f) && near(grip(2), 1.25f) && near(get<float>(c.wheel[2], 0xB08), .5f);
+        put(c.wheel[0], 0xB08, .9f), kj::vehicles::tick(), ok &= near(grip(0), .9f);  // the game's own change stays
+        if (then == 1) put(c.wheel[2], 0xB08, 1.1f);
+        if (then == 2) ok &= vehicleHandlingSet(a, VH_HANDLING_GRIP, .6f);
+        g_swap[2] = nullptr, kj::vehicles::tick();
+        if (then == 2) ok &= near(grip(2), .6f), vehicleHandlingReset(a);
+        ok &= near(grip(0), .9f) && near(grip(1), 1.f) && near(grip(2), then == 1 ? 1.1f : 1.f);
+        put(c.wheel[2], 0xB08, .5f), kj::vehicles::tick(), ok &= near(grip(2), .5f);  // let go for good
+        expect(ok, then == 1 ? "and a new wheel in its place keeps its own" : then ? "and set once more before that, it's still known" : "a wheel that is away during a reset gets its own when it comes back");
+    }
     memset(g_swap, 0, sizeof g_swap);
+    for (bool undo : {false, true}) {
+        make(0), make(1), memcpy(g_block, c.phys, sizeof g_block);
+        put(g_block, 0x22C, 1750.f), put(g_block, 0x23C, 1.f / 1750.f);
+        bool ok = vehicleHandlingSet(a, VH_HANDLING_MASS, 3000.f) && vehicleHandlingSet(other, VH_HANDLING_MASS, 900.f);
+        put(c.link, 0x38, g_block), kj::vehicles::tick();
+        ok &= vehicleHandlingSet(a, VH_HANDLING_MASS, 2000.f);
+        put(c.link, 0x38, c.phys), kj::vehicles::tick();
+        ok &= near(get<float>(c.phys, 0x22C), 2000.f);
+        if (undo) ok &= vehicleHandlingSet(a, VH_HANDLING_MASS, 1565.f);
+        vehicleHandlingReset(a);
+        ok &= near(get<float>(c.phys, 0x22C), 1565.f) && near(get<float>(c.phys, 0x23C) * 1565.f, 1.f) && near(get<float>(g_cars[1].phys, 0x22C), 900.f);
+        vehicleHandlingReset(other);
+        expect(ok, undo ? "and undone" : "mass set again while the physics block is away: its own mass and inverse again");
+    }
     for (bool ticked : {true, false})
         for (bool undo : {false, true}) {
             make(0), make(1), memcpy(g_block, c.phys, sizeof g_block);
