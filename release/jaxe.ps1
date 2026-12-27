@@ -502,7 +502,7 @@ $Defaults = [ordered]@{
     LensBloom = 'Native'; LensPrecision = 'Default'; LensExposure = 'Default'
     ShadowDistance = 'Auto'; ShadowCascades = 'Auto'
     GameDir = ''; ProfileRules = 'Classic'; Profile = 'Auto'; Console = 'Profile'; Resolution = 'Profile'; Upscaler = 'Profile'; UpscaleQuality = 'Profile'; Taa = 'Default'
-    FrameRate = 'Profile'; FrameGen = 'Off'; AntiLag = 'On'; CrashFix = 'Auto'; MeshGuard = 'Off'; Compile = 'Smooth'; ModMenu = 'Off'; Window = 'Borderless'
+    FrameRate = 'Profile'; FrameGen = 'Off'; AntiLag = 'On'; CrashFix = 'Auto'; MeshGuard = 'Profile'; Compile = 'Smooth'; ModMenu = 'Off'; Window = 'Borderless'
     D_full_size_glass = 'Profile'; D_full_size_water = 'Profile'
     D_texture_detail = 'Profile'; D_texture_streaming_quality = 'Profile'; D_lod_scale = 'Profile'; D_grass_lod = 'Profile'; D_small_cull_threshold = 'Profile'; DrawDistance = '100%'; CrowdDensity = '100%'; TrafficDensity = '100%'; D_directional_shadow_quality = 'Profile'; D_reflection_quality = 'Profile'; D_global_illumination_quality = 'Profile'; D_volumetrics_quality = 'Profile'; D_particle_quality = 'Profile'; D_hair_gpu_memory_budget = 'Profile'; D_rt_directional_shadows = 'Profile'; D_rt_dynamic_shadows = 'Profile'; D_motion_blur = 'Profile'; D_upscaler_sharpening = 'Profile'; D_lens_flare_intensity = 'Profile'; D_exposure = 'Profile'
     CrashReports = 'Ask'; Anisotropy = 'Game'; HdrPaperWhite = '200'; BackgroundFps = '15'; PauseFps = '60'; LoadingFps = '60'; FsrFgPacing = 'Auto'; VSync = 'Off'; FixOwnOpti = 'On'; TesterKey = ''; CheckUpdatesOnPlay = 'Off'; AutoHideHelp = 'Off'; ShowUltraPill = 'Off'; Controls = 'Auto'; Overlay = 'Off'; OverlayCorner = 'Top left'; Intro = 'Skip'; Ultrawide = 'Off'; Prompts = 'Auto'; FirstPerson = 'Off'; Hdr = 'Auto'; FsrVersion = 'Auto'; RayTracing = 'Profile'; CrashData = 'Off'; Extra = ''; Shortcut = ''; CacheDir = ''; SmoothOnce = ''; Theme = 'Red'; Language = 'English'; UiScale = 'Auto'; CrashSeen = ''; StreamBudget = 'Auto'; Vignette = 'Off'; CompileThreads = 'Auto'; WaveWidth = 'Auto'; Multiplayer = 'Off'; AddProne = 'On'; AddHustling = 'Off'; AddGarage = 'Off'; AddEmotes = 'Off'; AddContractor = 'Off'; AddProtagonist = 'Off'; AddLeonida = 'Off'; AddPandaMart = 'Off'; AddViceNet = 'Off'; AddAutoUpdate = 'Off'; DepthOfField = 'Off'; SpeckleFilter = 'Profile'; HeatHaze = 'Off'; WeatherFix = 'On'; RainFix = 'On'; Ultimate = 'On'; Mods = 'On'; ShaderOptSeen = ''; MemoryManagement = 'Auto'; Kerosene = 'Off'; DebugMode = 'Off'; Engine = 'Auto'
@@ -1844,7 +1844,11 @@ function Get-Launch($hw, $s, [switch]$ForGame, $Menus) {
         $e.JAXE_RX6000_GLASS_OPT = 'both'
     }
 
-    if ($s.MeshGuard -eq 'On' -or ($s.MeshGuard -eq 'Auto' -and (Test-MeshGuardGpu $hw))) {
+    if ($s.MeshGuard -eq 'Profile') {
+        # Limit the default to the two affected models on the current engine.
+        $e.JAXE_GUARD_MESH_INDIRECT = if (!$oldEngine -and $hw.IsAMD -and
+            $hw.Gpu -match '\bRX\s*7900\s*XTX?\b') { 'reported' } else { 0 }
+    } elseif ($s.MeshGuard -eq 'On' -or ($s.MeshGuard -eq 'Auto' -and (Test-MeshGuardGpu $hw))) {
         $e.JAXE_GUARD_MESH_INDIRECT = 1
     } elseif ($s.MeshGuard -eq 'Off') {
         $e.JAXE_GUARD_MESH_INDIRECT = 0
@@ -7873,7 +7877,7 @@ $help = @{
     FrameGen       = "Extra generated frames between the game's own: smoother motion, not faster game speed or input. Use only from about 40 real fps up; below that it smears.`nFSR 2x / XeSS 2x: any card. XeSS 3x / 4x: Intel Arc only (other cards get 2x). XeSS 3x / 4x (OptiScaler): any card via OptiFG -> XeFG with XeLL low latency (Home opens menu). XeSS 5x / 6x (AMD-NR): up to 6x Multi-Frame Generation via AMD-NR (3zwr1/AMD-NR---OptiScaler; downloaded on demand). ANR 2x / 3x / 4x (OptiScaler): Apex Neural Rendering FG, downloaded on demand, any card. Selecting ANR uses standalone OptiScaler and skips AMD-NR Suite for that launch.`nTurns FSR on if the upscaler is Game. Turns Anti-Lag 2 off."
     AntiLag        = "AMD Radeon Anti-Lag 2: less delay between your input and the picture.`nAMD cards with a 2024 or newer driver only (RX 6000 and up). Works with Frame generation Off or FSR 2x (for a steady 60 shown: frame rate '30 game, 60 shown' with Frame generation FSR 2x); not with XeSS, ANR or OptiScaler frame generation."
     Engine         = "Which jaxe engine runs the game.`nAuto: the newest engine on every card; on RX 6000 it uses the RX 6000 shader set (downloaded once). If your RX 6000 card crashes on it, pick RX 6000 build (the engine of 2026.12.12.2). Newest: the latest engine on any card. RX 6000 build: the older engine on any card. The RX 6000 build has its own shader cache, so the first start after a change prepares shaders again. The ultrawide output needs Newest, and the Benchmark button always runs Newest."
-    MeshGuard      = "Experimental. Checks indirect mesh dispatch arguments on the GPU. Auto enables this on RX 6700M, 6700 XT, 7900 XT and 7900 XTX. Off by default: a tester lost about half the frame rate with it; turn it on only if your card hangs."
+    MeshGuard      = "Profile checks three reported mesh and pixel shader pairs on RX 7900 XT and XTX. Auto checks all pairs on RX 6700M, 6700 XT, 7900 XT and XTX. On checks all pairs on any GPU. Full checks can reduce FPS substantially. Choose Off to disable."
     CrashFix       = "Fix for AMD cards that crash with 'device removed' a few seconds into the world (RX 6000 mostly; also helped an RX 9000 at the gun shop).`nAuto: on for RX 6000. On: every AMD card: pick it if the game crashes at the gun shop, diving or the shooting range (it can make shadows flicker on RX 9000). The first start after a change rebuilds shaders. Off: only if it causes problems. No effect on NVIDIA or Intel."
     CompileThreads = "Controls CPU threads for both Compile Shaders and Play. Auto adapts to your CPU and GPU. Max uses up to 32 threads, Fewer about half your CPU threads and Few about a quarter.`nMemory and driver limits still apply. If compilation crashes, try Few."
     ShaderOptimizer = "On every GPU, Auto and Combined apply PLACE followed by Split Joins to the screen probe lighting shader. Original disables both passes."
@@ -9528,7 +9532,7 @@ function Show-SwitchesGuide {
         ,@('JAXE_DSTORAGE_CACHE_GB', '64', 'BCPack cache limit in GiB. Lowering it leaves existing entries intact.')
         ,@('JAXE_KEEP_MIN_FREE_MB', '8192', 'Free space to keep on the cache drive in MiB, minimum 2048. New cache writes pause when space runs low.')
         ,@('JAXE_MESH_COUNTS', 'exact', 'AMD crash fix, part 2: mesh programs declare the counts they really write.')
-        ,@('JAXE_GUARD_MESH_INDIRECT', '1', 'Experimental. Checks indirect mesh dispatch arguments on the GPU. Auto enables this on RX 6700M, 6700 XT, 7900 XT and 7900 XTX. May reduce performance or hide geometry.')
+        ,@('JAXE_GUARD_MESH_INDIRECT', '1', 'Use reported for three shader pairs (default on RX 7900 XT and XTX), 1 for full checks or 0 to disable. Checks may reduce performance or hide geometry.')
         ,@('JAXE_CABLE_BARRIER', '1', 'Experimental. Synchronizes power line draws to investigate GPU hangs. May lower FPS. Off by default.')
         ,@('JAXE_OWNED_SLAB', '1', 'Disables placing GPU-owned copies into shared heaps to prevent world-load GPU hangs on AMD RX 7000 (RDNA 3) cards.')
         ,@('JAXE_D3D12_DRED', '1', 'Crash data: records GPU crash details. Costs frame rate (about 13 % measured elsewhere); use only to catch a crash.')
@@ -11027,7 +11031,7 @@ Add-Choice $sec 'GPU upload headroom' 'UploadReserve' @('Off', '512 MB', '1024 M
 Add-Choice $sec 'Memory management' 'MemoryManagement' @('Auto', 'Off')
 Add-Choice $sec 'Streaming memory' 'StreamBudget' (@('Auto') + (16..60 | ForEach-Object { "$($_ * 100) MB" }) + @("Game's own (6236 MB)"))
 Add-Choice $sec 'AMD crash fix' 'CrashFix' @('Auto', 'On (all AMD cards)', 'Off')
-Add-Choice $sec 'Indirect mesh dispatch guard' 'MeshGuard' @('Auto', 'On', 'Off')
+Add-Choice $sec 'Indirect mesh dispatch guard' 'MeshGuard' @('Profile', 'Auto', 'On', 'Off')
 Add-Choice $sec 'Engine' 'Engine' @('Auto', 'Newest', 'RX 6000 build')
 
 $pDe = New-UiPage 'Detail' "The game's own graphics settings, over the profile ('Profile' keeps the profile's)." 'E790' $true

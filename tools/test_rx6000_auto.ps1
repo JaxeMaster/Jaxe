@@ -604,6 +604,37 @@ try {
     $map = (Get-Launch $hw $Defaults -ForGame).Env
     if ($map.JAXE_PROBE_OPT -cne 'place' -or $map.JAXE_SPLIT_JOINS -ne '1') { throw 'Probe overrides lost priority' }
     $Defaults.Extra = ''
+    & {
+        $script:Ini = Join-Path $Bin 'guard.ini'
+        function Set-Title { $true }
+        $device = $hw.Clone()
+        $device.Gpu = 'AMD Radeon RX 7900 XT'
+        $device.Gen = 'RDNA3'
+        $prefs = [ordered]@{}
+        foreach ($k in $Defaults.Keys) { $prefs[$k] = $Defaults[$k] }
+        $prefs.GameDir = $Bin
+        foreach ($case in @('Off','0'), @('On','1'), @('Auto','1'), @('Profile','reported')) {
+            $prefs.MeshGuard = $case[0]
+            Save-Settings $prefs
+            $saved = Load-Settings
+            $actual = (Get-Launch $device $saved -ForGame).Env.JAXE_GUARD_MESH_INDIRECT
+            if ($saved.MeshGuard -ne $case[0] -or "$actual" -cne $case[1]) { throw "Saved mesh guard failed for $case" }
+        }
+        $saved.Extra = 'JAXE_GUARD_MESH_INDIRECT=0'
+        if ((Get-Launch $device $saved -ForGame).Env.JAXE_GUARD_MESH_INDIRECT -ne '0') { throw 'Profile overrode Extra' }
+    }
+
+    # Exercise the shipped profile before the explicit full-guard cases below.
+    foreach ($card in '7900 XT','7900 XTX','7900XT','7900 GRE','7800 XT','9070 XT','6700 XT') {
+        $device = $hw.Clone()
+        $device.Gpu = "AMD Radeon RX $card"
+        $device.Gen = Get-GpuGeneration $device.Gpu
+        $expected = if ($card -in '7900 XT','7900 XTX','7900XT') { 'reported' } else { '0' }
+        foreach ($game in $false, $true) {
+            $selected = (Get-Launch $device $Defaults -ForGame:$game).Env.JAXE_GUARD_MESH_INDIRECT
+            if ("$selected" -cne $expected) { throw "Mesh guard on $card expected $expected got $selected" }
+        }
+    }
     foreach ($card in '6700M','6700 XT') {
         $hw.Gpu = "AMD Radeon RX $card"
         $hw.VramGB = if ($card -eq '6700M') { 10 } else { 12 }
@@ -668,6 +699,6 @@ try {
         ($launch.Cmd -join ' ') -notmatch '--card-budget 9216') { throw 'Extra lost priority' }
     'RX 6000 launch, test profile and rollback checks passed'
 } finally {
-    foreach ($file in $shader,$shaders,$ExeRx6000,$Rx6000Stamp) { if (Test-Path -LiteralPath $file) {Remove-Item -LiteralPath $file} }
+    foreach ($file in $shader,$shaders,$ExeRx6000,$Rx6000Stamp,(Join-Path $Bin 'guard.ini')) { if (Test-Path -LiteralPath $file) {Remove-Item -LiteralPath $file} }
     Remove-Item -LiteralPath $Bin
 }
