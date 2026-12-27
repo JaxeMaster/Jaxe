@@ -1909,6 +1909,12 @@ fn submitting(phase: u64, lists: usize) {
 /// What the submitting thread is doing now and for how long (the stall
 /// observer's report, `crate::stall::say`).
 pub(crate) fn submitting_now() -> String {
+    // Match the stack dump by thread ID. The last graphics operation may
+    // have run on another thread. These counters are sampled independently.
+    let (started, finished) = submissions();
+    let Some(thread) = crate::overlay::threads::last_submitter() else {
+        return format!("no submission recorded, submissions started {started} finished {finished}");
+    };
     let phase = match SUBMITTING[0].load(Ordering::Relaxed) {
         0 => "between submissions",
         1 => "preparing a submission",
@@ -1916,10 +1922,37 @@ pub(crate) fn submitting_now() -> String {
         _ => "copying back what a submission wrote",
     };
     format!(
-        "the submitting thread is {phase} (of {} lists) for {:.1} ms",
+        "the submitting thread is {phase} (of {} lists) for {:.1} ms, last submitter thread {thread}, submissions started {started} finished {finished}",
         SUBMITTING[1].load(Ordering::Relaxed),
         now_us().saturating_sub(SUBMITTING[2].load(Ordering::Relaxed)) as f64 / 1000.0
     )
+}
+
+#[test]
+#[ignore = "isolated process with an empty JAXE_DATA_DIR for stalls.log"]
+fn stall_file_identifies_last_submitter_after_return_to_idle() {
+    let path = std::path::PathBuf::from(std::env::var_os("JAXE_DATA_DIR").unwrap()).join("stalls.log");
+    assert!(!path.exists());
+    crate::stall::say("before first submission");
+    let id = std::thread::spawn(|| {
+        submitting(1, 3);
+        crate::stall::say("active submission");
+        submitting(0, 0);
+        thread_id()
+    })
+    .join()
+    .unwrap();
+    crate::stall::say("empty relay");
+    let log = std::fs::read_to_string(path).unwrap();
+    let (before, idle) = log.split_once("stall: empty relay").unwrap();
+    let (before, active) = before.split_once("stall: active submission").unwrap();
+    assert!(active.contains("preparing a submission (of 3 lists)"));
+    assert!(active.contains(&format!("last submitter thread {id},")));
+    assert!(idle.contains(&format!("last submitter thread {id},")), "{idle}");
+    assert!(idle.contains("between submissions (of 0 lists)"));
+    assert!(idle.contains("submissions started 0 finished 0"));
+    assert!(before.contains("no submission recorded"));
+    assert!(!before.contains("between submissions"));
 }
 
 /// What was going on when the host device went: whether a submission was
