@@ -32,7 +32,8 @@ function Invoke-TestLap([bool]$Balanced, [int]$Fps, [int]$Low, [string]$Ending =
     }
     if ($Ending -in 'cut', 'legacy', 'cleanup', 'oldlens') { $lines += 'fly: finished unix=125.0' }
     $lines | Set-Content -LiteralPath (Join-Path $dir 'tp-log.txt')
-    $done = if ($Ending -eq 'cleanup') { 'STOP: camera release failed' } else { 'drive benchmark done' }
+    if ($Ending -eq 'timeout') { [IO.File]::WriteAllText((Join-Path $Dir 'tp-log.txt'), 'STOP: the world was not reached in 600 s') }
+    $done = if ($Ending -eq 'timeout') { 'STOP: the world was not reached in 600 s' } elseif ($Ending -eq 'cleanup') { 'STOP: camera release failed' } else { 'drive benchmark done' }
     $done | Set-Content -LiteralPath $launch.Env.JAXE_DRIVE_DONE
     $rows = foreach ($second in 100..125) {
         $value = if ($second -lt 105) { 1 } elseif ($second -eq 105) { $Low } else { $Fps }
@@ -55,6 +56,10 @@ function Invoke-TestLap([bool]$Balanced, [int]$Fps, [int]$Low, [string]$Ending =
         $result = Get-Content -LiteralPath (Join-Path $dir 'result.txt') -Raw
         $expected = switch ($Ending) { 'legacy' { '21%' } 'oldlens' { 'N/A' } default { '80%' } }
         if (!$result.Contains("process CPU $expected")) { throw "Expected CPU $expected in $result" }
+    }
+    if ($Ending -eq 'timeout') {
+        $result = Get-Content (Join-Path $Dir 'result.txt') -Raw
+        if ($result -notmatch 'world was not reached in 600 s' -or $result -match 'camera check|avg [0-9]|perf log|never started') { throw 'Wrong timeout result' }
     }
     if ($Ending -in 'cut', 'cleanup') {
         $result = Get-Content -LiteralPath (Join-Path $dir 'result.txt') -Raw
@@ -102,6 +107,7 @@ try {
     Invoke-TestLap $true 60 40 'missing'
     Invoke-TestLap $true 60 40 'cut'
     Invoke-TestLap $true 60 40 'cleanup'
+    Invoke-TestLap $true 60 40 'timeout'
     Invoke-TestLap $true 60 40 'legacy'
     Invoke-TestLap $true 60 40 'oldlens'
     if (Test-Path -LiteralPath $state) { throw 'Failed, respawn or legacy camera run counted' }

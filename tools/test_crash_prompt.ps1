@@ -404,6 +404,22 @@ try {
     $image = 'jaxe-image-b99f876b74d4a77f.dll'
     $breakpoint = "jaxe: unhandled exception 0x80000003 at $image+0x4dcbc9d"
     $access = 'jaxe: unhandled exception 0xc0000005 at jaxe.exe+0x45 (write 0xdead)'
+    $timeout = 'drive bench: the done file is written (STOP: the world was not reached in 600 s)'
+    Reset-Case @()
+    [IO.File]::WriteAllText($log, $timeout)
+    $script:playProcess = [pscustomobject]@{HasExited=$true;ExitCode=-1;JaxeRunLog=$log;StartTime=(Get-Date).AddSeconds(-1)}
+    1..5 | ForEach-Object { Update-GameRunning }
+    if ($dialogs.Count -or $s.CrashSeen) { throw 'Benchmark timeout prompted for a crash' }
+    foreach ($case in @(
+        @{ Code=-1; Tail="$timeout`njaxe: panic on thread main" }
+        @{ Code=-1073741819; Tail=$timeout }
+    )) {
+        Reset-Case @('Cancel')
+        [IO.File]::WriteAllText($log, $case.Tail)
+        $script:playProcess = [pscustomobject]@{HasExited=$true;ExitCode=$case.Code;JaxeRunLog=$log;StartTime=(Get-Date).AddSeconds(-1)}
+        1..5 | ForEach-Object { Update-GameRunning }
+        Check-Case 'YesNoCancel' 0 0
+    }
     foreach ($case in @(
         @{ Code=-1073741571; Tail='jaxe: unhandled exception 0xc00000fd at jaxe.exe+0x70'; Site='jaxe.exe+0x70'; Mode='Ask' }
         @{ Code=-1073741571; Tail='jaxe: first-chance exception 0xc00000fd at jaxe.exe+0x70'; Mode='Ask' }

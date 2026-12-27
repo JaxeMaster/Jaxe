@@ -13636,6 +13636,12 @@ function Invoke-CrashCheck($check) {
     if ($diagnosis) { $fatal = $true }
     $clean = $tail -match 'title: suspending \((window closed|quit)'
     $freshTitleCrash = $check.Started -and $last -and $last.Name -like '*.crash.log' -and $last.LastWriteTimeUtc -ge $check.Started.ToUniversalTime()
+    # bench-watch terminates the child after the drive writes its stop
+    # marker. Only accept that exit for the same run without crash evidence.
+    if (!$check.Startup -and $check.Code -eq -1 -and !$fatal -and !$last -and
+        $tail -match 'drive bench: the done file is written \(STOP: the world was not reached in \d+ s\)') {
+        Write-CrashDecision "skip: benchmark timed out before world entry, exit $code"; return
+    }
     if (!$fatal -and !$freshTitleCrash -and $clean -and (!$last -or $last.LastWriteTimeUtc -le $run.LastWriteTimeUtc) -and
         (!$abnormal -or $check.Code -in -1,1,-1073741510)) {
         Write-CrashDecision "skip: normal quit, exit $code"; return

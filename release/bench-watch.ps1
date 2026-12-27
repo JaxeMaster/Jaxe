@@ -51,9 +51,15 @@ if ($detached) {
     $validView = $validView -and $checks.Count -eq 1 -and $checks[0] -match 'mismatches=0\s*$' -and
         (Test-Path -LiteralPath $done) -and ([string](Get-Content -LiteralPath $done -Raw)).Trim() -eq 'drive benchmark done'
 }
-if (!$validView) { $out += 'Unscored drive. The camera check failed or was missing.' }
+$reason = if (Test-Path -LiteralPath $done) { ([string](Get-Content -LiteralPath $done -Raw)).Trim() }
+$timedOut = !$start -and $reason -match '^STOP: the world was not reached in (\d+) s$'
+if ($timedOut) {
+    $out += "Unscored drive. The world was not reached in $($Matches[1]) s."
+}
+elseif (!$validView) { $out += 'Unscored drive. The camera check failed or was missing.' }
 if ($camera.Count) { $out += $camera[-1] }
-if (-not $csv) { $out += 'No perf log (logs\perf-*.csv): the exe was built without the bench feature.' }
+if ($timedOut) { $out += 'See tp-log.txt and the run log for loading details.' }
+elseif (-not $csv) { $out += 'No perf log (logs\perf-*.csv): the exe was built without the bench feature.' }
 elseif ($detached -and !$validView) { $out += 'Discard this lap and check tp-log.txt.' }
 elseif (-not $start) { $out += "The fly never started (see $tp and the run log)." }
 else {
@@ -88,7 +94,7 @@ else {
         }
     }
 }
-$out += "perf log: $($csv.FullName)"
+if (!$timedOut) { $out += "perf log: $($csv.FullName)" }
 $out | Set-Content -LiteralPath (Join-Path $Dir 'result.txt') -Encoding UTF8
 if (-not $Quiet) {
     Add-Type -AssemblyName PresentationFramework
