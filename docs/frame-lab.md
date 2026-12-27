@@ -6,6 +6,8 @@ The gameplay HUD stays unchanged. Frame diagnostics use the existing log, captur
 
 ## Reading a slow frame
 
+Automatic tracing also captures the first continuous second of 50 to under 100 ms intervals outside the hitch cooldown. This adds at most one window per trace with up to eight preceding samples and three following samples. It leaves the next hitch and manual mark eligible. The intervals alone cannot identify a bottleneck or rule out an intentional frame cap.
+
 The default sampled GPU report now separates RT vertex unpack, instance translation, BLAS builds, BLAS refits, TLAS builds and TLAS updates. Search for `RT GPU time`. Each figure is the sum of timestamps in the sampled lists on one queue. Sampling picks a varying frame in each block of 16. A missing stage means there was no recorded interval for it. It does not imply zero cost.
 
 Search for `hitch attribution` to see the dominant signal, the busiest submission phase and time spent in locks, blocking, texture submission, synchronization, queue and frame waits, residency, and estimated GPU busy time. The existing `streaming` signal uses time spent waiting for residency. The surrounding `frame trace` rows include storage worker time and bytes. Workers overlap, so adding every value exaggerates frame time. Ties and weak signals stay unexplained.

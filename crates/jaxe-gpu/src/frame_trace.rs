@@ -221,6 +221,7 @@ struct Window {
     recent: VecDeque<Sample>,
     mark: u32,
     cooldown_us: u32,
+    slow_us: u32,
     remaining: u8,
 }
 
@@ -230,6 +231,7 @@ impl Window {
             recent: VecDeque::with_capacity(BEFORE),
             mark,
             cooldown_us: 0,
+            slow_us: 0,
             remaining: 0,
         }
     }
@@ -239,11 +241,26 @@ impl Window {
         let marked = self.mark != sample.mark;
         self.mark = sample.mark;
         let non_ok = sample.delta[4];
-        if marked
+        let event = marked
             || (self.cooldown_us == 0
-                && (sample.spike || sample.interval >= 100_000 || non_ok != 0))
-        {
-            self.cooldown_us = 5_000_000;
+                && (sample.spike || sample.interval >= 100_000 || non_ok != 0));
+
+        // One sample window per trace for consistently low FPS without a
+        // hitch. Do not spend the real hitch budget on this extra capture.
+        const CAPTURED: u32 = 1_000_000;
+        let mut slow = false;
+        if self.slow_us < CAPTURED {
+            if self.cooldown_us == 0 && !event && (50_000..100_000).contains(&sample.interval) {
+                self.slow_us += sample.interval;
+                slow = self.slow_us >= CAPTURED;
+            } else {
+                self.slow_us = 0;
+            }
+        }
+        if event || slow {
+            if event {
+                self.cooldown_us = 5_000_000;
+            }
             self.remaining = 3;
             for prior in self.recent.drain(..) {
                 emit(prior);
@@ -442,6 +459,24 @@ mod tests {
                 _ => {}
             }
         }
+    }
+
+    #[test]
+    fn steady_low_fps_captures_once_without_masking_a_real_hitch() {
+        let mut window = Window::new(0);
+        let mut frames = Vec::new();
+        for frame in 1..=201 {
+            let interval = match frame {
+                1..=30 => 33_333,
+                31..=42 => 66_667,
+                43 => 16_666,
+                201 => 100_000,
+                _ => 66_667,
+            };
+            window.record(Sample { frame, interval, ..Sample::default() }, |s| frames.push(s.frame));
+        }
+        // Fifteen consecutive intervals at 15 FPS, eight prior and three following.
+        assert_eq!(frames, (50..=61).chain(193..=201).collect::<Vec<_>>());
     }
 
     #[test]
