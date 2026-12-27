@@ -13671,6 +13671,22 @@ function Invoke-CrashCheck($check) {
             Checked = $false
         }
     }
+    # Keep the terminal signature local to the prompt. Never use a first-chance
+    # address, a different exit, or a filename from an unrelated session.
+    $exitDetail = if ($abnormal) { "Exit code $code" } else { '' }
+    if ($run -and $run.Name -match '^run-[0-9]{8}-[0-9]{6}\.log\.err$' -and
+        ($check.Path -or $check.Started -or ($check.Startup -and $fatal))) {
+        $exceptions = [regex]::Matches([string]$tail, '(?im)^jaxe: unhandled exception\b[^\r\n]*')
+        $signature = '^jaxe: unhandled exception (0x80000003|0xc0000005|0xc00000fd) at ([a-z0-9_.-]{1,100}\.(?:dll|exe)\+0x[0-9a-f]{1,16}|0x[0-9a-f]{1,16})(?=\s|$)'
+        if ($exceptions.Count -and $exceptions[$exceptions.Count - 1].Value -match $signature -and
+            (!$abnormal -or $Matches[1] -eq $code)) {
+            if (!$abnormal) { $exitDetail = $Matches[1] }
+            $exitDetail += "  $($Matches[2])"
+        }
+        if ($code -in '0x80000003','0xC0000005','0xC00000FD' -or (!$abnormal -and $exitDetail)) {
+            $exitDetail += "`n$($run.Name)"
+        }
+    }
     $reason = if ($fatal) { 'fatal log' } elseif ($last) { 'crash record' } else { 'abnormal exit' }
     Write-CrashDecision "detected: $reason, exit $code, attempt $($check.Attempts)"
     # Discord shows Crashed (with a timer from now) until the next game starts.
@@ -13688,11 +13704,12 @@ function Invoke-CrashCheck($check) {
         $text = TL 'msg.crashSend' "The game closed unexpectedly.`n`nSend a crash report to the developers? It includes PC details and, when available, recent logs and settings. These can show your mission and location. User and PC names and network addresses are removed."
         if ($check.BeforeUtc) { $text = "An earlier game session closed unexpectedly.`n`n" + ($text -split "`n`n", 2)[-1] }
         if ($diagnosis) { $text = "$diagnosis`n`n$text" }
-        if ($abnormal) { $text += "`n`nExit code $code" }
+        if ($exitDetail) { $text += "`n`n$exitDetail" }
         $a = Show-Msg $text 'YesNoCancel' 'Question' @{ Yes=(TL 'ui.btn.sendReport' 'Send report'); No=(TL 'ui.btn.saveLogs' 'Save logs') } $option
         if ($a -notin 'Yes','No','Cancel') { throw 'Crash dialog returned no answer' }
     } else {
         $heading = if ($diagnosis) { $diagnosis } else { 'The game closed unexpectedly.' }
+        if ($exitDetail) { $heading += "`n`n$exitDetail" }
         $save = Show-Msg "$heading`n`nSave logs to your desktop for a bug report?" 'YesNo' 'Question' @{Yes=(TL 'ui.btn.saveLogs' 'Save logs');No=(TL 'ui.btn.Cancel' 'Cancel')} $option
         if ($save -notin 'Yes','No') { throw 'Save dialog returned no answer' }
         $a = if ($save -eq 'Yes') { 'Save' } else { 'Cancel' }

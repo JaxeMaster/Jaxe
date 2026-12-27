@@ -742,6 +742,24 @@ fn access_violation_detail(
     format!(" ({kind} {:#x}: {})", p[1], memory_at(p[1]))
 }
 
+// These register meanings are specific to this title image and instruction.
+// Avoid dereferencing title memory from the exception filter.
+fn title_breakpoint(location: &str, context: &CONTEXT) -> Option<String> {
+    let offset = location.strip_prefix("jaxe-image-b99f876b74d4a77f.dll+")?;
+    match offset {
+        "0x4dcbc9d" if (context.Rbx as u32) < context.Rsi as u32 => Some(format!(
+            "title: buffer append exceeds remaining capacity (requested_bytes={}, remaining_bytes={})",
+            context.Rsi as u32, context.Rbx as u32
+        )),
+        "0x4da6315" if context.R9 == 0 => Some("title: empty address range table".into()),
+        "0x4da6315" if context.R9 == context.Rax && context.R9 <= 510 => Some(format!(
+            "title: address outside all ranges (ranges_checked={})",
+            context.R9
+        )),
+        _ => None,
+    }
+}
+
 /// # Safety
 /// See [`report_unhandled`].
 unsafe fn report(what: &str, info: *const EXCEPTION_POINTERS, to_file: bool) {
@@ -790,11 +808,17 @@ unsafe fn report(what: &str, info: *const EXCEPTION_POINTERS, to_file: bool) {
         text.push_str(&l);
         text.push('\n');
     };
+    let location = locate(at);
     line(format!(
-        "jaxe: {what} {:#010x} at {}{detail}",
-        code as u32,
-        locate(at)
+        "jaxe: {what} {:#010x} at {location}{detail}",
+        code as u32
     ));
+    if to_file
+        && code == EXCEPTION_BREAKPOINT
+        && let Some(reason) = title_breakpoint(&location, context)
+    {
+        line(reason);
+    }
     line(format!(
         "  rax {:#x} rbx {:#x} rcx {:#x} rdx {:#x} rsi {:#x} rdi {:#x} rsp {:#x} rbp {:#x}",
         context.Rax,
@@ -1099,6 +1123,27 @@ mod tests {
                 .cast::<u32>()
                 .write_unaligned(value);
         }
+    }
+
+    #[test]
+    fn title_breakpoints_distinguish_buffer_capacity_and_range_lookup() {
+        let append = "jaxe-image-b99f876b74d4a77f.dll+0x4dcbc9d";
+        let lookup = "jaxe-image-b99f876b74d4a77f.dll+0x4da6315";
+        // SAFETY: integer register values only. No pointers are followed.
+        let mut context: CONTEXT = unsafe { std::mem::zeroed() };
+        context.Rbx = 64;
+        context.Rsi = 72;
+        assert!(title_breakpoint(append, &context)
+            .unwrap()
+            .contains("requested_bytes=72, remaining_bytes=64"));
+        assert!(title_breakpoint(&append.replace("b99f", "b99e"), &context).is_none());
+        context.Rsi = 64;
+        assert!(title_breakpoint(append, &context).is_none());
+        assert!(title_breakpoint(lookup, &context).unwrap().contains("empty"));
+        context.R9 = 3;
+        assert!(title_breakpoint(lookup, &context).is_none());
+        context.Rax = 3;
+        assert!(title_breakpoint(lookup, &context).unwrap().contains("ranges_checked=3"));
     }
 
     #[test]

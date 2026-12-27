@@ -400,6 +400,32 @@ try {
     Ask-CrashUpload
     Check-Case 'YesNoCancel' 0 0
 
+    # Show only this exit's terminal signature and log basename.
+    $image = 'jaxe-image-b99f876b74d4a77f.dll'
+    $breakpoint = "jaxe: unhandled exception 0x80000003 at $image+0x4dcbc9d"
+    $access = 'jaxe: unhandled exception 0xc0000005 at jaxe.exe+0x45 (write 0xdead)'
+    foreach ($case in @(
+        @{ Code=-1073741571; Tail='jaxe: unhandled exception 0xc00000fd at jaxe.exe+0x70'; Site='jaxe.exe+0x70'; Mode='Ask' }
+        @{ Code=-1073741571; Tail='jaxe: first-chance exception 0xc00000fd at jaxe.exe+0x70'; Mode='Ask' }
+        @{ Code=-2147483645; Tail=$breakpoint; Site="$image+0x4dcbc9d"; Mode='Ask' },
+        @{ Code=-1073741819; Tail=$access; Site='jaxe.exe+0x45'; Mode='Never' },
+        @{ Code=-1073741819; Tail=$breakpoint; Mode='Ask' },
+        @{ Code=-2147483645; Tail="$breakpoint`n$access"; Mode='Ask' },
+        @{ Code=-2147483645; Tail=$breakpoint.Replace('unhandled','first-chance'); Mode='Ask' },
+        @{ Code=-2147483645; Tail=$breakpoint.Replace($image,'C:\Users\Private\bad.dll'); Mode='Ask' }
+    )) {
+        $never = $case.Mode -eq 'Never'
+        if ($never) { Reset-Case @('No') } else { Reset-Case @('Cancel') }
+        $s.CrashReports = $case.Mode
+        [IO.File]::WriteAllText($log, $case.Tail)
+        $script:playProcess = [pscustomobject]@{HasExited=$true;ExitCode=$case.Code;JaxeRunLog=$log;StartTime=(Get-Date).AddSeconds(-1)}
+        1..5 | ForEach-Object { Update-GameRunning }
+        if ($never) { Check-Case 'YesNo' 0 0 } else { Check-Case 'YesNoCancel' 0 0 }
+        if (!$lastText.Contains([IO.Path]::GetFileName($log)) -or !$lastText.Contains(('0x{0:X8}' -f $case.Code)) -or
+            ($case.Site -and !$lastText.Contains($case.Site)) -or (!$case.Site -and $lastText.Contains('+0x')) -or
+            $lastText.Contains($Root) -or $lastText -match 'Private|0xdead') { throw "Wrong exception details: $lastText" }
+    }
+
     # Keep a process handle alive the way the launcher must on Windows PowerShell.
     Reset-Case @('Cancel')
     $code = "[Console]::Error.WriteLine('jaxe: first-chance exception 0xc0000005'); [Environment]::Exit(-1073741819)"
