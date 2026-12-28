@@ -13,6 +13,7 @@
 #include <chrono>
 #include <ctime>
 #include <dirent.h>
+#include <dlfcn.h>
 #include <map>
 #include <mutex>
 #include <sys/mman.h>
@@ -151,6 +152,37 @@ BOOL QueryPerformanceCounter(LARGE_INTEGER* c) {
     return TRUE;
 }
 ULONGLONG GetTickCount64() { return nowMs(); }
+HANDLE CreateThread(void*, size_t, LPTHREAD_START_ROUTINE fn, void* arg, DWORD, DWORD*) {
+    try {
+        std::thread(fn, arg).detach();
+        return reinterpret_cast<HANDLE>(1);
+    } catch (...) {
+        return nullptr;
+    }
+}
+BOOL GetModuleHandleExW(DWORD flags, LPCWSTR at, HMODULE* out) {
+    Dl_info i{};
+    *out = nullptr;
+    if (!(flags & GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS) || !dladdr(at, &i)) return FALSE;
+    *out = i.dli_fbase;
+    return TRUE;
+}
+DWORD GetModuleFileNameA(HMODULE m, char* b, DWORD n) {
+    Dl_info i{};
+    if (!n || !dladdr(m, &i) || !i.dli_fname) return 0;
+    return DWORD(std::min(size_t(snprintf(b, n, "%s", i.dli_fname)), size_t(n - 1)));
+}
+void GetLocalTime(SYSTEMTIME* t) {
+    timespec now;
+    clock_gettime(CLOCK_REALTIME, &now);
+    tm l{};
+    localtime_r(&now.tv_sec, &l);
+    *t = {WORD(l.tm_year + 1900), WORD(l.tm_mon + 1), WORD(l.tm_wday), WORD(l.tm_mday), WORD(l.tm_hour), WORD(l.tm_min),
+          WORD(l.tm_sec), WORD(now.tv_nsec / 1000000)};
+}
+SHORT GetAsyncKeyState(int vk) {
+    return vk > 0 && vk < 256 && g_host && g_host->input.is_key_down(uint8_t(vk)) ? SHORT(0x8000) : SHORT(0);
+}
 DWORD GetCurrentThreadId() { return DWORD(gettid()); }
 void Sleep(DWORD ms) { std::this_thread::sleep_for(std::chrono::milliseconds(ms)); }
 DWORD GetTickCount() { return DWORD(nowMs()); }
@@ -205,8 +237,12 @@ bool findNext(Find* f, WIN32_FIND_DATAW* d) {
         const std::wstring w = kj::toWide(n.data(), n.size());
         if (w.size() >= MAX_PATH) continue;
         wmemcpy(d->cFileName, w.c_str(), w.size() + 1);
-        struct stat st;
+        struct stat st{};
         d->dwFileAttributes = stat((f->dir + n).c_str(), &st) == 0 && S_ISDIR(st.st_mode) ? FILE_ATTRIBUTE_DIRECTORY : 0;
+        fileTime(st.st_ctim, &d->ftCreationTime);
+        fileTime(st.st_atim, &d->ftLastAccessTime);
+        fileTime(st.st_mtim, &d->ftLastWriteTime);
+        d->nFileSizeHigh = DWORD(uint64_t(st.st_size) >> 32), d->nFileSizeLow = DWORD(st.st_size);
         return true;
     }
     return false;
@@ -401,6 +437,8 @@ void scriptUnregister(HMODULE) {
     std::lock_guard<std::mutex> lk(g_scriptLock);
     g_scripts.clear();
 }
+// ViceHook runs these before it takes a plugin out of a running game, never as the game exits. jaxe doesn't reload mods.
+void unloadHandlerRegister(HMODULE, void (*)()) {}
 void scriptWait(DWORD ms) {
     kj::overlay::publish();
     g_host->fibers.wait(g_host->fibers.ctx, double(ms));
@@ -447,7 +485,10 @@ bool onKey(uintptr_t, uint8_t vk, bool down, uint16_t repeats, uint8_t mods) {
     if (!down || g_keys.size() < (repeats ? 64u : 512u)) g_keys.push_back({vk, down, repeats, mods});
     return false;  // Kerosene keeps keys from the game with block_title and block_key, as it does under ViceHook
 }
-bool onMouse(uintptr_t, uint8_t, int32_t, int32_t, int32_t wheel) {
+std::atomic<int32_t> g_mouseX{0}, g_mouseY{0};
+bool onMouse(uintptr_t, uint8_t, int32_t dx, int32_t dy, int32_t wheel) {
+    if (dx) g_mouseX += dx;
+    if (dy) g_mouseY += dy;
     if (wheel) g_wheel += wheel;
     return false;
 }
@@ -600,6 +641,7 @@ bool mouseHeld(int vk) {
     return (vk == VK_LBUTTON && (b & JAXE_MOUSE_LEFT)) || (vk == VK_RBUTTON && (b & JAXE_MOUSE_RIGHT)) ||
            (vk == VK_MBUTTON && (b & JAXE_MOUSE_MIDDLE));
 }
+void takeMouse(int* dx, int* dy) { *dx = g_mouseX.exchange(0), *dy = g_mouseY.exchange(0); }
 int takeWheel() {
     const int32_t total = g_wheel.load();
     return total - g_wheelTaken.exchange(total);
@@ -619,7 +661,9 @@ FARPROC GetProcAddress(HMODULE m, const char* f) {
         KJ(getMouseState), KJ(blockGameKey), KJ(keyToText), KJ(getPadState), KJ(getPadKind), KJ(gameInView), KJ(getHookKey),
         KJ(setHookKey), KJ(drawTextFont), KJ(getTextWidth), KJ(getTextWidthFont), KJ(drawPoly), KJ(drawLine), KJ(beginMask),
         KJ(endMask), KJ(drawImageAdd), KJ(releaseTexture), KJ(createTextureFromPixels), KJ(setTexturePixels),
-        KJ(createFont), KJ(audioPlay), KJ(audioStop), KJ(holdGameSaves), KJ(autosaveRunning)};
+        KJ(createFont), KJ(audioPlay), KJ(audioStop), KJ(holdGameSaves), KJ(autosaveRunning),
+        KJ(unloadHandlerRegister), KJ(vehicleHandlingGet), KJ(vehicleHandlingSet), KJ(vehicleHandlingReset), KJ(vehiclePlateGet),
+        KJ(vehiclePlateSet), KJ(vehicleSirenTraffic)};
 #undef KJ
     const auto it = kHave.find(f);
     return it == kHave.end() ? nullptr : it->second;
@@ -645,10 +689,12 @@ void onTick(uintptr_t, uint32_t, double, bool) {
         if (!g_host->fibers.spawn(g_host->fibers.ctx, &fiberMain, reinterpret_cast<uintptr_t>(main)))
             say(JAXE_LOG_ERROR, "jaxe refused a script fiber: Kerosene can't run");
     deliverKeys();
+    kj::vehicles::tick();
     kj::vise::tick();
 }
 void onOverlay(uintptr_t, const jaxe_overlay_t* s) { kj::overlay::render(s); }
 void onShutdown(uintptr_t) {
+    kj::vehicles::close();
     kj::vise::close();
     DllMain(&g_moduleTag, DLL_PROCESS_DETACH, nullptr);
 }

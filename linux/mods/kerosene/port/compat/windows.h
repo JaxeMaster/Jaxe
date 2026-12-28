@@ -10,6 +10,7 @@
 #include <cstring>
 #include <cwchar>
 #include <cwctype>
+#include <strings.h>
 #include <string>
 #include <vector>
 
@@ -129,6 +130,7 @@ void padKeepAll(bool rightStick, uint32_t ms);                              // a
 void padGuard(uint32_t hide, uint32_t pass, uint32_t passMs, uint32_t ms);  // the combo guard
 bool mouseHeld(int vk);
 int takeWheel();                              // notches since the last call
+void takeMouse(int* dx, int* dy);             // the mouse's own movement since the last call, in its counts
 struct Patch { uintptr_t at; const uint8_t* expected; const uint8_t* bytes; size_t n; };  // expected: null, or n bytes
 int patchPaused(const Patch* p, size_t count);  // all or nothing, every other game thread stopped: 0, -2 a thread in the way, -3 no
 uint8_t* nearAlloc(size_t n);                 // zeroed, writable and executable, a rel32 jump from all of the game's image; never freed
@@ -185,6 +187,21 @@ DWORD GetModuleFileNameW(HMODULE, wchar_t* b, DWORD n);  // <mod folder>/Kerosen
 HMODULE GetModuleHandleW(const wchar_t* n);              // ViceHook.dll only: jaxe/host.cpp stands in for it
 FARPROC GetProcAddress(HMODULE m, const char* f);
 inline HMODULE LoadLibraryW(const wchar_t*) { return nullptr; }
+#define GET_MODULE_HANDLE_EX_FLAG_PIN 1
+#define GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT 2
+#define GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS 4
+typedef const wchar_t* LPCWSTR;
+BOOL GetModuleHandleExW(DWORD, LPCWSTR at, HMODULE* out);  // FROM_ADDRESS only: the library or program that holds it
+DWORD GetModuleFileNameA(HMODULE, char* b, DWORD n);       // of one GetModuleHandleExW gave
+inline BOOL FreeLibrary(HMODULE) { return TRUE; }          // jaxe never unloads the library while the game runs
+inline void FreeLibraryAndExitThread(HMODULE, DWORD) {}    // ... the thread's function returns right after it
+typedef DWORD (*LPTHREAD_START_ROUTINE)(void*);
+#define STACK_SIZE_PARAM_IS_A_RESERVATION 0x10000
+HANDLE CreateThread(void*, size_t, LPTHREAD_START_ROUTINE fn, void* arg, DWORD, DWORD*);  // detached; the handle is only good for CloseHandle
+inline BOOL CloseHandle(HANDLE) { return TRUE; }
+SHORT GetAsyncKeyState(int vk);
+typedef struct { WORD wYear, wMonth, wDayOfWeek, wDay, wHour, wMinute, wSecond, wMilliseconds; } SYSTEMTIME;
+void GetLocalTime(SYSTEMTIME* t);
 
 // ---- Files -------------------------------------------------------------------------------------------------------------
 struct FILETIME { DWORD dwLowDateTime = 0, dwHighDateTime = 0; };
@@ -194,7 +211,12 @@ struct WIN32_FILE_ATTRIBUTE_DATA {
     DWORD nFileSizeHigh, nFileSizeLow;
 };
 enum GET_FILEEX_INFO_LEVELS { GetFileExInfoStandard };
-struct WIN32_FIND_DATAW { DWORD dwFileAttributes; wchar_t cFileName[MAX_PATH]; };
+struct WIN32_FIND_DATAW {
+    DWORD dwFileAttributes;
+    FILETIME ftCreationTime, ftLastAccessTime, ftLastWriteTime;
+    DWORD nFileSizeHigh, nFileSizeLow;
+    wchar_t cFileName[MAX_PATH];
+};
 #define INVALID_HANDLE_VALUE ((HANDLE)(intptr_t)-1)
 DWORD GetFileAttributesW(const wchar_t* p);
 BOOL GetFileAttributesExW(const wchar_t* p, GET_FILEEX_INFO_LEVELS, void* out);
@@ -223,6 +245,10 @@ inline int _wcsnicmp(const wchar_t* a, const wchar_t* b, size_t n) {
     }
     return 0;
 }
+
+inline int _wcsicmp(const wchar_t* a, const wchar_t* b) { return _wcsnicmp(a, b, size_t(-1)); }
+inline int _strnicmp(const char* a, const char* b, size_t n) { return strncasecmp(a, b, n); }
+#define sscanf_s sscanf  // Kerosene reads numbers only with it: no buffer sizes to leave out
 
 // ---- The game's memory -------------------------------------------------------------------------------------------------
 typedef struct {

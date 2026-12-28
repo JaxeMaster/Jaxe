@@ -25,6 +25,7 @@ public:
     }
     ~SafetyHookMid() { reset(); }
     void reset();
+    bool disable() { return reset(), true; }  // the function isn't called any more; the stub is never freed
     explicit operator bool() const { return hook_ != nullptr; }
 
 private:
