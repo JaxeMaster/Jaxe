@@ -968,6 +968,10 @@ void main(uint3 dtid : SV_DispatchThreadID)
 #endif
             bool4 finiteT = isfinite(gTR) & isfinite(gTG) & isfinite(gTB);
             float4 tw = select(finiteT & ((gTR + gTG + gTB) > 0.0f), reprojW, 0.0f);
+#ifdef JAXE_BORG_FIX
+            reject_borg_history(curTransTex, pix, screenParams.xy, transVal, expCur.x, prevExp,
+                                tw, gTR, gTG, gTB);
+#endif
             float twSum = tw.x + tw.y + tw.z + tw.w;
             if (twSum > 0.0f)
             {

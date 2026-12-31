@@ -20,16 +20,22 @@ variable or set it to `0` and restart to restore normal rendering. This experime
 is off by default. Look for `JAXE_BORG_FIX: green history filter selected` in the log.
 An older or custom shader pack without a matching variant keeps its existing shaders.
 
-The filter replaces unusually strong green samples from the previous frame with
-current diffuse or reflected light when nearby pixels no longer support them.
-It can shorten real green light trails and cost extra texture reads. It cannot
-remove a source that keeps adding green to the current frame. The original
-gameplay report still needs a retest.
+The filter checks diffuse, specular and translucent lighting before reprojected
+samples are mixed. It replaces bright green outliers with current light when
+the current pixel and its neighbors lack a matching source. The fast path also
+rejects stale reflections using the sign of the previous depth and prevents
+non-finite RGB values from spreading through lighting history.
+
+The first version still showed expanding green patches on an RX 6800 XT.
+This revision needs a gameplay retest. Check a camera sweep, a stationary
+view, the character crossing the patch and real moving green lights. The
+filter can shorten bright trails and adds texture reads for suspect pixels.
+It leaves finite light in the current frame intact, including recurring sources.
 
 After building Jaxe, run `test_motion_denoise.exe --borg <base.dxil> <filtered.dxil>`
 with the matching temporal shader from the base folder and its `borg-fix/<digest>`
-subfolder. The test compares D3D12 readbacks with and without a green history spike,
-including stationary and moving lights.
+subfolder. The test checks D3D12 readbacks for pure and mixed green spikes,
+non-finite inputs, stale reflection data, stationary and moving lights.
 
 ## Dots under vehicles and in shade
 

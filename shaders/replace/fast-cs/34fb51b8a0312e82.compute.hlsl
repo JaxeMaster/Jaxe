@@ -117,6 +117,13 @@ float3 weighted_gather_rgb(float4 w, float4 gR, float4 gG, float4 gB)
 
 #ifdef JAXE_BORG_FIX
 #include "../borg_history.hlsli"
+
+// Floating-point lighting can carry invalid channels into the next gather.
+// Keep the other channels intact. Packed integer metadata never goes here.
+float3 finite_light(float3 value)
+{
+    return select(isfinite(value), value, 0.0f);
+}
 #endif
 
 #if defined(JAXE_MOTION_DENOISE) || defined(JAXE_SHADE_DENOISE)
@@ -224,6 +231,9 @@ void main(uint3 dtid : SV_DispatchThreadID)
     uint   roughWord = asuint(gbufRoughTex.Load(int3(pix, 0)).x);
     uint   matFlags  = asuint(gbufMatTex.Load(int3(pix, 0)).y);
     float3 curDiff   = curDiffTex.Load(int3(pix, 0)).xyz * expCur.x;
+#ifdef JAXE_BORG_FIX
+    curDiff = finite_light(curDiff);
+#endif
     float2 mv        = mvTex.SampleLevel(s0, uv, 0.0f).xy;
 
     float4 cam8    = asfloat(camBuf.Load4(raw_off(camBase, 8u)));
@@ -275,6 +285,9 @@ void main(uint3 dtid : SV_DispatchThreadID)
     int    effHistCount = 1;
     float  negMaxPrevDepth = asfloat(0x80000000u);
     float  prevExp = 0.0f;
+#ifdef JAXE_BORG_FIX
+    bool4 wroteSpec = false;
+#endif
 
 #if defined(JAXE_MOTION_DENOISE) || defined(JAXE_SHADE_DENOISE)
     Texture2D<float4> tileMaskTex = ResourceDescriptorHeap[min(table_word_at(t0Base, 1792u), NULL_VIEW_SLOT)];
@@ -295,7 +308,12 @@ void main(uint3 dtid : SV_DispatchThreadID)
         Texture2D<float4> prevNormTex  = ResourceDescriptorHeap[min(tab1_384.z, NULL_VIEW_SLOT)];
         Texture2D<float4> prevMetaTex  = ResourceDescriptorHeap[min(tab1_128.x, NULL_VIEW_SLOT)];
 
-        float4 gPrevDepth = abs(prevDepthTex.GatherRed(s0, gatherUV));
+        float4 signedDepth = prevDepthTex.GatherRed(s0, gatherUV);
+#ifdef JAXE_BORG_FIX
+        // outLinearDepth is negative only when outSpec2 was written.
+        wroteSpec = (signedDepth < 0.0f) & isfinite(signedDepth);
+#endif
+        float4 gPrevDepth = abs(signedDepth);
         float4 gPrevNormX = prevNormTex.GatherRed(s0, gatherUV);
         float4 gPrevNormY = prevNormTex.GatherGreen(s0, gatherUV);
         uint4  gPrevMeta  = asuint(prevMetaTex.GatherRed(s0, gatherUV));
@@ -522,6 +540,9 @@ void main(uint3 dtid : SV_DispatchThreadID)
 
     // 6. Store diffuse GI, signed linear depth, octahedral normal, and packed history metadata.
     float3 diffFinal = diffOut * expCur.y;
+#ifdef JAXE_BORG_FIX
+    diffFinal = finite_light(diffFinal);
+#endif
     Texture2D<float4> giFlagsTex = ResourceDescriptorHeap[min(tab1_256.x, NULL_VIEW_SLOT)];
     uint giFlags = asuint(giFlagsTex.Load(int3(pix, 0)).y);
     bool hasSpec  = ((giFlags >> 2u) & 1u) != 0u;
@@ -582,6 +603,9 @@ void main(uint3 dtid : SV_DispatchThreadID)
     {
         Texture2D<float4> curSpecTex = ResourceDescriptorHeap[min(tab1_256.w, NULL_VIEW_SLOT)];
         float3 curSpec = curSpecTex.Load(int3(pix, 0)).xyz * expCur.x;
+#ifdef JAXE_BORG_FIX
+        curSpec = finite_light(curSpec);
+#endif
 #ifdef JAXE_SHADE_DENOISE
         float3 rawSpec = curSpec;
         [branch] if (reprojInBounds)
@@ -604,10 +628,19 @@ void main(uint3 dtid : SV_DispatchThreadID)
             float4 gSpecG = prevSpecTex.GatherGreen(s1, gatherUV);
             float4 gSpecB = prevSpecTex.GatherBlue(s1, gatherUV);
 #ifdef JAXE_BORG_FIX
+            // Discard stale aliased pixels before filtering. Keep the sum of
+            // valid taps at one, or use the current light if none survive.
+            float4 sw = select(wroteSpec & isfinite(gSpecR) & isfinite(gSpecG) & isfinite(gSpecB),
+                               reprojW, 0.0f);
+            float mass = sw.x + sw.y + sw.z + sw.w;
             reject_borg_history(curSpecTex, pix, screenParams.xy, curSpec, expCur.x, prevExp,
-                                reprojW, gSpecR, gSpecG, gSpecB);
-#endif
+                                sw, gSpecR, gSpecG, gSpecB);
+            float3 prevSpec = curSpec;
+            if (mass > 0.0f)
+                prevSpec = (weighted_gather_rgb(sw, gSpecR, gSpecG, gSpecB) / mass) * prevExp;
+#else
             float3 prevSpec = weighted_gather_rgb(reprojW, gSpecR, gSpecG, gSpecB) * prevExp;
+#endif
             float3 tmPrevSpec = tonemap_fwd(prevSpec, tonemapScale);
             float specBlend = (blendFactor * specHistFactor) * viewAlign;
 #if defined(JAXE_MOTION_DENOISE) && defined(JAXE_SHADE_DENOISE)
@@ -619,6 +652,9 @@ void main(uint3 dtid : SV_DispatchThreadID)
         }
 
         float3 specFinal = tonemap_inv(tmSpec, tonemapScale) * expCur.y;
+#ifdef JAXE_BORG_FIX
+        specFinal = finite_light(specFinal);
+#endif
 
         if (packSpecFlag != 0u)
         {
@@ -641,6 +677,9 @@ void main(uint3 dtid : SV_DispatchThreadID)
     {
         Texture2D<float4> curTransTex = ResourceDescriptorHeap[min(tab1_032.z, NULL_VIEW_SLOT)];
         float3 transVal = curTransTex.Load(int3(pix, 0)).xyz * expCur.x;
+#ifdef JAXE_BORG_FIX
+        transVal = finite_light(transVal);
+#endif
 
         if (blendFactor > 0.0f)
         {
@@ -649,6 +688,11 @@ void main(uint3 dtid : SV_DispatchThreadID)
             float4 gTG = prevTransTex.GatherGreen(s1, gatherUV);
             float4 gTB = prevTransTex.GatherBlue(s1, gatherUV);
             float4 tw = select((gTR + gTG + gTB) > 0.0f, reprojW, 0.0f);
+#ifdef JAXE_BORG_FIX
+            tw = select(isfinite(gTR) & isfinite(gTG) & isfinite(gTB), tw, 0.0f);
+            reject_borg_history(curTransTex, pix, screenParams.xy, transVal, expCur.x, prevExp,
+                                tw, gTR, gTG, gTB);
+#endif
             float twSum = tw.x + tw.y + tw.z + tw.w;
             if (twSum > 0.0f)
             {
@@ -664,6 +708,9 @@ void main(uint3 dtid : SV_DispatchThreadID)
         }
 
         transFinal = transVal * expCur.y;
+#ifdef JAXE_BORG_FIX
+        transFinal = finite_light(transFinal);
+#endif
     }
 
     if (packSpecFlag != 0u)
