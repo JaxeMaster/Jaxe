@@ -177,6 +177,10 @@ int recoveredHistory(int nativeCount, int priorCount, int capacity, uint probeAg
 #endif
 #endif
 
+#ifdef JAXE_BORG_FIX
+#include "../borg_history.hlsli"
+#endif
+
 #if defined(JAXE_MOTION_DENOISE) || defined(JAXE_SHADE_DENOISE)
 #include "../motion_denoise.hlsli"
 #endif
@@ -590,6 +594,10 @@ void main(uint3 dtid : SV_DispatchThreadID)
             gDiffR = select(validDiff, gDiffR, 0.0f);
             gDiffG = select(validDiff, gDiffG, 0.0f);
             gDiffB = select(validDiff, gDiffB, 0.0f);
+#ifdef JAXE_BORG_FIX
+            reject_borg_history(curDiffTex, pix, screenParams.xy, curDiff, expCur.x, prevExp,
+                                dw, gDiffR, gDiffG, gDiffB);
+#endif
             float3 prevDiff = curDiff;
             if (dwSum > 0.0f && validPrevExposure)
                 prevDiff = sanitize_hdr(weighted_gather_rgb(dw / dwSum, gDiffR, gDiffG, gDiffB) * prevExp);
@@ -890,6 +898,10 @@ void main(uint3 dtid : SV_DispatchThreadID)
             LIGHT_COUNT(19u, uint(!(swSum > 0.0f)));
             if (swSum > 0.0f)
             {
+#ifdef JAXE_BORG_FIX
+                reject_borg_history(curSpecTex, pix, screenParams.xy, curSpec, expCur.x, prevExp,
+                                    sw, gSpecR, gSpecG, gSpecB);
+#endif
                 float3 prevSpec = (weighted_gather_rgb(sw, gSpecR, gSpecG, gSpecB) / swSum) * prevExp;
                 float3 tmPrevSpec = tonemap_fwd(prevSpec, tonemapScale);
                 float specBlend = (blendFactor * specHistFactor) * viewAlign;

@@ -115,6 +115,10 @@ float3 weighted_gather_rgb(float4 w, float4 gR, float4 gG, float4 gB)
         dot(select(pos, gB, 0.0f), w));
 }
 
+#ifdef JAXE_BORG_FIX
+#include "../borg_history.hlsli"
+#endif
+
 #if defined(JAXE_MOTION_DENOISE) || defined(JAXE_SHADE_DENOISE)
 #include "../motion_denoise.hlsli"
 #endif
@@ -419,6 +423,10 @@ void main(uint3 dtid : SV_DispatchThreadID)
             float4 gDiffR = prevDiffTex.GatherRed(s1, gatherUV);
             float4 gDiffG = prevDiffTex.GatherGreen(s1, gatherUV);
             float4 gDiffB = prevDiffTex.GatherBlue(s1, gatherUV);
+#ifdef JAXE_BORG_FIX
+            reject_borg_history(curDiffTex, pix, screenParams.xy, curDiff, expCur.x, prevExp,
+                                reprojW, gDiffR, gDiffG, gDiffB);
+#endif
             float3 prevDiff = weighted_gather_rgb(reprojW, gDiffR, gDiffG, gDiffB) * prevExp;
 
             float3 cbMain512 = asfloat(cbMain.Load3(min(cbMainBase + 512u, RAW_MAX_OFFSET)));
@@ -595,6 +603,10 @@ void main(uint3 dtid : SV_DispatchThreadID)
             float4 gSpecR = prevSpecTex.GatherRed(s1, gatherUV);
             float4 gSpecG = prevSpecTex.GatherGreen(s1, gatherUV);
             float4 gSpecB = prevSpecTex.GatherBlue(s1, gatherUV);
+#ifdef JAXE_BORG_FIX
+            reject_borg_history(curSpecTex, pix, screenParams.xy, curSpec, expCur.x, prevExp,
+                                reprojW, gSpecR, gSpecG, gSpecB);
+#endif
             float3 prevSpec = weighted_gather_rgb(reprojW, gSpecR, gSpecG, gSpecB) * prevExp;
             float3 tmPrevSpec = tonemap_fwd(prevSpec, tonemapScale);
             float specBlend = (blendFactor * specHistFactor) * viewAlign;

@@ -364,6 +364,21 @@ fn lighting_variants(src: &Path, root: &Path) {
     let motion = "JAXE_MOTION_DENOISE=1";
     let shade = "JAXE_SHADE_DENOISE=1";
     let clear = "JAXE_GI_HALF_CLEAR=1";
+    // Keep every opt-in variant paired with the exact temporal program
+    // selected by the normal pack, denoiser and irradiance guard.
+    let borg = |source: &str, dir: &Path, flags: &[&str]| {
+        let bytes = std::fs::read(dir.join(format!("{temporal}.compute.dxil")))
+            .expect("temporal base DXIL");
+        let digest = blake3::hash(&bytes).to_hex();
+        let mut flags = flags.to_vec();
+        flags.push("JAXE_BORG_FIX=1");
+        compile_variant(&compiler, source, temporal, &dir.join("borg-fix").join(&digest[..16]), &flags);
+    };
+    borg("fast-cs", &root.join("fast-cs"), &[]);
+    let history = |dir: &Path, flags: &[&str]| {
+        compile_variant(&compiler, "lighting-history", temporal, dir, flags);
+        borg("lighting-history", dir, flags);
+    };
     for (name, flags) in [
         ("motion-denoise", &[motion][..]),
         ("spatial-denoise", &[shade][..]),
@@ -371,11 +386,12 @@ fn lighting_variants(src: &Path, root: &Path) {
     ] {
         let folder = root.join(name);
         compile_variant(&compiler, "fast-cs", temporal, &folder.join("fast"), flags);
+        borg("fast-cs", &folder.join("fast"), flags);
         let mut flags = flags.to_vec();
         flags.push(clear);
-        compile_variant(&compiler, "lighting-history", temporal, &folder, &flags);
+        history(&folder, &flags);
         flags.extend(["JAXE_LIGHTING_STATS=1", "JAXE_IRRADIANCE_GUARD=1"]);
-        compile_variant(&compiler, "lighting-history", temporal, &folder.join("stability"), &flags);
+        history(&folder.join("stability"), &flags);
     }
     let build = |dxc: &Path, folder: &str, hash: &str, variant: &str, flags: &[&str]| {
         compile_variant(dxc, folder, hash, &out.join(variant), flags);
@@ -453,25 +469,11 @@ fn lighting_variants(src: &Path, root: &Path) {
             }
         }
     }
-    for hash in ["34fb51b8a0312e82", "f0c91b4d2578f5bf"] {
-        build(
-            &compiler,
-            "lighting-history",
-            hash,
-            "lighting-history",
-            &["JAXE_GI_HALF_CLEAR=1"],
-        );
-    }
-    build(
-        &compiler,
-        "lighting-history",
-        "34fb51b8a0312e82",
-        "lighting-history/stability",
-        &[
-            "JAXE_GI_HALF_CLEAR=1",
-            "JAXE_LIGHTING_STATS=1",
-            "JAXE_IRRADIANCE_GUARD=1",
-        ],
+    build(&compiler, "lighting-history", "f0c91b4d2578f5bf", "lighting-history", &[clear]);
+    history(&out.join("lighting-history"), &[clear]);
+    history(
+        &out.join("lighting-history/stability"),
+        &[clear, "JAXE_LIGHTING_STATS=1", "JAXE_IRRADIANCE_GUARD=1"],
     );
     // Match each diagnostic program to the actual compiled base. Custom packs
     // and older engines keep the original counter layout.

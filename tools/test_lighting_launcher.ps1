@@ -186,6 +186,14 @@ foreach ($mode in '0','1','history','coords') {
     $Defaults.Extra = "JAXE_FOG_FIX=$mode"
     if ((Get-Launch $hw $Defaults).Env.JAXE_FOG_FIX -ne $mode) { throw "Fog mode $mode lost" }
 }
+if ($defaultLaunch.Env.Contains('JAXE_BORG_FIX')) { throw 'Green history filter must be opt-in' }
+foreach ($mode in '0','1') {
+    $Defaults.Extra = "JAXE_BORG_FIX=$mode;JAXE_MOTION_DENOISE=spatial"
+    $launch = Get-Launch $hw $Defaults
+    if ($launch.Env.JAXE_BORG_FIX -ne $mode -or $launch.Env.JAXE_MOTION_DENOISE -ne 'spatial') {
+        throw "Green history filter $mode or the selected denoiser was lost"
+    }
+}
 $Defaults.Extra = ''
 if ($defaultLaunch.Env.Contains('JAXE_MOTION_DENOISE')) { throw 'Launcher must inherit the engine motion filter default' }
 $Defaults.SpeckleFilter = 'On'

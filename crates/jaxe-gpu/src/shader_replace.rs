@@ -489,8 +489,14 @@ fn volume_variant(base: &File) -> Option<File> {
 }
 
 fn companion(base: &File, folder: &str) -> Option<File> {
+    if base.measured.is_some() {
+        return None;
+    }
+    matched_companion(base, folder)
+}
+
+fn matched_companion(base: &File, folder: &str) -> Option<File> {
     if base.digest_set
-        || base.measured.is_some()
         || base.interface.is_some()
         || base.heap
         || !base.views.is_empty()
@@ -1203,6 +1209,7 @@ fn rx6000_incomplete_or_custom_shadows_keep_the_entire_original_set() {
 const MOTION_DIR: &str = "motion-denoise";
 const SPATIAL_DIR: &str = "spatial-denoise";
 const HYBRID_DIR: &str = "hybrid-denoise";
+const BORG_DIR: &str = "borg-fix";
 
 static FINAL_LIGHT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
@@ -1358,9 +1365,79 @@ fn motion_denoise_keeps_the_selected_temporal_path_and_falls_back_atomically() {
     std::fs::remove_dir_all(temp).unwrap();
 }
 
+#[test]
+#[ignore = "requires cargo build -p jaxe and JAXE_TEST_SHADER_PACK pointing to target"]
+fn borg_preserves_denoising_and_requires_a_complete_matching_pair() {
+    let dir = PathBuf::from(std::env::var_os("JAXE_TEST_SHADER_PACK").unwrap()).join("shader-replace");
+    let key = (crate::lighting_probe::guard::TEMPORAL.to_owned(), "compute");
+    let name = format!("{}.compute.dxil", key.0);
+    let mut files = Files::new();
+    let fast = dir.join("fast-cs").join(&name);
+    let only = borg_temporal(&dir, &files).unwrap();
+    assert!(only.path.starts_with(dir.join("fast-cs/borg-fix")));
+    assert!(files.is_empty());
+    for mode in [MOTION_DIR, SPATIAL_DIR, HYBRID_DIR] {
+        files.insert(key.clone(), load(&fast).unwrap().1);
+        motion_denoise(&dir, &mut files, false, mode).unwrap();
+        let filtered = borg_temporal(&dir, &files).unwrap();
+        assert!(filtered.path.starts_with(dir.join(mode).join("fast/borg-fix")));
+        assert_eq!(filtered.final_light, mode == HYBRID_DIR);
+        files.clear();
+        motion_denoise(&dir, &mut files, true, mode).unwrap();
+        let guarded = borg_temporal(&dir, &files).unwrap();
+        assert!(guarded.path.starts_with(dir.join(mode).join("borg-fix")));
+        assert_eq!(guarded.final_light, mode == HYBRID_DIR);
+        let measured = guarded.measured.unwrap();
+        assert!(measured.path.starts_with(dir.join(mode).join("stability/borg-fix")));
+        // A missing counter or a changed base must keep the original pair.
+        let base = files.get_mut(&key).unwrap();
+        base.measured.as_mut().unwrap().path = dir.join("missing").join(&name);
+        assert!(borg_temporal(&dir, &files).is_none());
+        let base = files.get_mut(&key).unwrap();
+        base.measured = None;
+        base.bytes[0] ^= 1;
+        assert!(borg_temporal(&dir, &files).is_none());
+    }
+}
+
+// Resolve after denoising and counter selection. Never mix a filtered
+// temporal shader with an unfiltered instrumented companion.
+fn borg_temporal(dir: &Path, files: &Files) -> Option<File> {
+    let key = (crate::lighting_probe::guard::TEMPORAL.to_owned(), "compute");
+    let fallback;
+    let base = if let Some(selected) = files.get(&key) {
+        selected
+    } else {
+        // A translated profile needs just this pass, not the fast compute pack.
+        // RX 6000 package 3 uses the standard pack beside it for temporal filters.
+        let mut fast = dir.join("fast-cs");
+        if dir.file_name().is_some_and(|n| n == "shader-replace-rx6000") && !fast.exists() {
+            fast = dir.with_file_name("shader-replace").join("fast-cs");
+        }
+        fallback = load(&fast.join(format!("{}.compute.dxil", key.0))).ok()?.1;
+        &fallback
+    };
+    let mut filtered = matched_companion(base, BORG_DIR)?;
+    if let Some(counter) = base.measured.as_deref() {
+        filtered.measured = Some(Box::new(companion(counter, BORG_DIR)?));
+    }
+    filtered.final_light = base.final_light;
+    Some(filtered)
+}
+
 fn read(dir: &Path) -> Result<(Files, bool), String> {
     let setting = std::env::var("JAXE_MOTION_DENOISE").ok();
-    read_with_filter(dir, denoise_folder(setting.as_deref()))
+    let (mut files, lit_atlas) = read_with_filter(dir, denoise_folder(setting.as_deref()))?;
+    if std::env::var("JAXE_BORG_FIX").as_deref() == Ok("1") {
+        if let Some(variant) = borg_temporal(dir, &files) {
+            let hash = crate::lighting_probe::guard::TEMPORAL;
+            tracing::info!(hash, file = %variant.path.display(), "JAXE_BORG_FIX: green history filter selected");
+            files.insert((hash.to_owned(), "compute"), variant);
+        } else {
+            tracing::warn!("JAXE_BORG_FIX: no matching temporal variant, keeping existing lighting");
+        }
+    }
+    Ok((files, lit_atlas))
 }
 
 fn read_with_filter(dir: &Path, filter: Option<&str>) -> Result<(Files, bool), String> {
@@ -2217,18 +2294,24 @@ pub fn apply(hash: &str, stage: &str, host: &mut HostShader) -> Option<&'static 
     } else {
         file
     };
-    if hash == crate::lighting_probe::guard::TEMPORAL
-        && file.path.ancestors().take(3).any(|p| {
-            matches!(p.file_name().and_then(|n| n.to_str()), Some(MOTION_DIR | SPATIAL_DIR | HYBRID_DIR))
-        })
+    // A digest-paired program must retain its base folder's adapter gates.
+    let temporal = hash == crate::lighting_probe::guard::TEMPORAL;
+    let borg = if temporal {
+        file.path.ancestors().nth(2).filter(|p| p.ends_with(BORG_DIR))
+    } else {
+        None
+    };
+    if temporal && file.path.ancestors().take(3).any(|p| {
+        matches!(p.file_name().and_then(|n| n.to_str()), Some(MOTION_DIR | SPATIAL_DIR | HYBRID_DIR | BORG_DIR))
+    })
     {
         use jaxe_shader::emit::{view_heap_limit, view_title_limit};
         if view_heap_limit() != 999999 || view_title_limit() != 606782 {
-            tracing::warn!(hash, "motion denoise requires standard descriptor limits, using translation");
+            tracing::warn!(hash, "temporal filter requires standard descriptor limits, using translation");
             return None;
         }
     }
-    if matches!(file.path.parent().and_then(Path::file_name).and_then(|s| s.to_str()),
+    if matches!(borg.unwrap_or(&file.path).parent().and_then(Path::file_name).and_then(|s| s.to_str()),
         Some("finalgather" | "finalgather-static" | "lighting-history")) {
         use jaxe_shader::emit::{host_is_amd_vendor, view_heap_limit, view_title_limit};
         if !host_is_amd_vendor() || view_heap_limit() != 999999 || view_title_limit() != 606782 {

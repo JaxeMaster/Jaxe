@@ -13,6 +13,24 @@ names another. The mechanism, the folder's lookup and what it checks: `crates/ja
   `main`).
 - Nothing derived from the title's files goes in this folder beyond what the HLSL itself states.
 
+## Spreading green light (Borg, #1015)
+
+Set `JAXE_BORG_FIX=1` in the launcher's Advanced variables and restart. Remove the
+variable or set it to `0` and restart to restore normal rendering. This experiment
+is off by default. Look for `JAXE_BORG_FIX: green history filter selected` in the log.
+An older or custom shader pack without a matching variant keeps its existing shaders.
+
+The filter replaces unusually strong green samples from the previous frame with
+current diffuse or reflected light when nearby pixels no longer support them.
+It can shorten real green light trails and cost extra texture reads. It cannot
+remove a source that keeps adding green to the current frame. The original
+gameplay report still needs a retest.
+
+After building Jaxe, run `test_motion_denoise.exe --borg <base.dxil> <filtered.dxil>`
+with the matching temporal shader from the base folder and its `borg-fix/<digest>`
+subfolder. The test compares D3D12 readbacks with and without a green history spike,
+including stationary and moving lights.
+
 ## Dots under vehicles and in shade
 
 The filter is off by default. Turn on Speckle filter in the launcher's settings, or set

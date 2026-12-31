@@ -2842,6 +2842,42 @@ fn check_compat_pipelines() {
 }
 
 #[test]
+#[ignore = "isolated D3D12 process with fast compute, JAXE_SHADER_REPLACE and JAXE_TEST_SHADER_CACHE"]
+fn borg_flag_reaches_the_temporal_pipeline() {
+    crate::shader_replace::open().unwrap();
+    let _host = host().unwrap();
+    let hash = crate::lighting_probe::guard::TEMPORAL;
+    let name = format!("{hash}.compute.dxil");
+    let pack = std::path::PathBuf::from(std::env::var_os("JAXE_SHADER_REPLACE").unwrap());
+    let fast = pack.join("fast-cs");
+    let base = std::fs::read(fast.join(&name)).unwrap();
+    let want = if std::env::var("JAXE_BORG_FIX").as_deref() == Ok("1") {
+        let digest = blake3::hash(&base).to_hex();
+        let filtered = std::fs::read(fast.join("borg-fix").join(&digest[..16]).join(name)).unwrap();
+        assert_ne!(blake3::hash(&filtered), blake3::hash(&base));
+        filtered
+    } else {
+        base
+    };
+    let data = std::fs::read(std::env::var_os("JAXE_TEST_SHADER_CACHE").unwrap()).unwrap();
+    let mut records = data.strip_prefix(b"VICPSHD1").unwrap();
+    while let Some((size, rest)) = records.split_first_chunk::<4>() {
+        let (input, tail) = rest.split_at(u32::from_le_bytes(*size) as usize);
+        records = tail;
+        if &blake3::hash(input).to_hex()[..16] != hash {
+            continue;
+        }
+        let shader = super::shader("compute", input);
+        let pipeline = HostPipeline::new(&[shader], None, false).unwrap();
+        let t = pipeline.stages[0].translated();
+        assert!(t.replaced);
+        assert_eq!(blake3::hash(&t.host.dxil), blake3::hash(&want));
+        return;
+    }
+    panic!("missing temporal sample {hash}");
+}
+
+#[test]
 #[ignore = "isolated Radeon D3D12 process, fixed-parity pack and JAXE_TEST_SHADER_CACHE"]
 fn rt_off_indirect_reaches_both_gather_pipelines() {
     // Exercise both the loader and the pipeline consumer. Restart per mode
