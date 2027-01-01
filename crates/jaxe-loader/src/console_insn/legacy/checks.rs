@@ -200,10 +200,14 @@ fn detected_avx2_or_disabled_means_no_image_preparation() {
         host.avx && host.sse42 && !host.avx2 && !disabled
     );
     if !selected() {
+        assert!(!legacy_translation_enabled());
         let bytes = std::fs::read(std::env::current_exe().unwrap()).unwrap();
         let image = crate::prepare(&bytes).unwrap();
         assert!(prepare_legacy(&image).unwrap().is_none());
         activate();
         assert!(ACTIVE.get().is_none());
+        let main = std::thread::spawn(|| 7);
+        startup::observe_legacy_startup(&main, || panic!("watching a native launch"));
+        assert_eq!(main.join().unwrap(), 7);
     }
 }

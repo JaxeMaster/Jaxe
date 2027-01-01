@@ -253,7 +253,12 @@ fn pool_px(o: &Options) -> Option<u64> {
 /// size it rejects maxUpscaleSize and divides by zero at +0x28f03e8. Keep the
 /// title's temporal pass (mode 6) as the fallback for both regular and wide output.
 pub fn series_s_upscaler_patch(size: (u32, u32)) -> Option<Patch> {
-    (size != (1920, 1080)).then(|| (0x7e9426, hex("0f45c1"), hex("909090")))
+    (size != (1920, 1080)).then(series_s_temporal_patch)
+}
+
+/// Keep mode 6 regardless of the console FidelityFX capability bit.
+pub fn series_s_temporal_patch() -> Patch {
+    (0x7e9426, hex("0f45c1"), hex("909090"))
 }
 
 /// Resolution and aspect: preset table, pool assert, UI composite projection, default viewport, in-game screen

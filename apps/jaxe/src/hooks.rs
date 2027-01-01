@@ -347,6 +347,7 @@ pub fn custom_resolution(
     base: usize,
     series_s: bool,
     (w, h): (u32, u32),
+    legacy_temporal: bool,
 ) -> Result<(), String> {
     const RETAIL_BUILD: &str = "b99f876b74d4a77f03af5f878223b27bd647b5c35a79d5decd9f716504239e93";
     const UI_POOL_X: usize = 0x0247_AD4A; // mov ecx, 0x04000000 (64 MiB)
@@ -354,7 +355,19 @@ pub fn custom_resolution(
     if blake3_hex != RETAIL_BUILD {
         return Ok(());
     }
-    // Stock Series X @ 3840x2160 (legacy flag 0) and Stock Series S @ 1920x1080 need no patch.
+    // With no host upscaler, stock Series S can still pick console
+    // FidelityFX. Test the same fallback used at other resolutions.
+    // Reuse the temporal fallback without changing the stock UI pool.
+    if legacy_temporal && series_s && (w, h) == (1920, 1080) {
+        let (at, old, new) = jaxe_ultrawide::series_s_temporal_patch();
+        // SAFETY: approved unstarted image. Check the original selector
+        // before removing the conditional move that overrides mode 6.
+        unsafe { jaxe_loader::patch(base + at, &old, &new) }
+            .map_err(|e| format!("Cannot set the AVX1 temporal fallback. ({e})"))?;
+        tracing::info!("resolution: AVX1 Series S 1080p using temporal fallback with host upscaler off");
+        return Ok(());
+    }
+    // Both stock sizes retain their original UI pools.
     if (!series_s && (w, h) == (3840, 2160)) || (series_s && (w, h) == (1920, 1080)) {
         return Ok(());
     }
@@ -426,7 +439,7 @@ mod ui_pool_tests {
         ] {
             image[PICK..PICK + 3].copy_from_slice(&stock);
             image[POOL..].copy_from_slice(&[0xb8, 0, 0, 0x20, 5, 0xb9, 0, 0, 0, 4]);
-            super::custom_resolution(hash, image.as_mut_ptr() as usize, series_s, size).unwrap();
+            super::custom_resolution(hash, image.as_mut_ptr() as usize, series_s, size, false).unwrap();
             assert_eq!(
                 image[PICK..PICK + 3],
                 expected,
@@ -439,10 +452,51 @@ mod ui_pool_tests {
         }
         image[PICK..PICK + 3].fill(0);
         let error =
-            super::custom_resolution(build, image.as_mut_ptr() as usize, true, (2560, 1440))
+            super::custom_resolution(build, image.as_mut_ptr() as usize, true, (2560, 1440), false)
                 .unwrap_err();
         assert!(error.contains("1920x1080"));
         assert_eq!(image[PICK..PICK + 3], [0; 3]);
+    }
+
+    #[test]
+    fn legacy_series_s_1080p_unhooked_uses_temporal_only_for_the_approved_selector() {
+        use windows_sys::Win32::System::Memory::{
+            MEM_COMMIT, MEM_RELEASE, MEM_RESERVE, PAGE_EXECUTE_READWRITE, VirtualAlloc, VirtualFree,
+        };
+        const PICK: usize = 0x007e_9426;
+        let build = jaxe_game::KNOWN_BUILDS[0].blake3;
+        // A two-argument selector. EDX enables the Series S choice in ECX.
+        // Set EAX to the normal temporal mode first, as in the actual selector.
+        let code = [0x85u8, 0xd2, 0xb8, 6, 0, 0, 0, 0x0f, 0x45, 0xc1, 0xc3];
+        // SAFETY: private test allocation, complete Win64 leaf and no concurrent calls.
+        unsafe {
+            let ptr = VirtualAlloc(
+                std::ptr::null(),
+                PICK + 16,
+                MEM_COMMIT | MEM_RESERVE,
+                PAGE_EXECUTE_READWRITE,
+            );
+            assert!(!ptr.is_null());
+            let start = ptr.cast::<u8>().add(PICK - 7);
+            std::ptr::copy_nonoverlapping(code.as_ptr(), start, code.len());
+            let pick: extern "system" fn(u32, u32) -> u32 = std::mem::transmute(start);
+            assert_eq!(pick(7, 1), 7);
+            assert_eq!(pick(7, 0), 6);
+            for (hash, series_s, size, fallback) in [
+                (build, true, (1920, 1080), false),
+                ("unknown", true, (1920, 1080), true),
+                (build, false, (3840, 2160), true),
+            ] {
+                super::custom_resolution(hash, ptr as usize, series_s, size, fallback).unwrap();
+                assert_eq!(pick(7, 1), 7);
+            }
+            super::custom_resolution(build, ptr as usize, true, (1920, 1080), true).unwrap();
+            let result = (pick(7, 1), pick(7, 0), pick(6, 1));
+            let mismatch = super::custom_resolution(build, ptr as usize, true, (1920, 1080), true);
+            VirtualFree(ptr, 0, MEM_RELEASE);
+            assert_eq!(result, (6, 6, 6));
+            assert!(mismatch.is_err());
+        }
     }
 
     #[test]

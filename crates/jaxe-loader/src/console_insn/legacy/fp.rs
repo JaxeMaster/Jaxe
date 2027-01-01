@@ -68,7 +68,18 @@ pub(super) fn narrow(x: u32, mode: u32, status: &mut u32) -> u16 {
         if away || mode == 0 && (loss > half || loss == half && magnitude & 1 != 0) {
             magnitude += 1
         }
-        if magnitude < 1024 {
+        // F16C tests tininess after rounding to 11 significant bits with
+        // an unbounded exponent. Just below 2^-14 that step is half a
+        // subnormal ULP. Rounding directly on the subnormal grid can
+        // give a normal result that must still raise underflow.
+        let tiny_limit = if away {
+            0x387f_e001
+        } else if mode == 0 {
+            0x387f_f000
+        } else {
+            0x3880_0000
+        };
+        if (x & 0x7fff_ffff) < tiny_limit {
             *status |= UNDERFLOW
         }
     }
@@ -79,7 +90,7 @@ pub(super) fn narrow(x: u32, mode: u32, status: &mut u32) -> u16 {
     sign | magnitude as u16
 }
 
-fn form(op: Mnemonic, lane: usize) -> Option<(u32, bool, bool)> {
+pub(super) fn form(op: Mnemonic, lane: usize) -> Option<(u32, bool, bool)> {
     use Mnemonic::*;
     Some(match op {
         Vfmadd132pd | Vfmadd132ps | Vfmadd132sd | Vfmadd132ss => (132, false, false),
@@ -252,6 +263,24 @@ fn multiply_add<const M: u32, const E: u32>(
         return polarity;
     }
     polarity | magnitude
+}
+
+// Call the same arithmetic as the exception handler from a translated
+// instruction. Here the live thread owns MXCSR instead of a saved CONTEXT.
+pub(super) fn translated<const M: u32, const E: u32>(
+    args: [u64; 3],
+    negate: bool,
+    subtract: bool,
+) -> u64 {
+    let mut status = 0u32;
+    // SAFETY: MXCSR is present on x86-64. Only the sticky flags change.
+    unsafe {
+        std::arch::asm!("stmxcsr [{}]", in(reg) &mut status, options(nostack, preserves_flags))
+    };
+    let result = multiply_add::<M, E>(args, negate, subtract, &mut status);
+    // SAFETY: the control bits came from this thread.
+    unsafe { std::arch::asm!("ldmxcsr [{}]", in(reg) &status, options(nostack, preserves_flags)) };
+    result
 }
 
 pub(super) fn fused(ins: &Instruction, mut dst: V, b: V, c: V, status: &mut u32) -> Option<V> {

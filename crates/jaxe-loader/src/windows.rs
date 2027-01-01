@@ -55,7 +55,7 @@ pub struct BindReport {
 pub fn load(prepared: &PreparedImage, dir: &Path) -> Result<LoadedImage> {
     jaxe_core::ensure_outside_repo(dir)?;
     std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
-    let translated = crate::console_insn::legacy::prepare_legacy(prepared)?;
+    let mut translated = crate::console_insn::legacy::prepare_legacy(prepared)?;
     let (path, data) = if let Some(copy) = &translated {
         // Preserve the launcher's image discovery and cleanup convention.
         // Include both the original identity and this CPU's translated copy.
@@ -104,6 +104,25 @@ pub fn load(prepared: &PreparedImage, dir: &Path) -> Result<LoadedImage> {
         path = %loaded.path.display(),
         "image mapped"
     );
+    if let Some(copy) = &mut translated
+        && crate::legacy_translation_enabled()
+    {
+        // SAFETY: this mapping is still private. No callbacks have run.
+        unsafe {
+            crate::console_insn::legacy::bmi_native::install(loaded.base(), prepared, &copy.bytes);
+            crate::console_insn::legacy::vector_native::install(
+                loaded.base(),
+                prepared,
+                &copy.bytes,
+            );
+            crate::console_insn::legacy::functions::install(
+                loaded.base(),
+                prepared,
+                &copy.bytes,
+                &mut copy.candidates,
+            );
+        };
+    }
     if let Some(copy) = translated
         && let Err(e) = crate::console_insn::legacy::register(loaded.base(), copy)
     {
@@ -529,12 +548,22 @@ impl LoadedImage {
             .name("title-main".into())
             .stack_size(stack)
             .spawn(move || {
+                let legacy = crate::legacy_translation_enabled();
+                if legacy {
+                    tracing::info!("legacy startup: entering title thread setup");
+                }
                 on_start();
                 #[cfg(feature = "diagnostics")]
                 crate::tls_watch::arm_this_thread();
                 for (name, dll) in &dlls {
+                    if legacy {
+                        tracing::info!(dll = %name, "legacy startup: attaching DLL");
+                    }
                     // SAFETY: forwarded from the caller of `spawn_main`.
                     unsafe { dll.attach() }.with_context(|| format!("attaching {name}"))?;
+                }
+                if legacy {
+                    tracing::info!("legacy startup: entering TLS callbacks");
                 }
                 // SAFETY: forwarded from the caller of `spawn_main`.
                 unsafe { self.run_tls_callbacks(DLL_PROCESS_ATTACH) };
@@ -543,6 +572,9 @@ impl LoadedImage {
                 // SAFETY: the entry RVA came from the original image header.
                 let entry: Entry =
                     unsafe { std::mem::transmute(self.base() + self.info.entry_rva as usize) };
+                if legacy {
+                    tracing::info!("legacy startup: entering title");
+                }
                 // SAFETY: forwarded from the caller of `spawn_main`.
                 Ok(unsafe { entry(std::ptr::null_mut()) })
             })

@@ -140,11 +140,16 @@ fn real_windows_delivery_and_loader() {
         ..Host::default()
     });
     assert_eq!(CHOSEN.get(), Some(&Some(ALL)));
+    let trial = !std::env::var("JAXE_LEGACY_TRANSLATION").is_ok_and(|v| v.trim() == "0");
+    assert_eq!(legacy_translation_enabled(), trial);
     let base = query(probe as *const () as u64).unwrap().AllocationBase as usize;
     let own = crate::LoadedImage::test_image(base);
     crate::threads::mapped(&own).unwrap();
     crate::report_crashes().unwrap();
     assert_eq!(ACTIVE.get(), Some(&ALL));
+    if !trial {
+        assert!(!bmi::page_query_available());
+    }
     // SAFETY: register and remove a test-only handler around the static leaf.
     let token = unsafe { AddVectoredExceptionHandler(1, Some(simulate_missing)) };
     // A real unrelated trap in a registered module must remain unowned.
@@ -157,12 +162,14 @@ fn real_windows_delivery_and_loader() {
         ExceptionAddress: unrelated.Rip as *mut _,
         ..Default::default()
     };
-    assert!(!unsafe { resume(&mut unrelated, &record, &[0x0f, 0x0b]) });
+    let trap = Decoder::with_ip(64, &[0x0f, 0x0b], unrelated.Rip, DecoderOptions::NONE).decode();
+    assert!(!unsafe { resume(&mut unrelated, &record, trap) });
     assert_eq!(unrelated.Rip, probe as *const () as u64);
     assert!(!token.is_null());
     let input = [1.0f32, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0];
     let mut output = [0xccu8; 172];
-    unsafe { probe(input.as_ptr(), output.as_mut_ptr()) };
+    // SAFETY: the probe only accesses the fixed-size buffers above.
+    startup::check_dispatch(|| unsafe { probe(input.as_ptr(), output.as_mut_ptr()) });
     eprintln!(
         "Windows context flags {:x}, {} markers, {} vector or scalar, {} BMI",
         FLAGS.load(Ordering::Relaxed),
@@ -196,6 +203,10 @@ fn real_windows_delivery_and_loader() {
     let offset = counts_leaf as *const () as usize - base;
     let image = crate::load(&p, &dir).unwrap();
     verify_bit_leaf(base, &image);
+    verify_bmi_leaf(base, &image);
+    functions::tests::verify(base, &image);
+    vector_tests::verify(base, &image);
+    worker_tests::verify(base, &image);
     let ip = image.base() + offset;
     assert_eq!(blake3::hash(&p.bytes), before);
     assert_eq!(
@@ -205,6 +216,7 @@ fn real_windows_delivery_and_loader() {
     // SAFETY: only the self-contained assembly leaf above is invoked. It
     // needs no imports, TLS or initialization, and uses the same Windows ABI.
     let leaf: unsafe extern "system" fn(u64) -> u64 = unsafe { std::mem::transmute(ip) };
+    let queries = super::super::QUERIES.load(Ordering::Relaxed);
     for x in [0u64, 1, 3, 8, 1 << 63, u64::MAX] {
         assert_eq!(
             unsafe { leaf(x) },
@@ -212,8 +224,13 @@ fn real_windows_delivery_and_loader() {
         );
     }
     assert_eq!(HANDLED.load(Ordering::Relaxed), pre + 12);
+    let code_queries = super::super::QUERIES.load(Ordering::Relaxed) - queries;
+    check_live_protections(ip as u64);
     unsafe { image.unload() };
     assert!(counts::original(ip as u64).is_none());
+    assert!(!bmi::title_code(ip as u64, 5));
+    check_private_allocation();
+    check_resident_operands();
     let mut files = std::fs::read_dir(&dir).unwrap();
     let file = files.next().unwrap().unwrap().path();
     assert!(
@@ -226,7 +243,146 @@ fn real_windows_delivery_and_loader() {
     );
     std::fs::remove_file(file).unwrap();
     std::fs::remove_dir(dir).unwrap();
+    // These instructions have no memory operands. A resident code page
+    // must not require a full region walk for every trap.
+    let disabled = std::env::var("JAXE_LEGACY_PAGE_QUERY").is_ok_and(|s| s.trim() == "0");
+    if disabled {
+        assert!(!bmi::page_query_available());
+    }
+    // Both 5-byte instructions run six times. The final 14 bytes of a
+    // page deliberately take the full check, even for a shorter marker.
+    let expected = [ip, ip + 5]
+        .into_iter()
+        .filter(|addr| !bmi::page_query_available() || addr % 4096 > 4096 - 15)
+        .count() as u64
+        * 6;
+    eprintln!("region walks for 12 count traps: {code_queries}");
+    assert_eq!(code_queries, expected, "region walks for 12 count traps");
 }
+
+// Only a single, currently readable page qualifies for the short read
+// path. Probe the same address after protection changes. The guard must
+// remain armed for the application.
+fn check_resident_operands() {
+    use windows_sys::Win32::System::Memory::{
+        MEM_RELEASE, MEM_RESERVE, PAGE_NOACCESS, VirtualAlloc, VirtualFree, VirtualProtect,
+    };
+    // SAFETY: fresh two-page data allocation owned by this test process.
+    unsafe {
+        let ptr = VirtualAlloc(
+            std::ptr::null(),
+            8192,
+            MEM_COMMIT | MEM_RESERVE,
+            PAGE_READWRITE,
+        );
+        assert!(!ptr.is_null());
+        let addr = ptr as u64;
+        ptr.cast::<u64>().write_volatile(17);
+        let mut bytes = [0; 8];
+        let available = bmi::page_query_available() && functions::enabled();
+        assert_eq!(bmi::resident_read(addr, 8), available);
+        assert!(read(addr, &mut bytes).is_some());
+        assert_eq!(u64::from_le_bytes(bytes), 17);
+        assert!(!bmi::resident_read(addr + 4092, 8));
+        assert!(read(addr + 4092, &mut bytes).is_some());
+        for mode in [PAGE_NOACCESS, PAGE_READWRITE | PAGE_GUARD] {
+            let mut old = 0;
+            assert_ne!(VirtualProtect(ptr, 4096, mode, &mut old), 0);
+            assert!(!bmi::resident_read(addr, 8));
+            assert!(read(addr, &mut bytes).is_none());
+            assert_eq!(query(addr).unwrap().Protect, mode);
+            assert_ne!(VirtualProtect(ptr, 4096, PAGE_READWRITE, &mut old), 0);
+            assert_eq!(ptr.cast::<u64>().read_volatile(), 17);
+        }
+        assert_ne!(VirtualFree(ptr, 0, MEM_RELEASE), 0);
+    }
+}
+
+// Simulate a stale registration after address reuse. Even if its base is
+// listed and the page is executable and resident, private memory is not
+// code from an image. Never execute anything from this allocation.
+fn check_private_allocation() {
+    use windows_sys::Win32::System::Memory::{MEM_RELEASE, MEM_RESERVE, VirtualAlloc, VirtualFree};
+    // SAFETY: a fresh read-only executable page in the isolated child.
+    let ptr = unsafe {
+        VirtualAlloc(
+            std::ptr::null(),
+            4096,
+            MEM_RESERVE | MEM_COMMIT,
+            PAGE_EXECUTE_READ,
+        )
+    };
+    assert!(!ptr.is_null());
+    // SAFETY: touching one readable byte makes the page resident.
+    assert_eq!(unsafe { ptr.cast::<u8>().read_volatile() }, 0);
+    bmi::mapped(ptr as usize);
+    let allowed = bmi::title_code(ptr as u64, 5);
+    bmi::unmapped(ptr as usize);
+    // SAFETY: release exactly the allocation made here.
+    assert_ne!(unsafe { VirtualFree(ptr, 0, MEM_RELEASE) }, 0);
+    assert!(!allowed);
+}
+
+// Only change the mapped test copy, never the running executable. Reuse
+// the same IP before, during and after each protection change.
+fn check_live_protections(ip: u64) {
+    use windows_sys::Win32::System::Memory::{PAGE_NOACCESS, VirtualProtect};
+    let page = ip & !4095;
+    let protect = |at: u64, mode| {
+        let mut old = 0;
+        // SAFETY: this is a page in the private test copy's code section.
+        let ok = unsafe { VirtualProtect(at as *const _, 4096, mode, &mut old) };
+        assert_ne!(ok, 0);
+        old
+    };
+    for mode in [PAGE_READONLY, PAGE_NOACCESS, PAGE_EXECUTE_READ | PAGE_GUARD] {
+        assert!(bmi::title_code(ip, 5));
+        let old = protect(page, mode);
+        assert!(!bmi::title_code(ip, 5));
+        assert!(counts::original(ip).is_none());
+        assert_eq!(query(ip).unwrap().Protect, mode);
+        protect(page, old);
+        assert!(counts::original(ip).is_some());
+    }
+    // A check near a page end must validate the whole instruction. Check
+    // both the accepted spanning case and a split at a protection boundary.
+    let next = page + 4096;
+    // A six-byte instruction eight bytes before the page end is local.
+    // Neighbouring seven-to-fifteen byte instructions may actually cross.
+    let checks = |addr, len, ok| {
+        let before = super::super::QUERIES.load(Ordering::Relaxed);
+        assert_eq!(bmi::title_code(addr, len), ok);
+        super::super::QUERIES.load(Ordering::Relaxed) - before
+    };
+    // SAFETY: mapped readable test page, bring it into the working set.
+    unsafe { std::ptr::read_volatile((next - 8) as *const u8) };
+    let local = checks(next - 8, 6, true);
+    let span = checks(next - 2, 5, true);
+    eprintln!("page edge six-byte local walks={local}, actual crossing walks={span}");
+    if bmi::page_query_available() && functions::enabled() && functions::loops() {
+        assert_eq!(local, 0);
+    }
+    assert!(span > 0);
+    assert!(!bmi::title_code(next - 8, 0));
+    assert!(!bmi::title_code(next - 8, 16));
+    let old = protect(next, PAGE_READONLY);
+    for bytes_left in 1..=15 {
+        for len in 1..=15 {
+            let allowed = len <= bytes_left;
+            let walks = checks(next - bytes_left as u64, len, allowed);
+            if !allowed {
+                assert!(walks > 0);
+            }
+        }
+    }
+    assert!(bmi::title_code(next - 2, 2));
+    assert!(!bmi::title_code(next - 2, 5));
+    protect(next, old);
+    assert!(bmi::title_code(next - 2, 5));
+}
+
+#[path = "vector_tests.rs"]
+mod vector_tests;
 
 #[path = "oracle.rs"]
 mod reference;
@@ -310,3 +466,114 @@ fn verify_bit_leaf(base: usize, image: &crate::LoadedImage) {
     }
     assert_eq!(actual, expected);
 }
+
+// Compare full destination widths, untouched sources and live arithmetic
+// flags on both sides of a low/high-register and aliasing mix.
+#[unsafe(naked)]
+unsafe extern "system" fn bmi_leaf(_x: u64, _out: *mut u64) {
+    std::arch::naked_asm!(
+        "mov r9,rcx",
+        "mov r10,-1",
+        "mov eax,ecx",
+        "add eax,eax",
+        "pushfq",
+        "pop qword ptr [rdx]",
+        "rorx r10d,r9d,17",
+        "pushfq",
+        "pop qword ptr [rdx+8]",
+        "mov [rdx+16],r10",
+        "rorx eax,r10d,7",
+        "mov [rdx+24],rax",
+        "rorx r9d,r9d,32",
+        "mov [rdx+32],r9",
+        "pushfq",
+        "pop qword ptr [rdx+40]",
+        "andn r11d,eax,r9d",
+        "pushfq",
+        "pop qword ptr [rdx+48]",
+        "mov [rdx+56],r11",
+        "andn r10d,r10d,ecx",
+        "pushfq",
+        "pop qword ptr [rdx+64]",
+        "mov [rdx+72],r10",
+        "mov [rdx+80],rcx",
+        "ret",
+        ".fill 128,1,0x90"
+    )
+}
+
+fn verify_bmi_leaf(base: usize, image: &crate::LoadedImage) {
+    let start = bmi_leaf as *const () as usize;
+    let copy = image.base() + (start - base);
+    let mut bytes = [0; 128];
+    read_checked(start as u64, &mut bytes).unwrap();
+    let end = Decoder::new(64, &bytes, DecoderOptions::NONE)
+        .into_iter()
+        .find(|i| i.mnemonic() == Mnemonic::Ret)
+        .unwrap()
+        .next_ip() as usize;
+    let code = &bytes[..end];
+    let mut wrong = code.to_vec();
+    wrong[end - 1] ^= 1;
+    // SAFETY: private mapping of this self-contained leaf before first use.
+    unsafe {
+        assert_eq!(bmi_native::translate(copy, &wrong, ALL.bmi), [0, 0]);
+        assert_eq!(bmi_native::translate(copy, code, ALL.bmi), [3, 2]);
+        assert_eq!(bmi_native::translate(copy, code, ALL.bmi), [0, 0]);
+    }
+    // SAFETY: the same ABI and leaf body as above, now entirely baseline x64.
+    let translated: unsafe extern "system" fn(u64, *mut u64) = unsafe { std::mem::transmute(copy) };
+    let before = bmi::HANDLED.load(Ordering::Relaxed);
+    let run = |op: unsafe extern "system" fn(u64, *mut u64), x: u64| {
+        let mut out = [0u64; 11];
+        // SAFETY: both leaves write exactly 11 words to the output.
+        unsafe { op(x, out.as_mut_ptr()) };
+        for i in [0, 1, 5] {
+            out[i] &= 0x8d5;
+        } // arithmetic flags
+        for i in [6, 8] {
+            out[i] &= 0x8c1;
+        } // defined ANDN flags
+        out
+    };
+    for x in [
+        0,
+        1,
+        1 << 30,
+        1 << 31,
+        1 << 63,
+        u64::MAX,
+        0x1234_5678_fedc_ba98,
+    ] {
+        let actual = run(translated, x);
+        let a = (x as u32).rotate_right(17);
+        let b = a.rotate_right(7);
+        let c = !b & x as u32;
+        let d = !a & x as u32;
+        let flags = |v: u32| u64::from(v == 0) << 6 | u64::from(v >> 31) << 7;
+        let f = actual[0];
+        assert_eq!(
+            actual,
+            [
+                f,
+                f,
+                a.into(),
+                b.into(),
+                x as u32 as u64,
+                f,
+                flags(c),
+                c.into(),
+                flags(d),
+                d.into(),
+                x
+            ]
+        );
+        if std::is_x86_feature_detected!("bmi1") && std::is_x86_feature_detected!("bmi2") {
+            assert_eq!(actual, run(bmi_leaf, x));
+        }
+    }
+    assert_eq!(bmi::HANDLED.load(Ordering::Relaxed), before);
+}
+
+#[path = "worker_tests.rs"]
+mod worker_tests;

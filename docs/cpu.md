@@ -27,6 +27,256 @@ use the same policy. Inspection and AVX2 hosts skip this work. The
 count sites. These are static counts. The periodic console instruction
 debug report includes the number of faults handled so far when nonzero.
 
+### Experimental load-time translation
+
+The [AVX1 investigation](avx1-translation.md) explains the progression
+from startup diagnostics to driving tests and the remaining evidence gap.
+On this branch the extra passes start automatically when the loader
+selects AVX1 compatibility. Check `legacy AVX translation settings` for
+`translation=true`. No switch forces these passes onto an AVX2 host.
+Set `JAXE_LEGACY_TRANSLATION=0` and restart to keep automatic compatibility
+without the extra passes, page shortcut, observer or temporal override.
+Remove it and restart to restore automatic selection. The individual
+controls below apply within the experiment.
+
+For one frequently sampled startup routine the loader can translate
+register-only 32-bit RORX and ANDN operations before execution. The
+`legacy startup BMI instructions translated` line reports the counts
+installed in memory.
+Set `JAXE_LEGACY_BMI_NATIVE=0` and restart to compare with the exception
+path. Remove the setting to restore automatic selection.
+
+In selected startup loops the loader can split 256-bit integer
+operations into pairs of 128-bit AVX operations. It also uses an AVX
+masked store with matching four- or eight-byte lanes and interleaves
+the halves for the supported 64-bit permutation. The startup log reports
+`masked_stores` and `vector_calls`. Unsupported sites retain exception
+handling. Set `JAXE_LEGACY_VECTOR_NATIVE=basic` to keep just the first
+two loops, or `JAXE_LEGACY_VECTOR_NATIVE=0` to disable these loop
+replacements. Restart after changing the setting. Remove the setting to restore
+automatic selection.
+
+The broader pass uses the main executable's runtime function table.
+It checks each candidate against a second decode from the function entry,
+the mapped bytes and the host's missing features. It handles register
+shifts, bit extraction, bit masks, counts, rotates and selected vector
+operations. Six checked routines also allow adjacent instructions to
+share a replacement. A memory shift keeps its read at the original
+instruction address. Unrecognized cases retain their existing handling.
+
+The `legacy function translation` line reports additional installations
+and elapsed time. Set `JAXE_LEGACY_FUNCTIONS=0` and restart to keep
+only the earlier replacements and full operand queries. The BMI and
+vector switches above also control their respective portions of this
+pass. The basic vector setting limits it to the earlier two loops.
+
+During loading the same checks cover more vector operations and masked
+stores. Two small shift routines and two callers of a packed multiply-add
+routine have separate checks because the leaf routines lack unwind entries.
+The packed path preserves fused rounding and uses the original routine for
+nonstandard rounding, unmasked exceptions, misaligned output or records
+spanning pages. The log reports `masked`, `leaf_shifts` and `fused_calls`.
+Set `JAXE_LEGACY_LOADING=0` and restart to compare without these additional
+replacements. The loading counters stay on. Remove it to restore automatic
+selection.
+
+On processors without FMA, eligible single-precision register operations
+use a shared helper. Jaxe checks the registers and operand order at load
+time. The helper keeps a separate copy of the AVX registers on each
+calling thread's stack and rounds each multiply-add once. The log counts
+these sites as `fused_registers`.
+
+Loading workers can also use direct AVX replacements for masked reads,
+broadcasts and lane swaps. The `masked_reads` count covers loads with
+per-lane masks. Two additional checked leaf routines handle register
+arithmetic and a bit field update. To compare with the previous loading
+path, set `JAXE_LEGACY_WORKERS=0` and restart. Remove the setting to
+restore automatic selection.
+
+When the worker path is active, the loader can also translate selected
+single- and double-precision fused operations with memory inputs, broadcasts,
+bit operations, two byte-swapped stores, unsigned multiply and short vector
+sequences. The log counts calls that use memory operands as `memory_ops`.
+These calls access the original address at the original width. A memory
+fault inside a helper can report a different instruction address. The
+ordinary fallback remains available at untranslated sites. To restore
+the previous worker path, set `JAXE_LEGACY_MEMORY=0` and restart. Remove
+the setting to enable automatic selection again.
+
+The loading loop pass covers memory-input ANDN, selected vector
+loads, lane shuffles, widening operations and checked pairs of short
+instructions. It also checks the actual length of an already decoded
+instruction near a page boundary. For example, a six-byte instruction
+with eight bytes left on the page needs only that page. Count markers
+still require room for the original operation. Set `JAXE_LEGACY_LOOPS=0`
+and restart to compare with the previous worker and page checks.
+
+The intro pass uses the existing fused arithmetic helpers in additional
+checked leaf routines. It also handles signed comparisons, short vector
+pairs and register permutations across both halves of a 256-bit vector.
+Translated instructions avoid a fault and its page checks. Remaining
+faults still validate the current mapping. Set `JAXE_LEGACY_INTRO=0`
+and restart to disable this pass. Disabling the loop pass also disables it.
+
+On AVX-only hosts the next pass also checks small routines without
+Windows unwind entries. It starts at a direct call target verified from
+an existing function and checks the instruction boundaries, return and
+mapped bytes. Other entry points keep the fallback. The translation
+log counts these checked routines as `direct_leaves` and installed
+register conversions as `half_registers`. A CPU with F16C keeps its
+native half conversions.
+
+This pass also covers double-precision register FMA, additional vector
+shifts, permutations, widening and some byte-swapped reads. Set
+`JAXE_LEGACY_SIMD=0` and restart to disable the extra translations.
+Disabling the intro pass also disables them. The shared arithmetic
+fixes for half underflow and signed zero still apply.
+
+On CPUs missing F16C, the operand pass also handles half conversions
+that read or write memory. Each conversion reads or writes exactly 8
+or 16 bytes. The log reports queued memory conversions as `half_memory`
+and failed installations in `skipped`. The latter only counts attempted
+installs. Other sites may still take the fallback. The pass also handles
+selected integer vector operations, byte-swapped memory accesses, an
+indexed audio mix and pairs with verified instruction boundaries.
+Set `JAXE_LEGACY_OPERANDS=0` and restart to disable this pass.
+Disabling the SIMD pass also disables it.
+
+The scene pass translates short register operations in the main image.
+It can combine a signed comparison and a saturating pack in one call
+when both instructions are verified and the second has no separate
+entry. Selected bit counts and vector operations have checked neighbors.
+Other replacements keep the same instruction length, including 32-bit
+lane interleaves and 128-bit masked loads and stores. The log reports
+queued pairs as `scene_pairs` and installed interleaves as `unpacks`.
+The fallback still checks current page permissions on each exception.
+Set `JAXE_LEGACY_SCENE=0` and restart to disable this pass.
+Disabling the operand pass also disables it.
+
+The gameplay pass covers additional short comparisons and packs in
+sound and gameplay routines, signed vector conversions, blends, shifts
+with separate counts per lane, and selected memory operands. Only
+verified code ranges are eligible. A branch into the second instruction
+prevents pairing. Long shift sequences use the loader's variable-size
+code buffer. The log reports whether this pass is enabled as
+`play_translation`. Check the installed counts and `skipped` separately.
+Set `JAXE_LEGACY_PLAY=0` and restart to keep the earlier scene pass
+without these additions. Disabling the scene pass disables both.
+
+The next pass recognizes repeated signed packs followed by a second
+pack or an upper-lane extract, including on sound threads. It also
+handles selected shifts, permutations and byte-swapped reads. It runs
+before the first game thread starts. Check `stream_translation` in the
+loader log. Set `JAXE_LEGACY_STREAM=0` and restart to disable this pass
+while retaining the gameplay pass. Disabling the gameplay pass also
+disables this pass.
+
+On the same approved image, the loader also handles short register
+operations with a verified neighbor and selected blocks outside the x64
+unwind table. It checks the original instruction boundaries and prepared
+bytes before installation. Ambiguous branch targets stay on the fallback.
+Check `block_translation` and `block_pairs` alongside the installed count
+and `skipped`. Set `JAXE_LEGACY_BLOCKS=0` and restart to disable these
+additions and the single-precision path below. Disabling the stream
+pass also disables them.
+
+On the same legacy path, the playback pass covers additional leaf code,
+short mask comparisons on sound threads, stack-source BLSR and bit scans.
+It runs before execution and retains exception handling for unverified
+instructions. Check `playback_translation` in the loader log. Set
+`JAXE_LEGACY_PLAYBACK=0` and restart to disable this pass and its dependent gap scan.
+
+On the approved main image, a cached index of verified executable regions
+between Windows runtime functions lets the loader follow branches beyond
+early returns. Each replacement needs an independent decode, a matching
+instruction boundary from the image walk and unchanged live bytes. This
+pass only replaces single instructions of at least five bytes. The loading
+log gives the installed count in `gap_sites`. Set `JAXE_LEGACY_GAPS=0`
+and restart to skip this pass alone. No writable cache or saved machine
+addresses are required. The wide FMA helper now retries only the affected
+lanes on a mixed vector, masking them before conversion.
+
+On AVX hosts missing FMA, `wide_fma` uses double precision for the exact
+product and corrects midpoint rounding before converting back to single
+precision. Packed operations process four lanes together. Set
+`JAXE_LEGACY_WIDE_FMA=0` and restart to use the shared software arithmetic for translated operations.
+
+The loader shares AVX1 code between single-precision operations with the
+same operand order, registers, width and signs. Normal cases save three
+temporary vector registers for scalar and 128-bit inputs, or four for
+256-bit inputs. Tiny nonzero results, NaNs and rounding midpoint cases
+return to the full-state helper before the destination is written.
+The original memory load still runs once. Set `JAXE_LEGACY_DIRECT_FMA=0`
+and restart to keep wide arithmetic but disable these direct routines.
+
+Check `direct_fma_entries` in the translation summary alongside `skipped`.
+It counts generated routines across the register and memory tables.
+During observation, `wide_fma_delta` counts single-precision calls to the
+full-state helper, excluding direct completions and exception handlers.
+Each thread reports complete batches of 4,096 calls. Pending calls may
+appear in a later interval or go unreported when a thread exits. A low
+count with direct routines enabled is expected. Neither count measures time.
+
+For legacy AVX with Series S, explicit 1920x1080 output and the host
+upscaler switched off, Jaxe keeps the temporal mode used at other
+resolutions. This leaves the stock UI pool intact. The change requires
+a recognized image and selector. Ultrawide output has its own path.
+Set `JAXE_LEGACY_TEMPORAL=0` and restart to restore the stock choice.
+
+Loading intervals report the part of `code_check_delta_ms` spent on
+checks that required a full region query as `region_check_delta_ms`.
+The timers sum elapsed time across threads. They can exceed the window
+length. Site samples record the last completed handler at each poll.
+Separately, `thread_sites` lists the most frequently sampled Windows
+thread ID and instruction pairs, up to 32 instead of eight when the new
+pass is enabled. At most one completed handler per poll
+contributes a pair. Match IDs to sound thread messages in the same run.
+Neither sample list measures the fraction of all exceptions at each site.
+
+For a fault in resident code, Jaxe asks Windows for the current image
+allocation and the protection of the instruction page. It uses a full
+region query for possible page crossings and when the page checks are
+unavailable. For a small read within one resident data page it checks
+that page's current permissions before asking Windows to copy the data.
+Writes retain full region checks. The loader never reuses permissions
+from an earlier fault.
+Set `JAXE_LEGACY_PAGE_QUERY=0` and restart to force full region queries
+for comparison. Remove it to restore automatic selection.
+
+### If the window never opens
+
+Check the last legacy startup line for thread setup, DLL attachment,
+TLS callbacks or entry. On an AVX-only launch Jaxe also checks for a
+first present after roughly 4, 10, 20, 30, 35, 40, 60, 90 and 120 seconds
+on the title thread.
+If the process is still waiting, each report includes a title thread
+stack, the last fallback site and cumulative BMI, vector/scalar and
+declined fallback counts. `code_page_checks` and `code_region_checks`
+show which validation path ran. `code_check_ms` is the part of handler
+time spent querying instruction mappings. If a frame appears during
+observation, Jaxe logs these counters even on a quick launch. Handler
+time sums work across threads and can exceed elapsed time.
+The observer polls the latest fault about every 50 ms while checks are
+advancing. `frequent_sites` shows up to five addresses and their sample
+counts since the previous report. These are estimates of activity. Use
+the cumulative counters for totals. The stack is omitted under a
+debugger. Set `JAXE_STALL_S=0` to disable these timed checks.
+
+If it stays stuck, wait for the 120-second sample before stopping it and
+use Save Logs. Review the report before sharing. An unchanged site alone cannot
+tell a busy loop from repeated calls to the same instruction.
+
+### If the window opens but stays black
+
+After detecting the first present, Jaxe logs `legacy loading` every ten
+seconds for up to ten minutes, including intervals with no new frames.
+Disabling the operand pass restores the five-minute sampling window.
+Check `new_presents`, `bmi_delta`, `vector_scalar_delta`, `declined_delta`
+and `frequent_sites` together. Handler and code check times sum work across
+threads within each interval. This phase reads counters without suspending
+workers. Note when the first visible picture appeared or how long the
+window stayed black, then use Save Logs.
+
 ### Limits and recovery
 
 Frequent faults can be expensive. Synthetic CPU tests do not establish
@@ -48,7 +298,10 @@ Run `cargo test --locked -p jaxe-loader --lib` for the portable checks.
 On a Windows reference machine with AVX2, BMI1, BMI2, FMA and F16C,
 run `cargo test --locked --release -p jaxe-loader --lib console_insn:: -- --include-ignored --nocapture`.
 A child process compares synthetic instructions with native hardware
-and exercises Windows exception delivery and a prepared test image.
+and exercises Windows exception delivery and a prepared test image. It also checks the BMI replacements against
+native arithmetic flags, register aliases and full-width results.
+Vector checks cover both halves, overlapping registers, all four- and
+eight-lane store masks and inactive lanes across a page boundary.
 
 ## Comparing settings
 

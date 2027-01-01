@@ -16,7 +16,7 @@ mod tiles;
 use std::path::Path;
 
 pub use options::{DisableUpscaling, INI_NAME, Options};
-pub use patches::{JaxeSizes, series_s_upscaler_patch};
+pub use patches::{JaxeSizes, series_s_temporal_patch, series_s_upscaler_patch};
 
 /// The options of the file at `path` (written with its defaults if there is none), with `size` over its size:
 /// `Some(None)` the monitor's, `Some(Some(size))` that one, `None` the file's own.

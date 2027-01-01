@@ -44,7 +44,8 @@ pub mod vehicle_notch;
 mod windows;
 
 pub use after::call_after;
-pub use console_insn::legacy::select_legacy_cpu;
+pub use console_insn::legacy::{select_legacy_cpu, legacy_translation_enabled};
+pub use console_insn::legacy::startup::observe_legacy_startup;
 pub use crash::{
     locate, hang_dump, log_crash, log_crashes_to, note_title_output, report_crashes,
     report_unhandled,

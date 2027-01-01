@@ -15,6 +15,7 @@ pub(crate) struct CopyImage {
     pub(crate) bytes: Vec<u8>,
     sites: Vec<Site>,
     pub(super) native: usize,
+    pub(crate) candidates: functions::Candidates,
 }
 const MARKER: [u8; 2] = [0x0f, 0x0b];
 
@@ -28,6 +29,7 @@ pub(crate) fn prepare_legacy(p: &PreparedImage) -> Result<Option<CopyImage>> {
 fn prepare(p: &PreparedImage, m: Missing) -> Result<Option<CopyImage>> {
     let mut sites = Vec::new();
     let mut native = 0;
+    let mut candidates = functions::Candidates::new(p);
     let mut out = None;
     let mut ranges: Vec<(usize, usize, usize)> = Vec::new();
     for section in &p.info.sections {
@@ -67,6 +69,7 @@ fn prepare(p: &PreparedImage, m: Missing) -> Result<Option<CopyImage>> {
                 native += 1;
                 continue;
             }
+            candidates.record(&ins);
             if !matches!(
                 (ins.mnemonic(), m.tzcnt, m.lzcnt),
                 (Mnemonic::Tzcnt, true, _) | (Mnemonic::Lzcnt, _, true)
@@ -96,6 +99,7 @@ fn prepare(p: &PreparedImage, m: Missing) -> Result<Option<CopyImage>> {
         bytes,
         sites,
         native,
+        candidates,
     }))
 }
 
@@ -151,10 +155,11 @@ pub(crate) fn unmapped(base: usize) {
     }
 }
 pub(super) fn original(ip: u64) -> Option<Instruction> {
-    let base = query(ip)?.AllocationBase as usize;
-    if base == 0 {
-        return None;
-    }
+    // A count marker is shorter than its original instruction. Validate
+    // the whole original against this registered executable region before
+    // checking the bytes. Do not query the same region twice more.
+    let page = bmi::title_page(ip, 15)?;
+    let base = page.base;
     let offset = u32::try_from((ip as usize).checked_sub(base)?).ok()?;
     let t = TABLES
         .iter()
@@ -165,7 +170,10 @@ pub(super) fn original(ip: u64) -> Option<Instruction> {
         .get(t.sites.binary_search_by_key(&offset, |s| s.rva).ok()?)?;
     let n = usize::from(site.len);
     let mut bytes = [0u8; 15];
-    read(ip, &mut bytes[..n])?;
+    if n > page.remaining {
+        return None;
+    }
+    read_checked(ip, &mut bytes[..n])?;
     if bytes[..2] != MARKER || bytes[2..n] != site.original[2..n] {
         return None;
     }
