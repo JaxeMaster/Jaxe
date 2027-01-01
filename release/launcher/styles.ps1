@@ -540,6 +540,8 @@ $uiStylesXaml = @'
           <StackPanel Orientation="Horizontal">
             <Ellipse x:Name="Changed" Width="7" Height="7" Margin="0,1,10,0" VerticalAlignment="Center"
                      Visibility="Collapsed" Fill="{DynamicResource AccentBrush}"/>
+            <TextBlock x:Name="Advice" Text="&#xE7BA;" FontFamily="Segoe MDL2 Assets" Margin="0,0,7,0"
+                       VerticalAlignment="Center" Visibility="Collapsed" Foreground="{DynamicResource WarnBrush}"/>
             <TextBlock x:Name="Caption" FontSize="14.5" FontWeight="SemiBold" Foreground="{DynamicResource TextBrush}"/>
           </StackPanel>
           <TextBlock x:Name="Hint" FontSize="12.5" Foreground="{DynamicResource MutedBrush}"
