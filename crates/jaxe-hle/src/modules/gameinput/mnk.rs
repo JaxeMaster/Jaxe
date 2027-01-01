@@ -210,7 +210,7 @@ pub(crate) const CONTROLS: &[ControlMeta] = &[
     ControlMeta {
         key: "LightRT",
         label: "Light RT (hold)",
-        about: "Hold for half throttle while driving or a half pull of the right trigger on foot.",
+        about: "Hold for the selected throttle while driving or a half pull of the right trigger on foot.",
         default_text: "O",
     },
     ControlMeta {
@@ -1312,12 +1312,17 @@ impl PromptMode {
     }
 }
 
+pub(crate) const LIGHT_RT_STARTS: &[u8] = &[
+    5, 10, 15, 20, 25, 30, 35, 40, 45, 50, 55, 60, 65, 70, 75, 80, 85, 90, 95, 100,
+];
+
 #[derive(Clone, Debug)]
 pub(crate) struct Bindings {
     pub(crate) enabled: bool,
     pub(crate) mouse_sensitivity: f32,
     pub(crate) invert_y: bool,
     pub(crate) vehicle_auto_center: AutoCenterMode,
+    pub(crate) light_rt_start: u8,
     pub(crate) menu_mouse: bool,
     pub(crate) prompts: PromptMode,
     pub(crate) sensitivity: f32,
@@ -1517,6 +1522,10 @@ impl Bindings {
             "VehicleAutoCenter = {}\n",
             self.vehicle_auto_center.as_str()
         ));
+        // Keep default profiles readable by older versions that reject unknown settings.
+        if self.light_rt_start != 50 {
+            out.push_str(&format!("LightRTStart = {}\n", self.light_rt_start));
+        }
         out.push_str(&format!("MenuMouse = {}\n", on_off(self.menu_mouse)));
         out.push_str(&format!("Prompts = {}\n", self.prompts.as_str()));
         out.push_str(&format!("Sensitivity = {:.3}\n", self.sensitivity));
@@ -1641,6 +1650,7 @@ pub(crate) fn parse(file: &str) -> Result<Bindings, String> {
         mouse_sensitivity: DEFAULT_NATIVE_SENS,
         invert_y: false,
         vehicle_auto_center: AutoCenterMode::Auto,
+        light_rt_start: 50,
         menu_mouse: true,
         prompts: PromptMode::Auto,
         sensitivity: 0.135,
@@ -1690,6 +1700,14 @@ pub(crate) fn parse(file: &str) -> Result<Bindings, String> {
         }
         if out.eq_ignore_ascii_case("VehicleAutoCenter") {
             b.vehicle_auto_center = AutoCenterMode::parse(val).ok_or_else(err)?;
+            continue;
+        }
+        if out.eq_ignore_ascii_case("LightRTStart") {
+            let percent = val.parse::<u8>().map_err(|_| err())?;
+            if !LIGHT_RT_STARTS.contains(&percent) {
+                return Err(err());
+            }
+            b.light_rt_start = percent;
             continue;
         }
         if out.eq_ignore_ascii_case("MenuMouse") {

@@ -107,6 +107,7 @@ enum ControlRow {
     Sensitivity,
     InvertY,
     VehicleAutoCenter,
+    LightRtStart,
     MenuMouse,
     Prompts,
     Bind(usize),
@@ -125,6 +126,7 @@ fn control_rows() -> Vec<ControlRow> {
         ControlRow::Sensitivity,
         ControlRow::InvertY,
         ControlRow::VehicleAutoCenter,
+        ControlRow::LightRtStart,
         ControlRow::MenuMouse,
         ControlRow::Prompts,
     ];
@@ -767,6 +769,7 @@ fn control_choice_count(s: &State, row: ControlRow) -> usize {
         ControlRow::SaveSlots => s.menu.labels.slots.len().max(1),
         ControlRow::SaveIdentity => 1 + 3 * save_identities().len(),
         ControlRow::Sensitivity => SENS_STEPS.len(),
+        ControlRow::LightRtStart => mnk::LIGHT_RT_STARTS.len(),
         ControlRow::Bind(_) => 0,
     }
 }
@@ -778,6 +781,10 @@ fn control_current_edit_idx(row: ControlRow) -> usize {
         ControlRow::Sensitivity => nearest_sens_idx(b.mouse_sensitivity),
         ControlRow::InvertY => usize::from(b.invert_y),
         ControlRow::VehicleAutoCenter => b.vehicle_auto_center.to_index(),
+        ControlRow::LightRtStart => mnk::LIGHT_RT_STARTS
+            .iter()
+            .position(|&p| p == b.light_rt_start)
+            .unwrap_or_default(),
         ControlRow::MenuMouse => usize::from(b.menu_mouse),
         ControlRow::Prompts => b.prompts.to_index(),
         ControlRow::ResetDefaults => 0, // 0 = cancel, 1 = Standard, 2 = Standard FPS, 3 = everything
@@ -799,6 +806,7 @@ fn control_edit_choice_text(s: &State, row: ControlRow, idx: usize) -> String {
                 "on".to_owned()
             }
         }
+        ControlRow::LightRtStart => format!("{}%", mnk::LIGHT_RT_STARTS[idx]),
         ControlRow::VehicleAutoCenter => mnk::AutoCenterMode::from_index(idx)
             .display_label()
             .to_owned(),
@@ -995,6 +1003,12 @@ fn apply_control_edit(s: &mut State, row: ControlRow, idx: usize) {
                     if on { "on" } else { "off" },
                     p.file_name().unwrap_or_default().to_string_lossy()
                 )
+            })
+        }
+        ControlRow::LightRtStart => {
+            let percent = mnk::LIGHT_RT_STARTS[idx];
+            mnk::update(|b| b.light_rt_start = percent).map(|_| {
+                format!("{} -> {percent}%", jaxe_core::i18n::text("menu.controls.rt_start"))
             })
         }
         ControlRow::VehicleAutoCenter => {
@@ -1708,6 +1722,12 @@ fn control_row_info(item: ControlRow) -> (&'static str, String, &'static str, &'
             on_off(b.invert_y),
             "now",
             "Invert vertical camera mouse movement.",
+        ),
+        ControlRow::LightRtStart => (
+            jaxe_core::i18n::text("menu.controls.rt_start"),
+            format!("{}%", b.light_rt_start),
+            "now",
+            jaxe_core::i18n::text("menu.controls.rt_start_about"),
         ),
         ControlRow::VehicleAutoCenter => (
             jaxe_core::i18n::text("menu.camera.center_label"),
@@ -3764,6 +3784,44 @@ mod display_tests {
 
     fn bind_row(key: &str) -> ControlRow {
         ControlRow::Bind(mnk::CONTROLS.iter().position(|c| c.key == key).unwrap())
+    }
+
+    #[test]
+    fn f10_light_rt_start_defaults_to_half_and_saves_the_selected_percentage() {
+        const NAME: &str = concat!(
+            "settings::menu::display_tests::",
+            "f10_light_rt_start_defaults_to_half_and_saves_the_selected_percentage"
+        );
+        let Some(path) = mnk::alone(NAME, Some(b"LightRT = P\n"), &[]) else {
+            return;
+        };
+        jaxe_core::i18n::set_language(Some("en"));
+        load(path.with_file_name("settings.ini"));
+        let mut locked = state();
+        let s = locked.as_mut().unwrap();
+        let row = ControlRow::LightRtStart;
+        assert!(controls_text(s, row).contains("Light RT start"));
+        assert_eq!(control_row_info(row).1, "50%");
+        act_on_controls(s, CONFIRM);
+        for _ in 0..5 {
+            act_on_controls(s, LEFT);
+        }
+        assert_eq!(control_edit_choice_text(s, row, s.menu.edit.unwrap()), "25%");
+        act_on_controls(s, CONFIRM);
+        assert!(controls_text(s, row).contains("25%"));
+        let saved = std::fs::read_to_string(&path).unwrap();
+        let b = mnk::parse(&saved).unwrap();
+        assert_eq!(b.light_rt_start, 25);
+        assert_eq!(b.keys_for("LightRT"), vec![b'P']);
+        act_on_controls(s, CONFIRM);
+        for _ in 0..5 {
+            act_on_controls(s, RIGHT);
+        }
+        act_on_controls(s, CONFIRM);
+        assert!(!std::fs::read_to_string(path).unwrap().contains("LightRTStart"));
+        for bad in ["0", "23", "105", "fast"] {
+            assert!(mnk::parse(&format!("LightRTStart = {bad}")).is_err());
+        }
     }
 
     #[test]

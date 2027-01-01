@@ -472,7 +472,7 @@ g.In a vehicle|Im Fahrzeug
 g.Everywhere|\u00dcberall
 g.Safe drilling and light revs|Tresorbohren und leichtes Gasgeben
 g.Hold W to start the engine. At the rev gauge, W raises the revs and S lowers them. Release both to hold.|Zum Starten des Motors W halten. An der Drehzahlanzeige erh\u00f6ht W die Drehzahl und S senkt sie. Beide loslassen, um die Drehzahl zu halten.
-g.Hold the letter O for half throttle while driving or 50% RT on foot.|Halte den Buchstaben O f\u00fcr Halbgas am Steuer oder 50 % RT zu Fu\u00df.
+g.Hold O to drive at the Light RT setting (F10, default 50%) or use 50% RT on foot.|O halten f\u00fcr Gas gem\u00e4\u00df Light RT (F10, Standard 50 %) oder f\u00fcr 50 % RT zu Fu\u00df.
 g.Keep holding O. Press 9 for less or 0 for more.|Halte O gedr\u00fcckt. Mit 9 verringerst du den Druck, mit 0 erh\u00f6hst du ihn.
 g.Hold U for 50% LT. Press 7 for less or 8 for more.|Halte U f\u00fcr 50 % LT gedr\u00fcckt. Mit 7 verringerst du den Druck, mit 8 erh\u00f6hst du ihn.
 g.Full RT to hook the cable when the drill is detected.|Volles RT zum Einhaken des Kabels, wenn der Bohrer erkannt wird.

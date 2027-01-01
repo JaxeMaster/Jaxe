@@ -186,6 +186,8 @@
     "menu.identity.about": "Sauvegardez avant de changer. Un nom redémarre le jeu. Une copie vaut pour les prochaines ouvertures. Rechargez.",
     "menu.quit.question": "Quitter le jeu ?",
     "menu.quit.keys": "Entrée / A   Quitter       Échap / B   Rester",
+    "menu.controls.rt_start": "Départ Light RT",
+    "menu.controls.rt_start_about": "Accélération à chaque pression sur Light RT au volant. À pied, elle reste à 50 %.",
     "menu.camera.center_label": "Recentrage en véhicule",
     "menu.camera.center_about": "F8 alterne entre Auto, Désactivé et Activé. Réglez le délai du mode Auto dans Image.",
     "menu.camera.auto": "Recentrage en voiture · Auto",

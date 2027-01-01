@@ -150,7 +150,9 @@ If a mission uses driving controls when you need to shoot on foot, open **F10 �
 
 For the mechanic's rev gauge, hold **W** to start the engine. Once the gauge appears, use **W** (throttle) to raise the revs and **S** (brake) to lower them. Tap for a small step or hold for a gradual change. Release both keys to keep the current level. The prompt shows your bound keys.
 
-For ordinary driving, hold the letter **O** for half throttle. While holding **O**, tap **9** to lower the throttle or **0** to raise it by two percentage points. Hold either number for a gradual change. Release the number to keep the current pressure. Pressing **O** again starts at 50%. **W** alone gives full throttle. You can rebind these keys under **F10 → Controls → Light RT**.
+Under **F10 → Controls → Light RT start**, choose the throttle for each new press of **O** while driving (5% to 100%, default 50%). For example, choose **25%** to start at quarter throttle. At the rev gauge, hold **O** to override the W/S level and release it to resume that level.
+
+While holding **O**, tap **9** to lower the throttle or **0** to raise it by two percentage points. Hold either number for a gradual change. Release the number to keep the current pressure. In ordinary driving, **W** alone gives full throttle. On foot, **O** still starts at 50% RT. Reset the driving value to 50% before going back to an older Jaxe that rejects unknown bindings. You can rebind these keys under **F10 → Controls → Light RT**.
 
 In the door snap gun, in the garage door, safe and truck trunk break-ins and when starting a car without its key, the mouse steers the puzzle's stick by itself, with no key held. The prompt shows a mouse in place of the keys. WASD still works in the snap gun, and holding the **Mouse -> Right stick** key (Alt by default) still works in the others. When hacking a car takes both sticks, WASD moves the left one and the mouse the right one. This follows the game's own controls and is not a setting.
 

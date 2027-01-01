@@ -2425,6 +2425,7 @@ fn trigger_keys(b: &mnk::Bindings, keys: &[KeyState]) -> analog::Keys {
         less: [held(2), held(4)],
         more: [held(3), held(5)],
         full_rt: held(6),
+        light_rt_start: b.light_rt_start,
     }
 }
 
@@ -3016,6 +3017,38 @@ mod tests {
         assert_eq!(sample(AircraftPilot, b"O"), [0.0, 0.0]);
         assert_eq!(sample(AircraftPilot, b"WO"), [0.0, 1.0]);
         assert_eq!(sample(Driver, b"O"), [0.0, 0.5]);
+    }
+
+    #[test]
+    fn driver_light_rt_start_follows_the_binding_and_resets_after_release() {
+        let b = mnk::parse("LightRT = P\nLightRTStart = 25\n").unwrap();
+        let b = mnk::parse(&b.to_ini()).unwrap();
+        let mut triggers = analog::AnalogTriggers::default();
+        let mut sample = |seat, drill, held: &[u8]| {
+            let keys: Vec<_> = held.iter().map(|&virtual_key| KeyState {
+                virtual_key,
+                ..Default::default()
+            }).collect();
+            let pressed = trigger_keys(&b, &keys);
+            let mode = trigger_mode(seat, drill, pressed);
+            let mut typed = PadState::default();
+            let mut mouse = PadState::default();
+            apply_pressure(&mut triggers, 0.01, mode, pressed, &mut typed, &mut mouse);
+            merged(typed, mouse).right_trigger
+        };
+        use VehicleSeat::{Driver, None};
+        assert_eq!(sample(Driver, false, b"O"), 0.0);
+        assert_eq!(sample(Driver, false, b"P"), 0.25);
+        assert_eq!(sample(Driver, false, b"P9"), 0.23);
+        assert_eq!(sample(Driver, false, b"P"), 0.23);
+        assert_eq!(sample(Driver, false, b"P0"), 0.25);
+        assert_eq!(sample(Driver, false, b"P0"), 0.25);
+        assert_eq!(sample(Driver, false, b"P"), 0.25);
+        assert_eq!(sample(Driver, false, b"P0"), 0.27);
+        assert_eq!(sample(Driver, false, b""), 0.0);
+        assert_eq!(sample(Driver, false, b"P"), 0.25);
+        assert_eq!(sample(None, false, b"P"), 0.5);
+        assert_eq!(sample(None, true, b"P"), 0.5);
     }
 
     #[test]

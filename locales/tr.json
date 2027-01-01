@@ -183,6 +183,8 @@
     "menu.identity.about": "Önce kaydedin. Ad seçimi yeniden başlatır. Kopya yeni açılacak kayıtlar için geçerlidir. Kaydı yükleyin.",
     "menu.quit.question": "Masaüstüne dönülsün mü?",
     "menu.quit.keys": "Enter / A   Çık       Esc / B   Kal",
+    "menu.controls.rt_start": "Light RT başlangıcı",
+    "menu.controls.rt_start_about": "Sürüşte Light RT tuşuna her basışta uygulanacak gaz. Yayayken %50 kalır.",
     "menu.camera.center_label": "Araçta kamera merkezleme",
     "menu.camera.center_about": "F8 ile Otomatik, Kapalı ve Açık arasında geçiş yapın. Gecikmeyi Görüntü sekmesinden ayarlayın.",
     "menu.camera.auto": "Kamera merkezleme · Otomatik",

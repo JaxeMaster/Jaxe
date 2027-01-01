@@ -4,7 +4,8 @@
 //!   trigger gradually and letting go lowers it.
 //! - Holding a light-trigger key (`LightLT`, `LightRT`) holds its trigger at half,
 //!   moved by the trim keys. This needs no detection.
-//! - In the driver's seat only LightRT applies. A tap changes the throttle by
+//! - In the driver's seat LightRT starts at the configured percentage.
+//!   A tap changes the throttle by
 //!   a fixed amount so a short press cannot cut the revs to zero.
 //! - In the car rev event (`crate::revstep`) the right trigger stays where it
 //!   is put: the throttle raises it and the brake lowers it.
@@ -28,6 +29,7 @@ pub(super) struct Keys {
     pub less: [bool; 2],
     pub more: [bool; 2],
     pub full_rt: bool,
+    pub light_rt_start: u8,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -100,6 +102,19 @@ impl AnalogTriggers {
             *self = Self::default();
             return digital;
         }
+        if mode != Mode::Rev {
+            self.rev = None;
+        }
+        // Light RT temporarily overrides the rev gauge without losing its W/S level.
+        if mode == Mode::Throttle || (mode == Mode::Rev && keys.light[1]) {
+            let throttle = self.throttle.get_or_insert_with(|| Throttle {
+                level: f32::from(keys.light_rt_start) / 100.0,
+                direction: 0,
+                delay_s: 0.0,
+            });
+            let brake = if mode == Mode::Rev { 0.0 } else { digital[0] };
+            return [brake, throttle.adjust(dt, keys.less[1], keys.more[1])];
+        }
         if mode == Mode::Rev {
             // The throttle raises, the brake lowers and is not passed on, and
             // the level stays when both are let go.
@@ -110,15 +125,6 @@ impl AnalogTriggers {
                 delay_s: 0.0,
             });
             return [0.0, rev.adjust(dt, digital[0] > 0.0, digital[1] > 0.0)];
-        }
-        self.rev = None;
-        if mode == Mode::Throttle {
-            let throttle = self.throttle.get_or_insert(Throttle {
-                level: LIGHT_START,
-                direction: 0,
-                delay_s: 0.0,
-            });
-            return [digital[0], throttle.adjust(dt, keys.less[1], keys.more[1])];
         }
         if self.throttle.is_some() {
             *self = Self::default();
@@ -162,6 +168,7 @@ mod tests {
         less: [false; 2],
         more: [false; 2],
         full_rt: false,
+        light_rt_start: 50,
     };
     const RT_DOWN: [f32; 2] = [0.0, 1.0];
     const UP: [f32; 2] = [0.0, 0.0];
@@ -194,6 +201,24 @@ mod tests {
         // Leaving the event drops the level.
         a.step(0.01, Mode::Off, UP, NONE);
         near(a.step(0.01, Mode::Rev, UP, NONE)[1], 0.0);
+    }
+
+    #[test]
+    fn light_rt_overrides_the_rev_level_only_while_held() {
+        let mut a = AnalogTriggers::default();
+        let hold = Keys {
+            light: [false, true],
+            light_rt_start: 25,
+            ..NONE
+        };
+        let less = Keys { less: [false, true], ..hold };
+        near(a.step(0.01, Mode::Rev, RT_DOWN, NONE)[1], 0.02);
+        assert_eq!(a.step(0.01, Mode::Rev, [1.0, 0.0], hold), [0.0, 0.25]);
+        near(a.step(0.01, Mode::Rev, UP, less)[1], 0.23);
+        near(a.step(0.01, Mode::Rev, UP, hold)[1], 0.23);
+        near(a.step(0.01, Mode::Rev, UP, NONE)[1], 0.02);
+        near(a.step(0.01, Mode::Rev, UP, hold)[1], 0.25);
+        near(a.step(0.01, Mode::Rev, RT_DOWN, NONE)[1], 0.04);
     }
 
     #[test]

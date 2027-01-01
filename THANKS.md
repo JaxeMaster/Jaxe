@@ -8,6 +8,7 @@ To everyone who shared a fix, published their research or dug through a crash wi
 
 | Thanks to | What Jaxe learned or adapted |
 | --- | --- |
+| The keyboard player in [#580](https://github.com/JaxeMaster/Jaxe/issues/580) | Suggested starting Light RT at 25% for the mechanic’s repair. |
 | EngineHook authors and the Mandy team | Jaxe adapted EngineHook’s [gameplay script fixes and timing rules](https://github.com/JaxeMaster/Jaxe/pull/1070) for missions, dialogue and controls. Mandy informed which fixes to apply and how to report them. |
 | ReVIctory contributors, especially Zalthor, zeex64 and SovietBearz0r | [Controller audio and timed comparisons](https://github.com/JaxeMaster/Jaxe/pull/783). zeex64 also contributed live button prompts and worked with SovietBearz0r on [game audio capture](https://github.com/JaxeMaster/Jaxe/pull/476). |
 | ReVIctory and ScarlettPort | [Importing story saves](https://github.com/JaxeMaster/Jaxe/pull/783) from another platform. |

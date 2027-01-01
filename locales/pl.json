@@ -182,6 +182,8 @@
     "menu.identity.about": "Najpierw zapisz. Nazwa uruchamia grę ponownie. Kopia dotyczy nowo otwieranych zapisów. Wczytaj zapis.",
     "menu.quit.question": "Wyjść do pulpitu?",
     "menu.quit.keys": "Enter / A   Wyjdź       Esc / B   Zostań",
+    "menu.controls.rt_start": "Początek Light RT",
+    "menu.controls.rt_start_about": "Gaz przy każdym naciśnięciu Light RT za kierownicą. Pieszo zawsze 50%.",
     "menu.camera.center_label": "Centrowanie kamery",
     "menu.camera.center_about": "F8 przełącza tryby Auto, Wył. i Wł. Opóźnienie trybu Auto ustawisz w zakładce Obraz.",
     "menu.camera.auto": "Centrowanie kamery · Auto",
