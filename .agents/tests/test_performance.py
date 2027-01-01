@@ -84,6 +84,27 @@ def fixture(root, mode="flat", *, cli=False, switch=False, runs=8):
                 )
 
 
+class WindowFocusTests(unittest.TestCase):
+    def test_scoring_rejects_lost_or_unknown_focus_only_inside_the_lap(self):
+        with tempfile.TemporaryDirectory() as root:
+            fixture(Path(root), runs=1)
+            path = Path(root) / "A1" / "perf-1.csv"
+            lines = path.read_text().splitlines()
+            start = 1800000000000
+
+            def score(value):
+                flags = ["window_foreground"] + ["1"] * (len(lines) - 1)
+                flags[11] = value
+                flags[-1] = "0"  # After the lap.
+                text = "\n".join(f"{line},{flag}" for line, flag in zip(lines, flags))
+                return gate.score(text, start, start + 94000)
+
+            self.assertGreater(score("1")["fps"], 0)
+            for value in ("0", "", "unknown"):
+                with self.assertRaisesRegex(ValueError, "window focus"):
+                    score(value)
+
+
 class ActivationTests(unittest.TestCase):
     def test_partial_interval_and_exclusions_do_not_inflate_unexpected_skips(self):
         def row(second, data):

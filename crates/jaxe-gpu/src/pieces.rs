@@ -28,13 +28,17 @@
 //!   is a slot: a large buffer's, or one of an own buffer's.
 //! - **The buffers.** Large buffers: buffers on the card of [`LARGE`]
 //!   bytes (one raw-view section, `crate::memory`), which shaders may write
-//!   (the compute graph's constants are written by programs), made as they
-//!   are needed; pieces take their first [`LARGE`] - [`TAIL`] bytes, so a
+//!   (the compute graph's constants are written by programs). RDNA 4 can
+//!   prepare direct buffers at [`open`]. Other buffers grow on demand.
+//!   Pieces take their first [`LARGE`] - [`TAIL`] bytes, so a
 //!   read rounded up past a piece at the end (a constant view's size to
 //!   256, the packed indices' estimate) stays inside the buffer. A piece
 //!   over half of one gets a committed buffer of its own, of its size and
 //!   the tail.
-//! - **A large buffer's memory** is where its pieces lie. The buffer is a
+//! - **Direct buffers** allow initial writes straight into mapped card
+//!   memory. Refills still copy. On RDNA 4, once the startup supply runs
+//!   out, all further growth uses the copy path below.
+//! - **A large copy destination** is where its pieces lie. The buffer is a
 //!   reserved one (`crate::sparse`, class `Geometry`), its memory mapped in
 //!   chunks of [`CHUNK`]: a piece holds the chunks it lies on from its
 //!   making until its space is free again, and a chunk no piece holds is
@@ -119,6 +123,10 @@ use windows::core::Interface;
 
 use crate::shadow::Shadow;
 
+mod ready;
+#[cfg(feature = "bench")]
+pub(crate) use ready::report as report_queue;
+
 /// A large buffer's bytes, and a slot of the address range.
 pub(crate) const LARGE: u64 = 256 << 20;
 /// The bytes at the end of every buffer no piece takes.
@@ -135,6 +143,43 @@ const OWN: u64 = LARGE / 2;
 /// then waits for: `Host::copies_behind_tiles`), small against what a
 /// buffer holds.
 const CHUNK: u64 = 4 << 20;
+
+/// The chunk of this run: `JAXE_GEOMETRY_CHUNK_MB` (1, 2 or 4), or 1 MiB on
+/// the NVIDIA 4 GB trial and [`CHUNK`] on any other. A smaller one holds less of the
+/// card's memory beyond the live pieces, for more mappings. From
+/// nerr-kodachrome (kodachromez) patch 15 by way of dilih's `pieces.rs`,
+/// GPL-3.0-or-later.
+fn chunk() -> u64 {
+    static CHOSEN: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+    *CHOSEN.get_or_init(|| {
+        if !jaxe_shader::native::nvidia_4gb() { return CHUNK; }
+        let asked = std::env::var("JAXE_GEOMETRY_CHUNK_MB").ok();
+        let chunk = chunk_of(asked.as_deref(), true);
+        tracing::info!(
+            mib = chunk >> 20,
+            "pieces: the large buffers' memory mapped in chunks of this size (JAXE_GEOMETRY_CHUNK_MB)"
+        );
+        chunk
+    })
+}
+
+fn chunk_of(asked: Option<&str>, nvidia: bool) -> u64 {
+    match asked.map(str::trim) {
+        Some("1") => 1 << 20,
+        Some("2") => 2 << 20,
+        Some("4") => CHUNK,
+        _ if nvidia => 1 << 20,
+        _ => CHUNK,
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn the_geometry_chunk_is_small_on_nvidia_and_as_asked() {
+    assert_eq!((chunk_of(None, true), chunk_of(None, false)), (1 << 20, CHUNK));
+    assert_eq!((chunk_of(Some("4"), true), chunk_of(Some(" 2 "), false)), (CHUNK, 2 << 20));
+    assert_eq!(chunk_of(Some("3"), false), CHUNK);
+}
 /// Upload memory is cut from buffers of this size; a request over
 /// [`OWN_UPLOAD`] gets a buffer of its own.
 const UPLOAD: u64 = 32 << 20;
@@ -151,9 +196,13 @@ static RANGE: [AtomicU64; 2] = [AtomicU64::new(0), AtomicU64::new(0)];
 /// front end, beside the arena, before the title runs).
 pub fn open(base: usize, len: usize) {
     let slots = len as u64 / LARGE;
+    // The pager has not published the window yet. Do any slow driver work
+    // here, before taking the piece registry or exposing its address range.
+    let mappings = Mappings::prepare(slots);
+    state().get_or_insert_with(State::default).mappings = mappings;
+    *SHADOWS.write() = vec![None; slots as usize];
     RANGE[0].store(base as u64, Relaxed);
     RANGE[1].store(slots * LARGE, Relaxed);
-    *SHADOWS.write() = vec![None; slots as usize];
     tracing::debug!(
         base = format_args!("{base:#x}"),
         len = format_args!("{:#x}", slots * LARGE),
@@ -252,9 +301,93 @@ pub(crate) fn static_input(
     len: u64,
     packed_index: impl FnOnce() -> bool,
 ) -> Result<(u64, bool), crate::rt::SourceMiss> {
+    let g = STATE.try_lock().map_err(|_| crate::rt::SourceMiss::PieceBusy)?;
+    checked_input(g.as_ref(), at, len, packed_index)
+}
+
+type InputProof = Result<(u64, bool), crate::rt::SourceMiss>;
+
+/// Cheap rejection at retirement, never authorization for reuse. The pager
+/// releases pieces first, and a replacement at the same address gets a new
+/// ID. Check all inputs under one try-lock, outside the RT map/cache locks.
+pub(crate) fn retained_sources_live(inputs: &[(u64, u64, u64)]) -> Option<bool> {
+    let g = STATE.try_lock().ok()?;
+    Some(!inputs.is_empty() && inputs.iter().all(|&(id, at, _)| {
+        g.as_ref().and_then(|s| s.at(at)).is_some_and(|(_, p)| {
+            p.id == id && matches!(p.kind, Kind::Placed) && p.initial_upload
+                && !p.written && !p.refilled
+        })
+    }))
+}
+
+/// A vertex and index pair from the same piece registry. Hold one try-lock
+/// only for the two lookups. The caller handles the first error in order.
+pub(crate) fn static_pair(
+    [(a, na), (b, nb)]: [(u64, u64); 2],
+    packed: impl Fn(usize) -> bool,
+) -> [InputProof; 2] {
+    use crate::gpu_cost::gates;
+    let check = |s: Option<&State>, precomputed: Option<[bool; 2]>| {
+        let proof = |slot: usize| precomputed.map_or_else(|| packed(slot), |p| p[slot]);
+        let first = checked_input(s, a, na, || proof(0));
+        if first.is_err() {
+            return [first; 2];
+        }
+        [first, checked_input(s, b, nb, || proof(1))]
+    };
+    if let Ok(g) = STATE.try_lock() {
+        return check(g.as_ref(), None);
+    }
+    // On contention, move decoder-slot classification outside the lock and
+    // make just one more nonblocking attempt. Never reuse an earlier ID.
+    gates::note(&gates::PAIR_BUSY);
+    let slots = [packed(0), packed(1)];
+    let Ok(g) = STATE.try_lock() else {
+        return [Err(crate::rt::SourceMiss::PieceBusy); 2];
+    };
+    let result = check(g.as_ref(), Some(slots));
+    drop(g);
+    if matches!(result, [Ok(_), Ok(_)]) {
+        gates::note(&gates::PAIR_RECOVERED);
+    }
+    result
+}
+
+// Keep all source identities for a small static geometry under a single
+// registry read. Never wait for a streaming thread or take the RT map lock
+// here. The guard must be dropped before constructing or comparing a recipe.
+pub(crate) struct StaticInputs(std::sync::MutexGuard<'static, Option<State>>);
+
+impl StaticInputs {
+    pub(crate) fn acquire() -> Option<Self> {
+        for _ in 0..3 {
+            match STATE.try_lock() {
+                Ok(g) => return Some(Self(g)),
+                Err(std::sync::TryLockError::WouldBlock) => std::hint::spin_loop(),
+                Err(std::sync::TryLockError::Poisoned(_)) => break,
+            }
+        }
+        None
+    }
+
+    pub(crate) fn check(
+        &self,
+        at: u64,
+        len: u64,
+        packed_index: impl FnOnce() -> bool,
+    ) -> InputProof {
+        checked_input(self.0.as_ref(), at, len, packed_index)
+    }
+}
+
+fn checked_input(
+    state: Option<&State>,
+    at: u64,
+    len: u64,
+    packed_index: impl FnOnce() -> bool,
+) -> InputProof {
     use crate::rt::SourceMiss::*;
-    let g = STATE.try_lock().map_err(|_| PieceBusy)?;
-    let (&base, p) = g.as_ref().and_then(|state| state.at(at)).ok_or(PieceMissing)?;
+    let (&base, p) = state.and_then(|s| s.at(at)).ok_or(PieceMissing)?;
     match p.kind {
         Kind::Placed => {}
         Kind::VertexCopy => return Err(PieceVertex),
@@ -277,6 +410,47 @@ pub(crate) fn static_input(
     } else {
         Err(PieceRange)
     }
+}
+
+#[test]
+#[ignore = "isolated piece registry"]
+fn paired_static_inputs_reject_busy_and_changed_sources_without_waiting() {
+    use crate::rt::SourceMiss::{PieceBusy, PieceRange, PieceWritten};
+    let pair = [(0x20000, 36), (0x20100, 36)];
+    test_static_piece(pair[0].0, 7, None);
+    test_static_piece(pair[1].0, 8, None);
+    let inputs = [(7, pair[0].0, 36), (8, pair[1].0, 36)];
+    assert_eq!(retained_sources_live(&inputs), Some(true));
+    assert_eq!(retained_sources_live(&[(6, pair[0].0, 36)]), Some(false));
+    assert_eq!(retained_sources_live(&[]), Some(false));
+    let held = state();
+    assert_eq!(retained_sources_live(&inputs), None);
+    assert_eq!(static_pair(pair, |_| false), [Err(PieceBusy); 2]);
+    drop(held);
+    let transient = std::cell::RefCell::new(Some(state()));
+    assert_eq!(static_pair(pair, |_| {
+        drop(transient.borrow_mut().take());
+        false
+    }), [Ok((7, false)), Ok((8, false))]);
+    assert_eq!(static_pair(pair, |_| false), [Ok((7, false)), Ok((8, false))]);
+    assert_eq!(static_pair([pair[0], (pair[1].0, 37)], |_| false)[1], Err(PieceRange));
+    gpu_written(pair[1].0, 36);
+    assert_eq!(retained_sources_live(&inputs), Some(false));
+    assert_eq!(static_pair(pair, |_| false), [Ok((7, false)), Err(PieceWritten)]);
+}
+
+#[cfg(test)]
+pub(crate) fn release_test_source(at: u64, system: usize) {
+    // Let the real pager release path find this isolated registry fixture.
+    {
+        let mut guard = state();
+        let s = guard.as_mut().unwrap();
+        s.pieces.get_mut(&at).unwrap().system = system;
+        s.by_system.entry(system / REACH).or_default().push(at);
+    }
+    let end = RANGE[1].swap(at + UNIT, Relaxed);
+    released(system, 1);
+    RANGE[1].store(end, Relaxed);
 }
 
 #[cfg(test)]
@@ -319,7 +493,7 @@ struct Buffer {
     /// A large buffer that is a reserved one: its memory follows its
     /// pieces' spans.
     sparse: Option<Arc<crate::sparse::Sparse>>,
-    /// Where the CPU writes it, a buffer in a GPU upload heap ([`direct`]):
+    /// Where the CPU writes it, a buffer in a GPU upload heap ([`Mappings`]):
     /// a making's bytes go there at once, with no copy.
     mapped: Option<*mut u8>,
 }
@@ -339,8 +513,115 @@ struct Upload {
     used: u64,
 }
 
+type Mapping = (ID3D12Resource, *mut u8);
+
+/// Mapping a committed GPU upload buffer can stall other geometry users.
+/// Never replenish the RDNA 4 pool during play.
+#[derive(Default)]
+enum Mappings {
+    #[default]
+    Disabled,
+    OnDemand,
+    Prepared(Vec<Mapping>),
+}
+
+fn pool_blocks(slots: u64, target: u64, used: u64) -> usize {
+    // At most 1 GiB and one twelfth of the effective memory target. Leave
+    // the 2 GiB of free space that lets idle sparse mappings stay resident.
+    let available = target.saturating_sub(used).saturating_sub(2 << 30);
+    slots.min(4).min((target / 12).min(available) / LARGE) as usize
+}
+
+impl Mappings {
+    fn prepare(slots: u64) -> Self {
+        let asked = std::env::var("JAXE_PIECES_DIRECT")
+            .is_ok_and(|v| matches!(v.trim(), "1" | "on" | "true"));
+        if slots == 0 || !asked {
+            return Self::Disabled;
+        }
+        let Some(host) = crate::host::host().filter(|h| h.gpu_upload_supported()) else {
+            tracing::warn!("JAXE_PIECES_DIRECT: GPU uploads unavailable or disabled, using the copy queue");
+            return Self::Disabled;
+        };
+        tracing::info!("JAXE_PIECES_DIRECT: requesting direct geometry uploads where allocation and budget allow");
+        if !host.is_rdna4() {
+            return Self::OnDemand;
+        }
+        let started = std::time::Instant::now();
+        let limit = crate::cardmem::figures().map_or(0, |f| pool_blocks(slots, f.target(), f.used));
+        let mut blocks = Vec::with_capacity(limit);
+        for _ in 0..limit {
+            // card_mapped_buffer_as also checks the user's upload reserve
+            // against current DXGI usage on each allocation.
+            if crate::cardmem::auto::level() != 0
+                || crate::cardmem::auto::block_pool_growth()
+                || crate::cardmem::figures().is_none_or(|f| pool_blocks(slots, f.target(), f.used) == 0)
+            {
+                break;
+            }
+            let Some(block) = host.card_mapped_buffer_as(crate::hostmem::Pool::Geometry, LARGE, true)
+            else {
+                break;
+            };
+            blocks.push(block);
+        }
+        tracing::info!(
+            limit,
+            prepared = blocks.len(),
+            elapsed_ms = started.elapsed().as_millis() as u64,
+            "geometry startup pool"
+        );
+        Self::Prepared(blocks)
+    }
+
+    fn take(&mut self, host: &crate::host::Host, size: u64, large: bool) -> Option<Mapping> {
+        match self {
+            Self::Disabled => None,
+            Self::OnDemand => host.card_mapped_buffer_as(crate::hostmem::Pool::Geometry, size, true),
+            // Own buffers can exceed a block. They always take the regular
+            // committed copy path, even if a spare happens to be available.
+            Self::Prepared(blocks) if large && size == LARGE => {
+                let block = blocks.pop();
+                #[cfg(feature = "bench")]
+                tracing::info!(direct = block.is_some(), remaining = blocks.len(), "geometry growth");
+                block
+            }
+            Self::Prepared(_) => None,
+        }
+    }
+}
+
+/// Pressure may reclaim only unused mappings, never a published buffer.
+/// A busy registry can wait until the next trim. Release COM objects outside it.
+pub(crate) fn trim_unused_mappings() {
+    let unused = {
+        let Ok(mut guard) = STATE.try_lock() else { return };
+        let Some(State { mappings: Mappings::Prepared(blocks), .. }) = guard.as_mut() else {
+            return;
+        };
+        std::mem::take(blocks)
+    };
+    let bytes = unused.len() as u64 * LARGE;
+    drop(unused);
+    crate::cardmem::auto::released(bytes);
+}
+
+#[test]
+fn geometry_pool_respects_slots_budget_and_resident_headroom() {
+    const GIB: u64 = 1 << 30;
+    assert_eq!(pool_blocks(0, 16 * GIB, 0), 0);
+    assert_eq!(pool_blocks(1, 16 * GIB, 0), 1);
+    assert_eq!(pool_blocks(32, 24 * GIB, 0), 4);
+    assert_eq!(pool_blocks(32, 6 * GIB, 0), 2);
+    assert_eq!(pool_blocks(32, 6 * GIB, 4 * GIB - LARGE), 1);
+    assert_eq!(pool_blocks(32, 6 * GIB, 4 * GIB - LARGE + 1), 0);
+    assert_eq!(pool_blocks(32, GIB, 2 * GIB), 0);
+    assert_eq!(pool_blocks(32, 0, 0), 0);
+}
+
 #[derive(Default)]
 struct State {
+    mappings: Mappings,
     /// By first slot.
     buffers: BTreeMap<u32, Buffer>,
     /// Slots taken, by any buffer.
@@ -482,16 +763,11 @@ impl State {
         let host = crate::host::host()?;
         // A large buffer is a reserved one where the host can (module
         // comment): in the common state, as a committed one is.
-        // `JAXE_PIECES_DIRECT`: a buffer the CPU writes in the card's memory.
-        let mapped = if direct() {
-            host.card_mapped_buffer_as(crate::hostmem::Pool::Geometry, size, true)
-        } else {
-            None
-        };
+        let mapped = self.mappings.take(host, size, large);
         let sparse = if large && mapped.is_none() {
             let sparse = crate::sparse::Sparse::new(
                 size,
-                CHUNK,
+                chunk(),
                 windows::Win32::Graphics::Direct3D12::D3D12_RESOURCE_STATE_COMMON,
                 crate::sparse::Class::Geometry,
             );
@@ -748,28 +1024,6 @@ fn upload(len: u64) -> Option<Cut> {
     Some(cut)
 }
 
-/// `JAXE_PIECES_DIRECT=1`: the pieces' buffers are made in a GPU upload
-/// heap (card memory the CPU maps, over a large BAR), as the console's memory is
-/// one for both, and a making's bytes are written there at once, with no copy
-/// queue ([`go_up`]). Off where the host has no such heaps (said).
-fn direct() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| {
-        let asked = std::env::var("JAXE_PIECES_DIRECT")
-            .is_ok_and(|v| matches!(v.trim(), "1" | "on" | "true"));
-        if !asked {
-            return false;
-        }
-        let can = crate::host::host().is_some_and(|h| h.gpu_upload_supported());
-        if can {
-            tracing::info!("JAXE_PIECES_DIRECT: requesting direct geometry uploads where allocation and budget allow");
-        } else {
-            tracing::warn!("JAXE_PIECES_DIRECT: GPU uploads unavailable or disabled, using the copy queue");
-        }
-        can
-    })
-}
-
 /// `n` units from the first free run that has them.
 fn take_units(free: &mut BTreeMap<u32, u32>, n: u32) -> Option<u32> {
     let (&first, &len) = free.iter().find(|&(_, &len)| len >= n)?;
@@ -812,6 +1066,8 @@ fn said_once(once: &'static std::sync::Once, text: &'static str) {
 /// (counted) when the card or the range has no room: the buffer is then
 /// served from title memory as any other.
 pub fn make(object: usize, vtable: usize, system: usize, len: usize, bind: u16) -> Option<u64> {
+    #[cfg(feature = "bench")]
+    let _producer = crate::producer_trace::time(crate::producer_trace::Kind::Geometry);
     if RANGE[1].load(Relaxed) == 0 {
         return None;
     }
@@ -972,7 +1228,7 @@ fn go_up(
             crate::host::read_title(system as *const u8, into)
         }
     };
-    // A making into a buffer the CPU writes ([`direct`]): the bytes go there
+    // A making into a buffer the CPU writes ([`Mappings`]): the bytes go there
     // now. Its space is fresh (free again only once the submissions started
     // at its release finished), and the lists that read it are sent after
     // this returns. A fill goes by the copy queue, which is ordered against
@@ -1024,24 +1280,39 @@ fn go_up(
         .filter(|p| p.id == id)
         .and_then(|p| Some((s.buffers.get(&p.slot)?.resource.clone(), p.offset)))
     else {
-        s.bytes = s.bytes.saturating_sub(len as u64);
+        if let Some(queue) = ready::queue() {
+            queue.cancel(len as u64);
+        } else {
+            s.bytes = s.bytes.saturating_sub(len as u64);
+        }
         return false;
     };
     let (to, offset_in) = to;
-    s.copies.push(crate::host::CopyUp {
+    let copy = crate::host::CopyUp {
         class: crate::host::CopyClass::Pieces,
         to,
         from: buffer,
         offset,
         at: offset_in + at,
         len: len as u64,
-    });
+    };
+    // Keep the registry guard through publication: release and reuse must
+    // not slip between the live ID check and the copy becoming visible.
+    if let Some(queue) = ready::queue() {
+        queue.publish(copy, len as u64);
+    } else {
+        s.copies.push(copy);
+    }
     ok
 }
 
 /// Waits, if upload bytes over the bound wait for a submission, until one
 /// took them (at most a second, counted); then counts `len` with them.
 fn wait_for_room(len: u64) {
+    if let Some(queue) = ready::queue() {
+        queue.reserve(len);
+        return;
+    }
     let mut g = state();
     let busy = |g: &Option<State>| {
         g.as_ref()
@@ -1066,7 +1337,9 @@ fn wait_for_room(len: u64) {
 }
 
 fn release_room(len: u64) {
-    if let Some(s) = state().as_mut() {
+    if let Some(queue) = ready::queue() {
+        queue.cancel(len);
+    } else if let Some(s) = state().as_mut() {
         s.bytes = s.bytes.saturating_sub(len);
     }
 }
@@ -1273,22 +1546,173 @@ mod merge_tests {
     }
 }
 
+#[test]
+#[ignore = "isolated piece registry, JAXE_PIECES_QUEUE=1"]
+fn submission_takes_ready_work_while_the_piece_registry_is_busy() {
+    use std::sync::mpsc::sync_channel;
+    use std::time::Duration;
+
+    // Hold the same guard as a loader growing the geometry heap. Always
+    // release it and join the submitter, even if the old path blocks.
+    let held = state();
+    let (started, ready) = sync_channel(0);
+    let (done, finished) = sync_channel(1);
+    let submitter = std::thread::spawn(move || {
+        started.send(()).unwrap();
+        done.send(take().len()).unwrap();
+    });
+    ready.recv().unwrap();
+    let result = finished.recv_timeout(Duration::from_secs(1));
+    drop(held);
+    submitter.join().unwrap();
+    assert_eq!(result, Ok(0), "submission waited for the geometry registry");
+}
+
+#[test]
+#[ignore = "isolated D3D12 device and piece registry, JAXE_PIECES_QUEUE=1"]
+fn busy_registry_preserves_ready_refills_and_rejects_stale_piece() {
+    use std::sync::mpsc::sync_channel;
+    use std::time::Duration;
+
+    let queue = ready::queue().expect("enable JAXE_PIECES_QUEUE");
+    let resource = crate::host::host()
+        .expect("D3D12")
+        .uav_buffer(crate::hostmem::Pool::Geometry, UNIT)
+        .expect("piece buffer");
+    let address = 0x20000;
+    test_static_piece(address, 7, None);
+    state().as_mut().unwrap().buffers.insert(
+        0,
+        Buffer {
+            resource: resource.clone(),
+            slots: 1,
+            free: None,
+            sparse: None,
+            mapped: None,
+        },
+    );
+    // Overlap so the merge pass must preserve the order of the two writers.
+    assert!(go_up(address, 7, 0, 8, 4, false, Some(&[1; 8])));
+    assert!(!go_up(address, 6, 0, 4, 4, false, Some(&[2; 4])));
+    assert!(go_up(address, 7, 0, 8, 0, false, Some(&[3; 8])));
+    assert_eq!(queue.waiting(), 16);
+
+    let mut held = state();
+    let pending = &mut held.as_mut().unwrap().resting;
+    pending.push_back((0, Rest::Units(1, 0, 1, None)));
+    pending.push_back((u64::MAX, Rest::Units(1, 1, 1, None)));
+    let (done, finished) = sync_channel(1);
+    let submitter = std::thread::spawn(move || done.send(take()).unwrap());
+    let result = finished.recv_timeout(Duration::from_secs(1));
+    drop(held);
+    submitter.join().unwrap();
+    let copies = result.expect("submission waited for the geometry registry");
+    assert_eq!(copies.len(), 2);
+    assert!(copies.iter().all(|c| c.to == resource && c.len == 8));
+    assert_eq!((copies[0].at, copies[1].at), (4, 0));
+    assert_eq!(queue.waiting(), 0);
+    // Both retirements were deferred. Once idle, reclaim only the one
+    // whose fence completed, even when there are no further uploads.
+    assert_eq!(state().as_ref().unwrap().resting.len(), 2);
+    assert!(take().is_empty());
+    let guard = state();
+    let pending = &guard.as_ref().unwrap().resting;
+    assert_eq!(pending.len(), 1);
+    assert_eq!(pending.front().unwrap().0, u64::MAX);
+}
+
+/// Force growth without manufacturing a gigabyte of input. Keep the sparse
+/// spans in the piece records until the caller has checked the GPU readback.
+#[cfg(test)]
+pub(crate) fn test_geometry_growth(direct_blocks: usize) -> Vec<ID3D12Resource> {
+    let base = 1usize << 36;
+    open(base, 5 * LARGE as usize);
+    let mut resources = Vec::new();
+    for i in 0..5 {
+        if i == 1 && direct_blocks == 1 {
+            // Drop every remaining spare. Block zero must still be readable.
+            trim_unused_mappings();
+        }
+        let address = base as u64 + i * LARGE;
+        let id = i + 1;
+        test_static_piece(address, id, None);
+        {
+            let mut guard = state();
+            let s = guard.as_mut().unwrap();
+            if i == 0 && direct_blocks != 0 {
+                assert!(matches!(&s.mappings, Mappings::Prepared(v) if v.len() == 4));
+                let host = crate::host::host().unwrap();
+                assert!(s.mappings.take(host, LARGE * 2, false).is_none());
+                assert!(s.mappings.take(host, LARGE, false).is_none());
+                assert!(matches!(&s.mappings, Mappings::Prepared(v) if v.len() == 4));
+            }
+            let (slot, offset, span) = s.room(UNIT).unwrap();
+            assert_eq!((u64::from(slot), offset), (i, 0));
+            let p = s.pieces.get_mut(&address).unwrap();
+            p.slot = slot;
+            p.span = span;
+            let buffer = s.buffers.get_mut(&slot).unwrap();
+            buffer.free.as_mut().unwrap().clear();
+            assert_eq!(buffer.mapped.is_some(), (i as usize) < direct_blocks, "block {i}");
+            resources.push(buffer.resource.clone());
+        }
+        let pattern = [id as u8; UNIT as usize];
+        assert!(go_up(address, id, 0, pattern.len(), 0, true, Some(&pattern)));
+    }
+    resources
+}
+
 /// The copies waiting for the submission about to start (`Host::pieces_send`,
 /// ahead of its lists).
 pub(crate) fn take() -> Vec<crate::host::CopyUp> {
-    let mut g = state();
-    let Some(s) = g.as_mut() else {
-        return Vec::new();
+    #[cfg(feature = "bench")]
+    let _producer = crate::producer_trace::time(crate::producer_trace::Kind::Upload);
+    let queue = ready::queue();
+    #[cfg(feature = "bench")]
+    let start = std::time::Instant::now();
+    let registry = if queue.is_some() {
+        match STATE.try_lock() {
+            Ok(guard) => Some(guard),
+            Err(std::sync::TryLockError::Poisoned(err)) => Some(err.into_inner()),
+            Err(std::sync::TryLockError::WouldBlock) => None,
+        }
+    } else {
+        Some(state())
     };
-    s.settle();
-    let copies = std::mem::take(&mut s.copies);
-    let had = s.bytes;
-    s.bytes = 0;
-    drop(g);
-    if had != 0 {
+    #[cfg(feature = "bench")]
+    let acquired = std::time::Instant::now();
+    #[cfg(feature = "bench")]
+    let deferred = registry.is_none();
+    // Reclamation is optional here. Allocation always settles first and
+    // no space becomes reusable before its submission completes. Never
+    // skip the actual copy drain, even when a loader is busy.
+    let mut copies = Vec::new();
+    let mut had = 0;
+    if let Some(mut guard) = registry {
+        if let Some(s) = guard.as_mut() {
+            s.settle();
+            if queue.is_none() {
+                copies = std::mem::take(&mut s.copies);
+                had = std::mem::take(&mut s.bytes);
+            }
+        }
+    }
+    #[cfg(feature = "bench")]
+    let settled = std::time::Instant::now();
+    if let Some(queue) = queue {
+        copies = queue.drain();
+    } else if had != 0 {
         DRAINED.notify_all();
     }
-    merge_uploads(copies)
+    let copies = merge_uploads(copies);
+    #[cfg(feature = "bench")]
+    ready::sample(
+        acquired - start,
+        settled - acquired,
+        settled.elapsed(),
+        deferred,
+    );
+    copies
 }
 
 /// The title finished writing a vertex copy whose vertex buffer uses `len`
@@ -1850,7 +2274,7 @@ pub(crate) fn report(frames: f64) {
                 s.buffers.values().filter(|b| b.free.is_some()).count(),
                 s.buffers.values().filter(|b| b.free.is_none()).count(),
                 s.resting.len(),
-                s.bytes,
+                ready::queue().map_or(s.bytes, |queue| queue.waiting()),
             )
         });
     tracing::debug!(

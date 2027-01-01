@@ -214,6 +214,8 @@ pub(crate) struct Shadow {
     /// card memory, written in place at first use and closes ([`objdirect`]);
     /// `None` otherwise.
     object_direct: Option<Box<objdirect::Direct>>,
+    // Private to this exact GPU allocation. Never shared with a replacement.
+    history: Option<Box<Mutex<ranges::History>>>,
     /// Of a taken buffer's copy: a readback object (`crate::copyback`),
     /// whose ranges the lists declare written are copied back into title
     /// memory behind their submission.
@@ -2551,6 +2553,7 @@ impl Shadow {
             lines: None,
             uploaded: None,
             object_direct: None,
+            history: None,
             readback: None,
             held: Default::default(),
             slab: None,
@@ -2887,6 +2890,9 @@ impl Shadow {
         *shadow.watched.get_mut() = NOT_WATCHED;
         shadow.owned = true;
         shadow.uploaded = Some(object);
+        if object_direct.is_none() && crate::cardmem::radeon::tuning().upload_ranges {
+            shadow.history = ranges::History::new(len).map(|h| Box::new(Mutex::new(h)));
+        }
         shadow.object_direct = object_direct;
         UPLOADED_LIVE[0].fetch_add(1, Ordering::Relaxed);
         UPLOADED_LIVE[1].fetch_add(shadow.host_shape().0, Ordering::Relaxed);
@@ -4742,9 +4748,10 @@ pub(crate) enum Upload {
 
 /// An upload of title memory to a copy in the card's memory, waiting for
 /// the next submission ([`owned_sends`]): the caller copies `len` bytes
-/// from `offset` in `upload` to the start of `copy` ahead of the
+/// from `offset` in `upload` to `at` in `copy` ahead of the
 /// submission's lists.
 pub(crate) struct OwnedSend {
+    pub(crate) at: u64,
     pub(crate) copy: Arc<Shadow>,
     pub(crate) upload: ID3D12Resource,
     pub(crate) offset: u64,
@@ -4760,6 +4767,8 @@ impl OwnedSend {
         self.arena.is_none()
     }
 }
+
+mod ranges;
 
 /// The uploads waiting, and the upload memory they are cut from.
 struct Sends {
@@ -4912,6 +4921,7 @@ fn owned_upload_held(
     why: Upload,
 ) {
     let len = shadow.len;
+    let mut changed = 0..len as usize;
     let crate::staging::Piece {
         buffer: upload,
         offset,
@@ -4929,7 +4939,19 @@ fn owned_upload_held(
             // A post-cut fallback can race a reserved first write. Wait for
             // its stores to drain before taking a later snapshot.
             let _writing = shadow.object_direct.as_deref().map(objdirect::Direct::lock);
-            write_object(object, why, into);
+            if let Some(history) = &shadow.history {
+                // Both the snapshot and its send are serialized by OWNED_SENDS.
+                let mut h = history.lock().unwrap_or_else(|e| e.into_inner());
+                changed = h.stage(into, |bytes| crate::host::read_title(object.start as *const u8, bytes));
+                crate::bufobj::sent_range(object, why, h.current(), changed.len());
+                if changed.is_empty() {
+                    // One cut, no GPU reader. Keep any earlier submission fence.
+                    sends.staging.taken(arena, 0);
+                    return;
+                }
+            } else {
+                write_object(object, why, into);
+            }
         }
         None => {
             // A readback object: what goes up is what the layer left on the
@@ -4952,11 +4974,13 @@ fn owned_upload_held(
             }
         }
     }
+    let at = changed.start as u64;
     sends.sends.push(OwnedSend {
         copy: shadow.clone(),
         upload,
-        offset,
-        len,
+        at,
+        offset: offset + at,
+        len: changed.len() as u64,
         arena,
     });
     objdirect::queued(shadow);

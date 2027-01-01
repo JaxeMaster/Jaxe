@@ -366,6 +366,12 @@ const HEAP_INLINE: usize = 8;
 /// The write-combined heap's reservations.
 static WC_HEAPS: RangeSet<HEAP_INLINE> = RangeSet::new();
 
+/// Adds a heap's reservation for a test, at addresses no other test uses.
+#[cfg(test)]
+pub(crate) fn test_wc_heap(base: usize, len: usize) {
+    WC_HEAPS.add(base, len);
+}
+
 /// Whether all of `[at, at + len)` lies in the write-combined heap's
 /// reservation; a `len` of 0 asks about the byte at `at`.
 #[inline]

@@ -9,8 +9,9 @@
 
 use std::ffi::c_void;
 
-use anyhow::{Result, bail};
+use anyhow::{Context as _, Result, bail};
 use jaxe_pe::ImageInfo;
+use windows_sys::Win32::Foundation::ERROR_INVALID_ADDRESS;
 use windows_sys::Win32::System::Diagnostics::Debug::FlushInstructionCache;
 use windows_sys::Win32::System::Memory::{
     MEM_COMMIT, MEM_RESERVE, PAGE_EXECUTE_READ, PAGE_EXECUTE_READWRITE, PAGE_NOACCESS,
@@ -180,7 +181,7 @@ pub(crate) fn reserve_near(base: usize, size: usize) {
                 (p as usize, p as usize + RESERVE_LEN, 0);
             tracing::debug!(at = format_args!("{p:p}"), "image: room for our pages held near it");
         }
-        Err(e) => tracing::warn!("image: no room held near it for our pages: {e}"),
+        Err(e) => tracing::warn!("image: no room held near it for our pages: {e:#}"),
     }
 }
 
@@ -217,6 +218,7 @@ pub(crate) fn near_block(base: usize, size: usize, len: usize) -> Result<*mut u8
 fn search(base: usize, size: usize, len: usize, kind: u32, protect: u32) -> Result<*mut u8> {
     const GRANULE: usize = 0x1_0000;
     let above = (base + size).next_multiple_of(GRANULE);
+    let mut refused = None;
     for k in 0..(1usize << 14) {
         for hint in [
             base.checked_sub(len.next_multiple_of(GRANULE) + k * GRANULE),
@@ -230,9 +232,18 @@ fn search(base: usize, size: usize, len: usize, kind: u32, protect: u32) -> Resu
             if !p.is_null() {
                 return Ok(p.cast());
             }
+            // An address in use is no reason. Any other refusal is, such as no memory left to
+            // commit (1455).
+            let error = std::io::Error::last_os_error();
+            if error.raw_os_error() != Some(ERROR_INVALID_ADDRESS as i32) {
+                refused = Some(error);
+            }
         }
     }
-    bail!("no free page near the image")
+    match refused {
+        Some(error) => Err(error).context("no page near the image"),
+        None => bail!("no free page near the image"),
+    }
 }
 
 #[cfg(test)]
@@ -257,5 +268,14 @@ mod tests {
         assert!(b >= a + 4096, "not handed out twice");
         // SAFETY: committed read-write by `near`.
         unsafe { (a as *mut u8).write(1) };
+    }
+
+    /// A refusal that is not about the address keeps the reason Windows gave.
+    #[test]
+    fn a_refused_page_names_the_windows_error() {
+        let base = a_refused_page_names_the_windows_error as *const () as usize;
+        // No page has protection 0: refused at every free address (error 87).
+        let error = search(base, 0x1000, 4096, MEM_COMMIT | MEM_RESERVE, 0).unwrap_err();
+        assert!(format!("{error:#}").ends_with("(os error 87)"), "{error:#}");
     }
 }

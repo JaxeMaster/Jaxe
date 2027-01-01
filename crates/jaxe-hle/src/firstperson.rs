@@ -15,6 +15,8 @@ const IDLE: u8 = 0;
 const HOLD: u8 = 1;
 const NATIVE: u8 = 2;
 const EXIT: u8 = 3;
+// A pending return to first person is still a third-person frame.
+static SELECTED: AtomicBool = AtomicBool::new(false);
 static VIEW: AtomicU8 = AtomicU8::new(IDLE);
 // Since we only save non-first-person modes, 2 means nothing to restore.
 static SAVED: AtomicU32 = AtomicU32::new(FIRST_PERSON);
@@ -81,6 +83,10 @@ pub(crate) fn start(on: bool) {
 pub fn set(on: bool) {
     PRESSES.store(0, Ordering::Relaxed);
     VIEW.store(if on { HOLD } else { EXIT }, Ordering::Release);
+}
+
+pub(crate) fn selected() -> bool {
+    SELECTED.load(Ordering::Relaxed)
 }
 
 pub fn on() -> bool {
@@ -159,6 +165,8 @@ pub unsafe fn selecting(
     } else {
         IDLE
     };
+    // SAFETY: read back the camera manager's actual choice after any cycle.
+    SELECTED.store(unsafe { mode.read_unaligned() } == FIRST_PERSON, Ordering::Relaxed);
     if next != view {
         // A newer menu request during the native distance call wins.
         let _ = VIEW.compare_exchange(view, next, Ordering::AcqRel, Ordering::Relaxed);
@@ -210,6 +218,7 @@ mod tests {
                 selecting(&mut mode, &mut resume, true, || unreachable!());
                 assert!(on());
                 assert_eq!((mode, resume), (0, 1));
+                assert!(!selected());
                 if by_key {
                     camera_press();
                 } else {
@@ -289,10 +298,12 @@ mod tests {
         assert_eq!(select(), 1);
         set(true);
         assert_eq!(select(), FIRST_PERSON);
+        assert!(selected());
         // Held: a second look does not take 2 for the title's mode.
         assert_eq!(select(), FIRST_PERSON);
         set(false);
         assert_eq!(select(), 1);
+        assert!(!selected());
         assert_eq!(select(), 1);
     }
 

@@ -9,6 +9,59 @@ namespace jaxeLauncher {
     }
 }
 namespace jaxeUi {
+// One background scan indexes names only. No shell extensions, decoders or
+// network shortcuts. The UI binds a snapshot and recycles the visible rows.
+public sealed class RadioTrack {
+    public int Number { get; private set; }
+    public string Title { get; private set; }
+    public string Folder { get; private set; }
+    public string Format { get; private set; }
+    public string Relative { get; private set; }
+    static readonly string[] formats = { ".mp3", ".flac", ".ogg", ".oga", ".wav", ".m4a", ".aac", ".aiff", ".aif", ".mp2" };
+
+    public static RadioTrack[] Scan(string root, System.Threading.CancellationToken stop) {
+        var pending = new System.Collections.Generic.Stack<System.IO.DirectoryInfo>();
+        var tracks = new System.Collections.Generic.List<RadioTrack>();
+        pending.Push(new System.IO.DirectoryInfo(root));
+        while (pending.Count > 0) {
+            var dir = pending.Pop();
+            try {
+                if (!dir.Exists || (dir.Attributes & System.IO.FileAttributes.ReparsePoint) != 0) continue;
+                foreach (var item in dir.EnumerateFileSystemInfos()) {
+                    stop.ThrowIfCancellationRequested();
+                    if ((item.Attributes & System.IO.FileAttributes.ReparsePoint) != 0) continue;
+                    var child = item as System.IO.DirectoryInfo;
+                    if (child != null) { pending.Push(child); continue; }
+                    string ext = item.Extension.ToLowerInvariant();
+                    if (Array.IndexOf(formats, ext) < 0) continue;
+                    string path = item.FullName.Substring(root.Length + 1);
+                    tracks.Add(new RadioTrack {
+                        Relative = path, Title = System.IO.Path.GetFileNameWithoutExtension(path),
+                        Folder = System.IO.Path.GetDirectoryName(path), Format = ext.Substring(1).ToUpperInvariant()
+                    });
+                }
+            } catch (System.IO.IOException) { continue; }
+              catch (UnauthorizedAccessException) { continue; }
+        }
+        tracks.Sort((a,b) => String.CompareOrdinal(a.Relative, b.Relative));
+        for (int i = 0; i < tracks.Count; ++i) tracks[i].Number = i + 1;
+        return tracks.ToArray();
+    }
+    public static RadioTrack[] Find(RadioTrack[] tracks, string query, System.Threading.CancellationToken stop) {
+        var words = query.Split((char[])null, StringSplitOptions.RemoveEmptyEntries);
+        if (words.Length == 0) return tracks;
+        var found = new System.Collections.Generic.List<RadioTrack>();
+        foreach (var track in tracks) {
+            stop.ThrowIfCancellationRequested();
+            bool match = true;
+            foreach (string word in words) {
+                if (track.Relative.IndexOf(word, StringComparison.OrdinalIgnoreCase) < 0) { match = false; break; }
+            }
+            if (match) found.Add(track);
+        }
+        return found.ToArray();
+    }
+}
 public static class Native {
     [DllImport("kernel32.dll")] public static extern bool GetFirmwareType(out uint type);
     [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();

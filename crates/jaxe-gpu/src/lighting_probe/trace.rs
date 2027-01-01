@@ -20,21 +20,16 @@ fn overlaps(a: u64, n: u64, b: u64, m: u64) -> bool {
     n > 0 && m > 0 && a < b.saturating_add(m) && b < a.saturating_add(n)
 }
 impl Range {
-    fn intersection(self, title: u64, gpu: u64, len: u64) -> Option<(u64, u64)> {
-        let (start, base) = if overlaps(self.gpu, self.bytes, gpu, len) {
-            (self.gpu, gpu)
-        } else if overlaps(self.title, self.bytes, title, len) {
-            (self.title, title)
-        } else {
-            return None;
-        };
-        let off = start.saturating_sub(base);
-        let count = (len - off).min(self.bytes - base.saturating_sub(start));
-        Some((off, count))
+    // When the real GPU address is known it is authoritative. A recycled
+    // guest address can point at a different allocation in the next frame.
+    fn delta(self, title: u64, gpu: Option<u64>, len: u64) -> Option<i128> {
+        let (start, base) = gpu.map_or((self.title, title), |g| (self.gpu, g));
+        overlaps(start, self.bytes, base, len).then_some(base as i128 - start as i128)
     }
-    fn matches(self, title: u64, gpu: Option<u64>, len: u64) -> bool {
-        overlaps(self.title, self.bytes, title, len)
-            || gpu.is_some_and(|a| overlaps(self.gpu, self.bytes, a, len))
+    fn intersection(self, gpu: u64, len: u64) -> Option<(u64, u64)> {
+        let delta = self.delta(0, Some(gpu), len)?;
+        let off = (-delta).max(0) as u64;
+        Some((off, (len - off).min(self.bytes - delta.max(0) as u64)))
     }
 }
 static WATCH: Mutex<Vec<Range>> = Mutex::new(Vec::new());
@@ -63,7 +58,7 @@ pub(crate) fn watch(title: u64, id: u64, gpu: u64, bytes: u64) {
 pub(super) fn watching() -> bool {
     ACTIVE_WATCH.load(Relaxed) && enabled()
 }
-fn matching(title: u64, gpu: Option<u64>, bytes: u64) -> Option<Range> {
+fn matching(title: u64, gpu: Option<u64>, bytes: u64) -> Option<(Range, i128)> {
     if !watching() {
         return None;
     }
@@ -72,10 +67,11 @@ fn matching(title: u64, gpu: Option<u64>, bytes: u64) -> Option<Range> {
         .iter()
         .rev()
         .copied()
-        .find(|r| now.saturating_sub(r.frame) <= 4 && r.matches(title, gpu, bytes))
+        .filter(|r| now.saturating_sub(r.frame) <= 4)
+        .find_map(|r| r.delta(title, gpu, bytes).map(|d| (r, d)))
 }
 // Include every watched suballocation in a larger aliased UAV.
-pub(super) fn windows(title: u64, gpu: u64, bytes: u64) -> Vec<(u64, u64)> {
+pub(super) fn windows(gpu: u64, bytes: u64) -> Vec<(u64, u64)> {
     if !watching() {
         return Vec::new();
     }
@@ -83,7 +79,7 @@ pub(super) fn windows(title: u64, gpu: u64, bytes: u64) -> Vec<(u64, u64)> {
     let mut spans: Vec<_> = lock(&WATCH)
         .iter()
         .filter(|r| now.saturating_sub(r.frame) <= 4)
-        .filter_map(|r| r.intersection(title, gpu, bytes))
+        .filter_map(|r| r.intersection(gpu, bytes))
         .collect();
     spans.sort_unstable();
     spans.dedup();
@@ -100,15 +96,11 @@ pub(crate) fn write(
         return;
     }
     let gpu = shadow.and_then(|s| s.offset_in(title).map(|_| s.gpu(title)));
-    if let Some(r) = matching(title, gpu, bytes) {
+    if let Some((r, delta)) = matching(title, gpu, bytes) {
         let id = shadow.map_or(0, |s| s.id());
-        let delta = if overlaps(r.title, r.bytes, title, bytes) {
-            title as i128 - r.title as i128
-        } else {
-            gpu.unwrap() as i128 - r.gpu as i128
-        };
+        let space = if gpu.is_some() { "gpu" } else { "title" };
         list.lighting_op(format!(
-            "{action}_buf{id}_watch{}_delta{delta}_len{bytes}",
+            "{action}_buf{id}_watch{}_delta{delta}_len{bytes}_{space}",
             r.id
         ));
     }
@@ -126,7 +118,7 @@ pub(crate) fn card_copy(
     if !watching() || list.kind != crate::allocators::DIRECT {
         return None;
     }
-    let regions = windows(address, dest.gpu(address), bytes);
+    let regions = windows(dest.gpu(address), bytes);
     if regions.is_empty() {
         return None;
     }
@@ -314,13 +306,20 @@ mod tests {
             bytes: 100,
             frame: 0,
         };
-        assert_eq!(r.intersection(10, 100, 150), Some((40, 100)));
-        assert_eq!(r.intersection(500, 870, 60), Some((0, 30)));
-        assert_eq!(r.intersection(150, 900, 60), None);
-        assert!(r.matches(49, None, 2));
-        assert!(r.matches(2000, Some(899), 4));
-        assert!(!r.matches(150, Some(900), 16));
-        assert!(!r.matches(51, Some(810), 0));
-        assert!(!r.matches(u64::MAX - 3, None, 12));
+        assert_eq!(r.intersection(760, 150), Some((40, 100)));
+        assert_eq!(r.intersection(870, 60), Some((0, 30)));
+        assert_eq!(r.intersection(900, 60), None);
+        assert_eq!(r.delta(49, None, 2), Some(-1));
+        assert_eq!(r.delta(2000, Some(899), 4), Some(99));
+        assert_eq!(r.delta(150, Some(900), 16), None);
+        assert_eq!(r.delta(51, Some(810), 0), None);
+        assert_eq!(r.delta(u64::MAX - 3, None, 12), None);
+    }
+    #[test]
+    fn reused_title_address_is_not_a_physical_write() {
+        let r = Range { title: 50, id: 1, gpu: 800, bytes: 100, frame: 0 };
+        assert_eq!(r.delta(50, Some(3000), 128), None);
+        assert_eq!(r.delta(50, Some(880), 128), Some(80));
+        assert_eq!(r.intersection(880, 128), Some((0, 20)));
     }
 }

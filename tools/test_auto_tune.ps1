@@ -6,14 +6,15 @@ $errors = $null
 $ast = [Management.Automation.Language.Parser]::ParseFile(
     (Resolve-Path -LiteralPath $Launcher).Path, [ref]$null, [ref]$errors)
 if ($errors) { throw $errors[0] }
-$functions = 'Invoke-Tune','Wait-TuneStep','Set-RadeonLighting','Test-RadeonLightingFiles','Set-LensEffects','Test-FlareEngine','Get-LensEffectsIssue','Set-StreamPolicy','Select-PlayEngine','Start-Game','Start-Benchmark','Confirm-Rx6000Bench','Initialize-BenchmarkSave','Get-SaveSlots','Get-SaveAccount','Sync-FromGame','Sync-FromGameNow','Read-Form','Save-Settings',
-    'Set-GameSettings','Set-LearnedFsrScale','Get-Launch','Set-ReflectionSettings','Resolve-AmdNrQuick','Get-LinkedFrameGen','Get-Profile','Get-ProfileDisplay','Get-Series',
+$functions = 'Invoke-Tune','Wait-TuneStep','Set-RadeonLighting','Test-RadeonLightingFiles','Set-LensEffects','Test-FlareEngine','Get-LensEffectsIssue','Set-StreamPolicy','Select-PlayEngine','Start-Game','Start-Benchmark','Confirm-Rx6000Bench','Initialize-BenchmarkSave','Get-SaveSlots','Get-SaveAccount','Sync-FromGame','Sync-FromGameNow','Sync-FromRestart','Read-Form','Save-Settings',
+    'Set-GameSettings','Set-LearnedFsrScale','Get-HardwareSupport','Get-Launch','Set-ReflectionSettings','Resolve-AmdNrQuick','Get-LinkedFrameGen','Get-Profile','Get-ProfileDisplay','Get-Series',
     'Get-SeriesProfile','Get-ThemeHex','Get-UltrawideSize','Remove-Star','Get-GameResolution',
     'Get-GameUltrawide','Get-GameQuality','Get-GameDisplay','Get-GameFsrVersion','Set-FrameGenKey',
     'Set-UploadPolicy','Set-StreamPolicy','Set-RadeonLighting','Write-LauncherSettings','Protect-ReportSecrets','Set-StoryQuicksave','Read-ViseMenuProfile'
 $functions += 'Get-FlickerPlan','Set-FlickerPlan','Get-ViseInfo','Get-ViseMenuKey','Get-Sha256','Write-PlayHistory'
+$functions += 'Get-DriverEngine','Initialize-DriverEngine','Sync-RadvRuntimeFile','Get-RadvFsrProvider'
 $functions += 'Get-PlayRecovery','Complete-PlayRecovery','Save-PlayRecovery'
-$functions += 'Get-CrashContext','Protect-ReportText'
+$functions += 'Get-CrashContext','Protect-ReportText','Resolve-NativeFsrPath'
 $functions += 'Get-RecipeId','Get-RecipeKeys','Save-PlayRecipe','Restore-PlayRecipe','Get-LaunchPreview',
     'Get-SaveIdentities','Get-ActiveIdentity','Set-SaveIdentity','Get-IdentityList','New-SaveIdentity','Copy-IdentityFolder','Write-ProfileRecord'
 $functions += 'Set-Vise','Initialize-ViseMenuKey','Test-ViseLoader','Remove-ViseLoaders'
@@ -22,7 +23,7 @@ foreach ($fn in $ast.FindAll({param($n) $n -is [Management.Automation.Language.F
 }
 foreach ($node in $ast.EndBlock.Statements) {
     if ($node -is [Management.Automation.Language.AssignmentStatementAst] -and
-        $node.Left.Extent.Text -match '^\$(Defaults|Linked\w+|GameKeys|HighGame|LowGame|UltraGame|SeriesProfiles|TuneSteps|BenchPreset)$') {
+        $node.Left.Extent.Text -match '^\$(Defaults|Linked\w+|GameKeys|HighGame|LowGame|UltraGame|SeriesProfiles|NativeFsrHashes|TuneSteps|BenchPreset)$') {
         . ([scriptblock]::Create($node.Extent.Text))
     }
 }
@@ -56,6 +57,7 @@ function Measure-RunFps($log) {
 }
 function Start-Process($FilePath,$RedirectStandardError,$ArgumentList) {
     if ($FilePath -eq 'powershell') { $script:watchers++; return }
+    $script:lastEngine = $FilePath
     $script:lastArguments = $ArgumentList
     $script:lastStartupProfile = $env:JAXE_STARTUP_PROFILE
     if ($env:JAXE_INPUT_SCRIPT -and $env:JAXE_DATA_DIR -ne $DataRoot) { throw 'Tune used the benchmark data folder' }
@@ -527,11 +529,62 @@ try {
     [void][IO.Directory]::CreateDirectory($Bin)
     [IO.File]::WriteAllText($Exe,'test engine')
     [IO.File]::WriteAllText("$Root\$GameExeName",'test title')
+    & {
+        $radv = @{}
+        foreach ($key in $s.Keys) { $radv[$key] = $s[$key] }
+        $radv.GraphicsDriver = 'RADV (Experimental)'
+        $folder = "$Bin\radv"
+        [void][IO.Directory]::CreateDirectory($folder)
+        [void][IO.Directory]::CreateDirectory("$Bin\D3D12")
+        [IO.File]::WriteAllText("$Bin\D3D12\D3D12Core.dll", 'sdk')
+        $hashes = @{}
+        foreach ($dll in 'd3d12.dll','d3d12core.dll','dxgi.dll','amdxc64.dll','vulkan-1.dll','vulkan_radeon.dll','z-1.dll') {
+            [IO.File]::WriteAllText("$folder\$dll", $dll)
+            $hashes[$dll] = Get-Sha256 "$folder\$dll"
+        }
+        [IO.File]::WriteAllText("$folder\sha256.json", ($hashes | ConvertTo-Json))
+        function Get-RadvFsrProvider {}
+        [void](Start-Game $radv $hw)
+        if ($script:lastEngine -ne "$folder\jaxe.exe" -or [IO.File]::ReadAllText($script:lastEngine) -ne 'test engine' -or
+            [IO.File]::ReadAllText("$folder\D3D12\D3D12Core.dll") -ne 'sdk') { throw 'Incorrect RADV Play directory' }
+        if ($script:lastArguments -contains '--radv-vise') { throw 'RADV loaded VISE with the menu off' }
+        $radv.ModMenu = 'On'
+        if (!(Start-Game $radv $hw)) { throw 'Expected Play to start' }
+        if ($script:lastArguments -notcontains '--radv-vise' -or
+            [array]::IndexOf($script:lastArguments, '--radv-vise') -ge [array]::IndexOf($script:lastArguments, '--') -or
+            !($runs[-1] -match '^vise: .*menu key: F8') -or (Test-Path -LiteralPath "$folder\xinput1_4.dll")) {
+            throw 'RADV Play did not select the shared VISE installation and saved key'
+        }
+        $radv.GraphicsDriver = 'DX12'
+        if (!(Start-Game $radv $hw)) { throw 'Expected Play to start' }
+        if ($script:lastArguments -contains '--radv-vise' -or !($runs[-1] -match '^vise: .*menu key: F8')) {
+            throw 'Switching to DX12 changed the key or requested a second VISE load'
+        }
+        $radv.GraphicsDriver = 'RADV (Experimental)'
+        $script:viseAvailable = $false
+        if (!(Start-Game $radv $hw)) { throw 'Expected Play to start' }
+        if ($script:lastArguments -contains '--radv-vise') { throw 'RADV requested VISE after failed deployment' }
+        $script:viseAvailable = $true
+        $radv.Multiplayer = 'On'
+        if (!(Start-Game $radv $hw)) { throw 'Expected Play to start' }
+        if ($script:lastArguments -contains '--radv-vise') { throw 'RADV requested VISE in multiplayer' }
+        $radv.Multiplayer = 'Off'
+        $radv.ModMenu = 'Off'
+        Write-Output 'PASS RADV shares the verified VISE installation and respects the menu setting, deployment failure and multiplayer'
+        [IO.File]::WriteAllText("$folder\dxgi.dll", 'corrupt')
+        $script:lastEngine = $null
+        [void](Start-Game $radv $hw)
+        if ($script:lastEngine -or $script:messages[-1] -notmatch 'dxgi.dll') { throw 'Corrupt RADV pack accepted' }
+    }
     $session = Start-Game $s $hw
+    if ($script:lastEngine -ne $Exe) { throw 'DX12 did not return to the native engine' }
     if (!$session.JaxeRecovery) { throw 'Play did not track the configuration' }
     $boot = '2026-12-19T15:00:00.000Z  INFO jaxe_gpu::session: boot stage=title elapsed_ms=400'
     $frames = @(1..3 | ForEach-Object { "2026-12-19T15:00:0$_.000Z  INFO jaxe_gpu::host: 30.0 fps, 33.3 ms/frame (test), 7000 draws/frame" })
-    [IO.File]::WriteAllLines($session.JaxeRunLog, [string[]](@($boot) + $frames))
+    Complete-PlayRecovery $session.JaxeRecovery ((@($boot) + $frames) -join "`n") 0
+    if ($session.JaxeRecovery.Good) { throw 'Loading frames alone saved a recovery recipe' }
+    $world = '2026-12-19T15:00:04.000Z  INFO jaxe_hle::benchfly: play world confirmed'
+    [IO.File]::WriteAllLines($session.JaxeRunLog, [string[]](@($boot,$world) + $frames))
     Write-PlayHistory $session.JaxeRunLog 'exited' $null 1 $session.JaxeRecovery
     if (![IO.File]::Exists($session.JaxeRecovery.Path)) { throw 'Sustained gameplay was lost on a later crash' }
     if ([IO.File]::ReadAllText($session.JaxeRecovery.Path) -match 'JAXE_|GameDir|TesterKey') { throw 'Unsafe recovery snapshot' }
@@ -555,6 +608,46 @@ try {
     $normal = Start-Game $s $hw
     if ($env:JAXE_RECOVERY_SESSION -or 'game: frame_rate = 60' -notin $runs[-1]) { throw 'Recovery loop' }
     'PASS Play recovery stays isolated across failure, build and profile changes'
+    $savedExtra = $s.Extra
+    $savedFG = $s.FrameGen
+    $s.Extra += ';JAXE_GPU_RECOVERY=0'
+    $disabled = Get-PlayRecovery $s $hw $hash
+    if (!$disabled -or $disabled.GpuRetry) { throw 'GPU recovery opt-out ignored' }
+    $xt.Text = $s.Extra = $savedExtra
+    $choices.FrameGen = @('Off','FSR 2x')
+    $s.FrameGen = 'FSR 2x'
+    $gpu = Start-Game $s $hw
+    $hang = '2026-12-19T15:00:10.000Z ERROR jaxe_gpu::host: queue failed; device removed: GPU hung (0x887A0006)'
+    $gpuLog = [string[]](@($boot,$world) + $frames + @($hang))
+    [IO.File]::WriteAllLines($gpu.JaxeRunLog,$gpuLog)
+    Write-PlayHistory $gpu.JaxeRunLog 'exited' $null 1 $gpu.JaxeRecovery
+    $badLog = [IO.File]::ReadAllText($gpu.JaxeRunLog)
+    $safe = Start-Game $s $hw
+    if (!$safe.JaxeRecovery.Retry -or $safe.JaxeRecovery.Retry.FrameGen -ne 'Off' -or
+        $env:JAXE_RECOVERY_SESSION -ne '1' -or $env:JAXE_DRIVING_TRIALS -ne '0' -or
+        $env:JAXE_FRAME_GENERATION -or $env:JAXE_XESS_FG -or 'game: frame_rate = 30' -notin $runs[-1] -or
+        $s.FrameRate -ne '60' -or $s.FrameGen -ne 'FSR 2x' -or
+        [IO.File]::ReadAllText($gpu.JaxeRunLog) -cne $badLog) { throw 'Hang retry failed to isolate the session' }
+    Complete-PlayRecovery $safe.JaxeRecovery $badLog 1
+    $normal = Start-Game $s $hw
+    if ($normal.JaxeRecovery.Retry -or $env:JAXE_DRIVING_TRIALS -or
+        'game: frame_rate = 60' -notin $runs[-1]) { throw 'GPU recovery loop' }
+    $plan = $normal.JaxeRecovery
+    foreach ($case in @(@($badLog,0),@(($badLog -replace '887A0006','887A0005'),1),@('GPU hung (0x887A0006)',1))) {
+        Complete-PlayRecovery $plan $case[0] $case[1]
+        if ((Get-PlayRecovery $s $hw $hash).Retry) { throw 'False GPU recovery' }
+    }
+    Save-PlayRecovery $plan $plan.Picks ([DateTimeOffset]::UtcNow.AddDays(-2).ToUnixTimeSeconds())
+    if ((Get-PlayRecovery $s $hw $hash).Retry) { throw 'Stale GPU recovery' }
+    Complete-PlayRecovery $plan $badLog 1
+    $s.FrameRate = '30'
+    if ((Get-PlayRecovery $s $hw $hash).Retry) { throw 'GPU recovery after changing settings' }
+    $s.FrameRate = '60'
+    $xt.Text = $s.Extra = $savedExtra
+    $s.FrameGen = $savedFG
+    $choices.Remove('FrameGen')
+    'PASS One-start GPU hang recovery, consumer, normal exit, stale reports and changed settings'
+
     $script:DefaultData = $DataRoot
     $script:DefaultBackups = $BackupRoot
     $script:IdentityHome = "$Root\identities"
@@ -636,6 +729,217 @@ try {
     $launch = Get-Launch $hw $s
     if ($launch.Env.JAXE_UPSCALER -ne 'fsr' -or $launch.Game.fsr_version -ne '3.1' -or $launch.Game.taa -ne 'default') { throw 'F10 FSR did not restore upscaling' }
     'PASS launcher and F10 upscaler changes respect the latest edit'
+    # Use the real Play and proxy paths with inert files. Start-Process still captures the child settings.
+    & {
+        foreach ($fn in $ast.EndBlock.Statements) {
+            if ($fn -is [Management.Automation.Language.FunctionDefinitionAst] -and
+                $fn.Name -in 'Set-OptiScaler','Test-CustomFsrProvider','Test-NoExcuseFiles','Get-Fp8Pin','Update-OptiFile','Test-OwnOptiFg') {
+                . ([scriptblock]::Create($fn.Extent.Text))
+            }
+        }
+        $NoGui = $true
+        function Update-PlayPackages {}
+        function Get-Xess { $true }
+        function Get-Anr { $true }
+        & {
+            $s = @{} + $s
+            $s.Upscaler = 'ANR RR (Experimental)'
+            $s.FrameGen = 'ANR 6x (Native)'
+            $s.Profile = 'High end'
+            $s.D_upscaler_sharpening = 'Profile'
+            $s.Taa = 'Default'
+            $s.AmdNrEnabled = 'On'
+            $s.Multiplayer = 'Off'
+            $expected = Get-Launch $hw $s
+            if ($expected.Env.JAXE_ANR -ne 'rr' -or $expected.Env.JAXE_FRAME_GENERATOR -ne 'anr' -or
+                $expected.AmdNr -or $expected.Opti) { throw 'ANR did not win the explicit selection' }
+            foreach ($guard in 'Multiplayer','_Bench') {
+                $limited = $s.Clone()
+                $limited[$guard] = 'On'
+                $blocked = Get-Launch $hw $limited
+                if ($blocked.Env.JAXE_ANR -or $blocked.Env.JAXE_FRAME_GENERATOR -eq 'anr') { throw "ANR escaped $guard" }
+            }
+            [void](Start-Game $s $hw)
+            if ($env:JAXE_ANR -or $env:JAXE_FRAME_GENERATOR -eq 'anr' -or 'game: frame_generation = off' -notin $runs[-1] -or
+                'game: upscaler_sharpening = 1' -notin $runs[-1]) {
+                throw 'Missing SDK did not fall back'
+            }
+            [void][IO.Directory]::CreateDirectory("$Bin\anr\programs")
+            [IO.File]::WriteAllText("$Bin\anr\path_table.json", '{}')
+            [IO.File]::WriteAllText("$Bin\anr\anr.dll", 'inert fixture')
+            $hashFile = ${function:Get-Sha256}
+            function Get-Sha256($path) {
+                if ($path -eq "$Bin\anr\anr.dll") { return '0e0ced1f3478ab19bc9285a57acace6ef1be29283011ecec486aac61e0a1b6f8' }
+                & $hashFile $path
+            }
+            [void](Start-Game $s $hw)
+            if ($env:JAXE_ANR -ne 'rr' -or $env:JAXE_FRAME_GENERATOR -ne 'anr' -or $env:JAXE_FRAME_GENERATION -ne '6x' -or
+                'game: frame_gen = default' -notin $runs[-1] -or 'game: upscaler_sharpening = 0.2' -notin $runs[-1]) {
+                throw 'ANR did not reach the child settings'
+            }
+            $s.Upscaler = 'FSR'
+            $s.FrameGen = 'Off'
+            $s.AmdNrEnabled = 'Off'
+            [void](Start-Game $s $hw)
+            if ($env:JAXE_ANR -or $env:JAXE_FRAME_GENERATOR -eq 'anr') { throw 'Native ANR persisted after deselection' }
+            'PASS native ANR Play, missing SDK, offline guards and stock fallback'
+        }
+        $s.Upscaler = 'DittoSR (Experimental)'
+        $s.FsrVersion = '4.1 (FSR 4)'
+        $s.UpscaleQuality = 'Balanced'
+        [void][IO.Directory]::CreateDirectory("$Root\optiscaler")
+        Copy-Item -LiteralPath "$PSScriptRoot\..\release\optiscaler\OptiScaler.ini" -Destination "$Root\optiscaler"
+        [IO.File]::WriteAllText("$Root\optiscaler\OptiScaler.dll", 'inert proxy')
+        [void](Start-Game $s $hw)
+        if (!($runs[-1] -match 'DittoSR unavailable') -or 'game: frame_gen = off' -notin $runs[-1] -or
+            'game: fsr_version = 3.1' -notin $runs[-1] -or (Test-Path -LiteralPath "$Bin\winmm.dll")) { throw 'Missing DittoSR did not fall back to FSR alone' }
+        if ($env:JAXE_UPSCALER_VARIANT) { throw 'Missing DLL kept a provider label' }
+        $folder = "$Bin\OptiScaler\custom\DittoSR\ffx"
+        [void][IO.Directory]::CreateDirectory($folder)
+        $provider = "$folder\amd_fidelityfx_dx12.dll"
+        [IO.File]::WriteAllText($provider, 'inert provider')
+        $DittoSrHash = Get-Sha256 $provider
+        [void](Start-Game $s $hw)
+        if ('JAXE_UPSCALER=fsr' -notin $runs[-1] -or 'game: upscaler_mode = balanced' -notin $runs[-1] -or
+            'Dx12Upscaler=DittoSR' -cnotin [IO.File]::ReadAllLines("$Bin\OptiScaler.ini") -or
+            [IO.File]::ReadAllText("$Bin\winmm.dll") -ne 'inert proxy') { throw 'Play did not configure DittoSR' }
+        if ($env:JAXE_UPSCALER_VARIANT -ne 'dittosr' -or $env:JAXE_UPSCALER_MODULE -ne $provider) { throw 'Play lost the DittoSR overlay identity' }
+        $s.Upscaler = 'FSR 4.1.2 Lite (Experimental)'
+        [void](Start-Game $s $hw)
+        if ($env:JAXE_UPSCALER_VARIANT -ne 'lite' -or $env:JAXE_UPSCALER_MODULE -ne "$Bin\winmm.dll") { throw 'Play lost Lite' }
+        $s.Upscaler = 'FSR'
+        [void](Start-Game $s $hw)
+        if ($env:JAXE_UPSCALER_VARIANT -or $env:JAXE_UPSCALER_MODULE) { throw 'Stale upscaler on return to stock' }
+        if ('game: fsr_version = 4.1' -notin $runs[-1] -or (Test-Path -LiteralPath "$Bin\winmm.dll") -or
+            (Test-Path -LiteralPath "$Bin\OptiScaler.ini") -or !(Test-Path -LiteralPath $provider)) { throw 'Play did not restore saved FSR' }
+        $hw = $hw.Clone()
+        $hw.Gen = 'RDNA3'
+        $hw.Gpu = 'RX 7800 XT'
+        $hw.IsAMD = $true
+        $s.Upscaler = 'NoExcuse-SR'
+        $s.NoExcuseMode = 'Quality'
+        [void](Start-Game $s $hw)
+        if (!($runs[-1] -match 'NoExcuse-SR unavailable') -or ($runs[-1] -match 'NoExcuse-SR requested') -or
+            $env:JAXE_UPSCALER_VARIANT -or (Test-Path "$Bin\winmm.dll")) { throw 'Play did not fall back without NoExcuse-SR' }
+        $stock = "$Bin\fsr"
+        $nx = "$Bin\OptiScaler\custom\NoExcuse-SR\ffx"
+        $fp8 = "$Bin\fsr-exact\rx9000"
+        foreach ($folder in $nx,$stock,$fp8) { [void][IO.Directory]::CreateDirectory($folder) }
+        foreach ($part in 'loader','framegeneration','upscaler') {
+            $file = "amd_fidelityfx_$($part)_dx12.dll"
+            [IO.File]::WriteAllText("$stock\$file", $part)
+            [IO.File]::WriteAllText("$fp8\$file", $part)
+        }
+        $StockFsr412Hash = Get-Sha256 "$stock\$file"
+        [IO.File]::WriteAllText("$nx\$file", 'external provider')
+        $NoExcuseHash = Get-Sha256 "$nx\$file"
+        Copy-Item -LiteralPath "$stock\$file" -Destination "$nx\amd_fidelityfx_upscaler_dx12_orig.dll"
+        $data = [byte[]]::new(105)
+        [Buffer]::BlockCopy([int[]]@(0x33523446,2,1,0,0,0,0,1,104),0,$data,0,36)
+        [IO.File]::WriteAllBytes("$nx\fsr412_rdna3_opt.bin",$data)
+        [void](Start-Game $s $hw)
+        if ($env:JAXE_UPSCALER_VARIANT -ne 'noexcuse' -or $env:JAXE_UPSCALER_MODULE -ne "$nx\$file" -or
+            $env:JAXE_FSR_PATH -ne $stock -or 'Dx12Upscaler=NoExcuse-SR' -cnotin [IO.File]::ReadAllLines("$Bin\OptiScaler.ini")) {
+            throw 'Play lost NoExcuse-SR'
+        }
+        $int8 = "$Bin\fsr-exact\rx7000"
+        [void][IO.Directory]::CreateDirectory($int8)
+        foreach ($part in 'loader','framegeneration') {
+            Copy-Item -LiteralPath "$stock\amd_fidelityfx_$($part)_dx12.dll" -Destination $int8
+        }
+        [IO.File]::WriteAllText("$int8\$file", 'verified INT8')
+        $NativeFsrHashes.rx7000 = Get-Sha256 "$int8\$file"
+        foreach ($pick in 'Profile','FSR 4 INT8 Exact (RX 6000/7000)','FSR') {
+            $s.Upscaler = $pick
+            [void](Start-Game $s $hw)
+            if ($pick -like '*INT8*') {
+                if ($env:JAXE_FSR_PATH -ne $int8 -or $env:JAXE_UPSCALER_VARIANT -ne 'exact' -or
+                    $env:JAXE_UPSCALER_MODULE -ne "$int8\$file" -or 'game: fsr_version = 4.1' -notin $runs[-1]) { throw 'Play lost INT8 Exact' }
+            } elseif ($env:JAXE_FSR_PATH -ne $stock -or $env:JAXE_UPSCALER_VARIANT -or $env:JAXE_UPSCALER_MODULE) {
+                throw "Play leaked a modified provider into $pick"
+            }
+        }
+        $s.Upscaler = 'NoExcuse-SR'
+        [void](Start-Game $s $hw)
+        $hw.Gen = 'RDNA4'
+        $hw.Gpu = 'RX 9070 XT'
+        $s.Upscaler = 'FSR 4 FP8 Exact (RX 9000)'
+        [IO.File]::WriteAllText("$fp8\$file", 'verified FP8')
+        [IO.File]::WriteAllText("$Root\fp8-exact.sha256", (Get-Sha256 "$fp8\$file"))
+        [void](Start-Game $s $hw)
+        if ($env:JAXE_UPSCALER_VARIANT -ne 'fp8-exact' -or $env:JAXE_UPSCALER_MODULE -ne "$fp8\$file" -or
+            $env:JAXE_FSR_PATH -ne $fp8 -or (Test-Path "$Bin\winmm.dll")) { throw 'Play did not switch from NoExcuse-SR to native FP8' }
+        [IO.File]::AppendAllText("$fp8\$file", 'changed')
+        [void](Start-Game $s $hw)
+        if ($env:JAXE_UPSCALER_VARIANT -or $env:JAXE_UPSCALER_MODULE -or $env:JAXE_FSR_PATH -ne $stock -or
+            !($runs[-1] -match 'FP8 Exact missing or unverified')) { throw 'Play kept a stale FP8 path or overlay' }
+        'PASS Play with a separate NoExcuse-SR installation, native FP8 and fallback to stock'
+        . "$PSScriptRoot\..\release\launcher\noexcuse-fg.ps1"
+        $s.Upscaler = 'FSR'
+        $s.FrameGen = 'NoExcuse-FG (OptiScaler)'
+        [void](Start-Game $s $hw)
+        if (!($runs[-1] -match 'NoExcuse-FG unavailable') -or 'game: frame_gen = off' -notin $runs[-1] -or
+            $env:JAXE_FRAME_GENERATION -or $env:JAXE_FG_ROUTE) { throw 'Missing NoExcuse-FG must leave generation off' }
+        $fgDir = Get-NoExcuseFgFolder -Create
+        $FgCoreHash = Get-Sha256 "$stock\$FgDll"
+        [IO.File]::Copy("$stock\$FgDll", "$fgDir\fsr402_core.dll")
+        [IO.File]::WriteAllText("$fgDir\$FgDll", 'fixture')
+        [IO.File]::WriteAllText("$fgDir\jaxe-fg.txt", "v2.3.4 $('a'*64) $(Get-Sha256 "$fgDir\$FgDll")")
+        [void](Start-Game $s $hw)
+        if ($env:JAXE_FRAME_GENERATOR -ne 'fsr' -or $env:JAXE_FRAME_GENERATION -ne '2x' -or
+            $env:JAXE_FSR_FG_SWAPCHAIN -ne '1' -or $env:JAXE_EVEN_PACING -or $env:JAXE_XESS_FG -or
+            $env:JAXE_FG_ROUTE -ne 'noexcuse-fg' -or $env:JAXE_FG_MODULE -ne "$fgDir\$FgDll" -or
+            'game: frame_gen = default' -notin $runs[-1]) { throw 'Play lost NoExcuse-FG input or overlay' }
+        $config = [IO.File]::ReadAllLines("$Bin\OptiScaler.ini")
+        foreach ($line in 'Enabled=true','FGInput=fsrfg','FGOutput=fsrfg','Provider=NoExcuse-FG','LoadAsiPlugins=false','UseFfxInputs=true') {
+            if ($line -cnotin $config) { throw "NoExcuse-FG missing $line" }
+        }
+        $s.Multiplayer = 'On'
+        if ((Get-Launch $hw $s).Opti) { throw 'Multiplayer enabled NoExcuse-FG' }
+        $s.Multiplayer = 'Off'
+        $s.AmdNrEnabled = 'On'
+        $s.AmdNrFgMode = 'XeFG 6x'
+        $pick = Get-Launch $hw $s
+        if ($pick.Opti.Mode -ne 'noexcuse-fg' -or $pick.AmdNr -or $pick.Env.JAXE_XESS_FG) { throw 'Stale AMD-NR displaced NoExcuse-FG' }
+        $s.AmdNrEnabled = 'Off'
+        $s.AmdNrFgMode = 'Off'
+        $prior = $s.Extra
+        foreach ($switch in 'JAXE_DRIVE_BENCH=1','JAXE_XESS_FG=2','JAXE_FSR_FG_SWAPCHAIN=0') {
+            $s.Extra = "$prior;$switch"
+            if ((Get-Launch $hw $s).Opti) { throw "NoExcuse-FG ignored $switch" }
+        }
+        $s.Extra = $prior
+        $other = $hw.Clone(); $other.IsAMD = $false
+        if ((Get-Launch $other $s).Opti) { throw 'Non-AMD device enabled NoExcuse-FG' }
+        $s.FrameGen = 'Off'
+        [void](Start-Game $s $hw)
+        if ($env:JAXE_FG_ROUTE -or $env:JAXE_FSR_FG_SWAPCHAIN -or [IO.File]::Exists("$Bin\winmm.dll") -or
+            ![IO.File]::Exists("$fgDir\$FgDll")) { throw 'NoExcuse-FG opt-out did not restore Off' }
+        $s.FrameGen = 'NoExcuse-FG (OptiScaler)'
+        [IO.File]::WriteAllText("$Bin\OptiScaler.ini", 'manual')
+        [void](Start-Game $s $hw)
+        if ($env:JAXE_FG_ROUTE -or $env:JAXE_FRAME_GENERATION -or
+            [IO.File]::ReadAllText("$Bin\OptiScaler.ini") -ne 'manual') { throw 'Manual OptiScaler displaced' }
+        [IO.File]::Delete("$Bin\OptiScaler.ini")
+        'PASS Play NoExcuse-FG swap chain, manual configuration and opt-out'
+        $hw.Gen = 'RDNA3'
+        $hw.Gpu = 'RX 7800 XT'
+        foreach ($fg in 'XeSS 3x (OptiScaler)','ANR 2x (OptiScaler)','XeSS 2x','FSR 2x','Off') {
+            $s.FrameGen = $fg
+            [void](Start-Game $s $hw)
+            if ($fg -like 'ANR*') {
+                if ($env:JAXE_FG_ROUTE -ne 'anr' -or $env:JAXE_FG_MODULE -notlike '*\dlssg\nvngx_dlssg.dll') { throw 'ANR provider lost' }
+            } elseif ($fg -like '*OptiScaler*') {
+                if ($env:JAXE_FG_ROUTE -ne 'xefg-opti' -or $env:JAXE_FG_MODULE -ne "$Bin\winmm.dll") { throw 'XeFG proxy lost' }
+            } elseif ($env:JAXE_FG_ROUTE -or $env:JAXE_FG_MODULE -or $env:JAXE_FG_LABEL) { throw "Stale FG label for $fg" }
+        }
+        function Get-Anr { $false }
+        $s.FrameGen = 'ANR 2x (OptiScaler)'
+        [void](Start-Game $s $hw)
+        if ($env:JAXE_FRAME_GENERATOR -ne 'fsr' -or $env:JAXE_FG_ROUTE -or $env:JAXE_FG_LABEL) { throw 'ANR label survived fallback to FSR' }
+        $s.FrameGen = 'Off'
+        'PASS Play fallback, DittoSR, Lite, stock FSR and independent frame generation routes'
+    }
     # Put a close request on the UI thread after Tune starts its child.
     & {
         $control = [Windows.Forms.Control]::new()

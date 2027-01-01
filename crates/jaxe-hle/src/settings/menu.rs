@@ -355,6 +355,7 @@ pub(crate) fn input_with_rebind(
     let Some(s) = guard.as_mut() else {
         return false;
     };
+    crate::benchfly::check_play_entry();
     let f2 = raw_vks.contains(&0x71);
     let pressed_f2 = f2 && !s.menu.f2_down;
     s.menu.f2_down = f2;
@@ -682,7 +683,7 @@ fn act_on(s: &mut State, act: u32) {
     s.menu.note = None;
     if let Some(e) = s.menu.edit {
         let opt = &s.opts[o];
-        if opt.def.target == Target::FovScale {
+        if opt.def.target.is_lens() || opt.def.target == Target::FOG_RESOLUTION {
             camera_slider::edit(s, o, e, act);
             return;
         }
@@ -759,11 +760,12 @@ fn control_choice_count(s: &State, row: ControlRow) -> usize {
         | ControlRow::MenuMouse
         | ControlRow::Quit
         | ControlRow::Restart => 2,
-        ControlRow::VehicleAutoCenter | ControlRow::Prompts | ControlRow::Portable => 3,
+        ControlRow::VehicleAutoCenter | ControlRow::Prompts => 3,
+        ControlRow::Portable => if save_identities().is_empty() { 3 } else { 5 },
         ControlRow::ResetDefaults => 4,
-        ControlRow::Profiles => 1 + 2 * PROFILE_SLOTS,
+        ControlRow::Profiles => 1 + 2 * PROFILE_SLOTS + 4,
         ControlRow::SaveSlots => s.menu.labels.slots.len().max(1),
-        ControlRow::SaveIdentity => 1 + save_identities().len(),
+        ControlRow::SaveIdentity => 1 + 3 * save_identities().len(),
         ControlRow::Sensitivity => SENS_STEPS.len(),
         ControlRow::Bind(_) => 0,
     }
@@ -816,6 +818,14 @@ fn control_edit_choice_text(s: &State, row: ControlRow, idx: usize) -> String {
         })
         .to_owned(),
         ControlRow::SaveSlots => s.menu.labels.summary(idx),
+        ControlRow::SaveIdentity if idx > 2 * save_identities().len() => {
+            let name = &save_identities()[idx - 1 - 2 * save_identities().len()].1;
+            jaxe_core::i18n::format("menu.live.switch", &[name])
+        }
+        ControlRow::SaveIdentity if idx > save_identities().len() => {
+            let name = &save_identities()[idx - 1 - save_identities().len()].1;
+            jaxe_core::i18n::format("menu.live.copy", &[name])
+        }
         ControlRow::SaveIdentity => idx
             .checked_sub(1)
             .and_then(|i| save_identities().get(i))
@@ -828,9 +838,14 @@ fn control_edit_choice_text(s: &State, row: ControlRow, idx: usize) -> String {
                 "menu.restart.cancel",
                 "menu.portable.export",
                 "menu.portable.restore",
+                "menu.live.export",
+                "menu.live.restore",
             ][idx],
         )
         .to_owned(),
+        ControlRow::Profiles if idx > 2 * PROFILE_SLOTS => {
+            jaxe_core::i18n::text(PRESETS[idx - 1 - 2 * PROFILE_SLOTS]).to_owned()
+        }
         ControlRow::Profiles => match profile_action(idx) {
             Some((true, slot)) => shortcuts::named(s, slot, "menu.profile.save"),
             Some((false, slot)) => shortcuts::named(s, slot, "menu.profile.load"),
@@ -846,7 +861,58 @@ fn control_edit_choice_text(s: &State, row: ControlRow, idx: usize) -> String {
     }
 }
 
+const PRESETS: [&str; 4] = ["menu.live.quality", "menu.live.balanced", "menu.live.performance", "menu.live.latency"];
+
+fn apply_preset(s: &mut State, preset: usize) -> usize {
+    let mut changed = 0;
+    for o in 0..s.opts.len() {
+        let opt = &s.opts[o];
+        if opt.env.is_some() {
+            continue;
+        }
+        let value = match opt.def.key {
+            "reflection_quality" | "global_illumination_quality" | "volumetrics_raymarch_quality" =>
+                ["high", "medium", "low", "low"][preset],
+            "lighting_quality" | "directional_shadow_quality" => ["high", "medium", "medium", "low"][preset],
+            "motion_blur" | "frame_gen" if preset == 3 => "off",
+            _ => continue,
+        };
+        if let Some(i) = opt.def.choices.iter().position(|c| c.text == value)
+            && opt.wanted != Some(i)
+        {
+            change(s, o, Some(i));
+            changed += 1;
+        }
+    }
+    changed
+}
+
 fn apply_control_edit(s: &mut State, row: ControlRow, idx: usize) {
+    use crate::modules::xgamesave::sessions::{self, Action};
+    if row == ControlRow::SaveIdentity && idx > 2 * save_identities().len() {
+        if let Some((id, name)) = save_identities().get(idx - 2 * save_identities().len() - 1) {
+            sessions::start(Action::Switch(id.clone(), name.clone()));
+        }
+        return;
+    }
+    if row == ControlRow::SaveIdentity && idx > save_identities().len() {
+        if let Some((id, _)) = save_identities().get(idx - save_identities().len() - 1) {
+            sessions::start(Action::Copy(id.clone()));
+        }
+        return;
+    }
+    if row == ControlRow::Portable && matches!(idx, 3 | 4) {
+        sessions::start(if idx == 3 { Action::Export } else { Action::Restore });
+        return;
+    }
+    if row == ControlRow::Profiles && idx > 2 * PROFILE_SLOTS {
+        let at = idx - 2 * PROFILE_SLOTS - 1;
+        if let Some(key) = PRESETS.get(at) {
+            let n = apply_preset(s, at);
+            s.menu.note = Some(format!("{} ({n})", jaxe_core::i18n::text(key)));
+        }
+        return;
+    }
     if matches!(
         row,
         ControlRow::Restart | ControlRow::SaveIdentity | ControlRow::Portable
@@ -1644,10 +1710,10 @@ fn control_row_info(item: ControlRow) -> (&'static str, String, &'static str, &'
             "Invert vertical camera mouse movement.",
         ),
         ControlRow::VehicleAutoCenter => (
-            "Vehicle auto-center",
+            jaxe_core::i18n::text("menu.camera.center_label"),
             b.vehicle_auto_center.display_label().to_owned(),
             "now",
-            "Auto-center driving camera: auto (after 1.5s idle, PC default), on (always), or off (F8 cycles).",
+            jaxe_core::i18n::text("menu.camera.center_about"),
         ),
         ControlRow::MenuMouse => (
             "Menu & map mouse",
@@ -1685,16 +1751,16 @@ fn control_row_info(item: ControlRow) -> (&'static str, String, &'static str, &'
         ),
         ControlRow::SaveIdentity => (
             jaxe_core::i18n::text("menu.identity.label"),
-            save_identities()
-                .first()
-                .map(|(_, name)| name.clone())
+            crate::modules::xgamesave::sessions::label()
+                .or_else(|| save_identities().first().map(|(_, name)| name.clone()))
                 .unwrap_or_default(),
-            "restart",
+            "action",
             jaxe_core::i18n::text("menu.identity.about"),
         ),
         ControlRow::Portable => (
             jaxe_core::i18n::text("menu.portable.label"),
-            jaxe_core::i18n::text("menu.restart.choose").to_owned(),
+            crate::modules::xgamesave::sessions::portable_label()
+                .unwrap_or_else(|| jaxe_core::i18n::text("menu.restart.choose").to_owned()),
             "action",
             jaxe_core::i18n::text("menu.portable.about"),
         ),
@@ -1975,13 +2041,20 @@ fn group_of(def: &jaxe_game::settings::Setting) -> Option<&'static str> {
         | "FSR technology"
         | "Upscaler sharpening"
         | "Lens flare intensity"
-        | "Exposure (EV)"
-        | "Field of view" => "menu.group.image",
+        | "Exposure (EV)" => "menu.group.image",
+        "Field of view"
+        | "On-foot FOV"
+        | "Vehicle FOV"
+        | "First-person FOV"
+        | "Vehicle camera height (m)"
+        | "Vehicle follow delay (s)" => "menu.group.camera",
         "Borderless fullscreen" | "Display mode" => "menu.group.output",
         "AMD Anti-Lag 2" | "Frame generation" | "Frame generator" | "NVIDIA Reflex" => {
             "menu.group.smoothness"
         }
         "Texture detail"
+        | "Fog resolution"
+        | "Experimental lighting"
         | "Full-size reflections"
         | "Full-size glass reflections"
         | "Full-size water reflections"
@@ -2021,6 +2094,18 @@ fn default_choice(def: &jaxe_game::settings::Setting) -> Option<usize> {
     def.choices.iter().position(|c| c.text == ours)
 }
 
+// A per-view default inherits the global scale, including the legacy file
+// fallback. Use its closest slider step without writing that value to disk.
+fn default_lens(def: &jaxe_game::settings::Setting) -> Option<usize> {
+    if def.target == Target::FovScale {
+        return default_choice(def);
+    }
+    let global = f64::from(crate::fov::global_scale());
+    def.choices.iter().enumerate().min_by(|(_, a), (_, b)| {
+        (a.value - global).abs().total_cmp(&(b.value - global).abs())
+    }).map(|(i, _)| i)
+}
+
 /// A span that ends at the panel's right edge.
 fn at_right(columns: u16, text: impl Into<String>, tone: Tone) -> Span {
     let text = text.into();
@@ -2033,12 +2118,16 @@ fn at_right(columns: u16, text: impl Into<String>, tone: Tone) -> Span {
 fn value_spans(opt: &super::Opt, shown: Pick, editing: bool) -> Vec<Span> {
     let choices = opt.def.choices;
     // During editing, distinguish the default from the same explicit value.
-    if editing && shown.is_none() && opt.def.target != Target::FovScale {
+    let fog = opt.def.target == Target::FOG_RESOLUTION;
+    if editing && shown.is_none() && !opt.def.target.is_lens() && !fog {
         return field(opt.display_text(None), Tone::Value, true);
     }
-    let index = shown.or_else(|| default_choice(opt.def));
+    let index = shown.or_else(|| {
+        if opt.def.target.is_lens() { default_lens(opt.def) } else { default_choice(opt.def) }
+    });
     let switch = choices.len() == 2 && choices[0].text == "off" && choices[1].text == "on";
-    let figures = choices.len() >= 8 && choices.windows(2).all(|w| w[0].value < w[1].value);
+    let figures = fog
+        || (choices.len() >= 8 && choices.windows(2).all(|w| w[0].value < w[1].value));
     if switch && let Some(i) = index {
         return vec![span(FIELD_AT + FIELD_W - 4, "   ", Tone::Switch(i == 1))];
     }
@@ -2047,9 +2136,9 @@ fn value_spans(opt: &super::Opt, shown: Pick, editing: bool) -> Vec<Span> {
         let at = i as f64 / (choices.len() - 1) as f64;
         let text = if opt.def.target == Target::LensFlareIntensity {
             format!("{:.0}%", choices[i].value * 100.0)
-        } else if opt.def.target == Target::FovScale {
-            if editing && shown.is_none() {
-                "Auto".to_owned()
+        } else if opt.def.target.is_lens() {
+            if shown.is_none() && (editing || opt.def.target != Target::FovScale) {
+                jaxe_core::i18n::text("menu.choice.auto").to_owned()
             } else {
                 format!("{:.2}×", choices[i].value)
             }
@@ -2446,6 +2535,7 @@ fn hud_mode_applies_the_frame_strip_only_on_confirm() {
         manager: None,
         live: false,
         applied: false,
+        applied_lod: None,
         ultrawide_output: None,
     };
     s.menu.page = TAB_HUD;
@@ -3141,6 +3231,19 @@ mod reflection_tests {
     use super::*;
     use crate::settings::{Opt, ours, ours_status, parse};
 
+    #[test]
+    fn builtins_change_picture_values_without_using_named_slots() {
+        let mut s = reflection_state();
+        s.path.set_file_name(format!("jaxe-builtins-{}.ini", std::process::id()));
+        for (i, expected) in ["high", "medium", "low", "low"].into_iter().enumerate() {
+            apply_control_edit(&mut s, ControlRow::Profiles, 2 * PROFILE_SLOTS + i + 1);
+            let opt = s.opts.iter().find(|o| o.def.key == "global_illumination_quality").unwrap();
+            assert_eq!(opt.def.choices[opt.wanted.unwrap()].text, expected);
+            assert!(std::fs::read_to_string(&s.path).unwrap().contains(&format!("global_illumination_quality = {expected}")));
+        }
+        std::fs::remove_file(s.path).unwrap();
+    }
+
     fn reflection_state() -> State {
         State {
             path: std::env::temp_dir().join(format!("jaxe-ultra-{}.ini", std::process::id())),
@@ -3167,8 +3270,93 @@ mod reflection_tests {
             manager: None,
             live: false,
             applied: false,
+            applied_lod: None,
             ultrawide_output: None,
         }
+    }
+
+    #[test]
+    fn quick_search_selects_without_activating_and_reset_respects_launch_choices() {
+        if std::env::var_os("JAXE_TEST_QUICK_FX").is_none() {
+            let dir = std::env::temp_dir().join(format!("jaxe-quick-reset-{}", std::process::id()));
+            std::fs::create_dir(&dir).unwrap();
+            let result = std::process::Command::new(std::env::current_exe().unwrap())
+                .arg("quick_search_selects_without_activating_and_reset_respects_launch_choices")
+                .env("JAXE_TEST_QUICK_FX", "1")
+                .env("JAXE_DATA_DIR", &dir)
+                .env("JAXE_VIGNETTE", "on")
+                .env("JAXE_DOF", "off")
+                .env("JAXE_INSPECT_WIRE", "1")
+                .env_remove("JAXE_DRIVE_BENCH")
+                .output()
+                .unwrap();
+            std::fs::remove_dir_all(dir).unwrap();
+            assert!(
+                result.status.success() && String::from_utf8_lossy(&result.stdout).contains("1 passed"),
+                "{}",
+                String::from_utf8_lossy(&result.stdout)
+            );
+            return;
+        }
+        use crate::screenfx::{self, Effect::Vignette};
+        use jaxe_gpu::frame_work;
+        let mut s = reflection_state();
+        let dir = jaxe_core::config::Config::load().unwrap().data_dir;
+        assert!(dir.starts_with(std::env::temp_dir()));
+        assert!(
+            dir.file_name()
+                .unwrap()
+                .to_string_lossy()
+                .starts_with("jaxe-quick-reset-")
+        );
+        s.path = dir.join("settings.ini");
+        let key = |s: &mut State, keys: &[u8]| {
+            assert!(shortcuts::handle(s, keys));
+            shortcuts::handle(s, &[]);
+        };
+        screenfx::from_env();
+        let picture = on_page(&s, TAB_PICTURE)[0];
+        s.opts[picture].wanted = Some(0);
+        key(&mut s, &[0x11, b'F']);
+        for &c in b"VIGNETTE" {
+            key(&mut s, &[c]);
+        }
+        key(&mut s, &[13]);
+        assert_eq!(s.menu.page, TAB_QUICK);
+        assert_eq!(s.menu.cursor[TAB_QUICK], PROFILE_SLOTS + 5);
+        assert!(!screenfx::is_off(Vignette));
+        for index in [1, 3, 4, 5, 6] {
+            s.menu.cursor[TAB_QUICK] = PROFILE_SLOTS + index;
+            act_on(&mut s, CONFIRM);
+        }
+        key(&mut s, &[0x11, 8]);
+        key(&mut s, &[27]);
+        assert!(screenfx::is_off(Vignette));
+        assert_eq!(frame_work::depth_of_field(), Some(true));
+        assert!(frame_work::wire());
+        assert_eq!(jaxe_core::config::recording_choice(), Some(5));
+        assert_eq!(jaxe_core::config::translation_choice(), Some(1));
+        assert_eq!(std::fs::read_to_string(dir.join("translation-workers.txt")).unwrap(), "1");
+        // A failed worker save must not silently apply just the session changes.
+        let workers = dir.join("recording-workers.txt");
+        std::fs::remove_file(&workers).unwrap();
+        std::fs::create_dir(&workers).unwrap();
+        key(&mut s, &[0x11, 8]);
+        key(&mut s, &[13]);
+        assert_eq!(s.menu.note.as_deref(), Some(jaxe_core::i18n::text("quick.write_failed")));
+        assert_eq!(jaxe_core::config::recording_choice(), Some(5));
+        assert!(screenfx::is_off(Vignette));
+        assert!(frame_work::wire());
+        assert_eq!(jaxe_core::config::translation_choice(), Some(1));
+        std::fs::remove_dir(&workers).unwrap();
+        key(&mut s, &[0x11, 8]);
+        key(&mut s, &[13]);
+        assert!(!screenfx::is_off(Vignette));
+        assert_eq!(frame_work::depth_of_field(), Some(false));
+        assert!(!frame_work::wire());
+        assert_eq!(jaxe_core::config::recording_choice(), None);
+        assert_eq!(std::fs::read_to_string(workers).unwrap(), "0");
+        assert_eq!(s.opts[picture].wanted, Some(0));
     }
 
     #[test]
@@ -3403,6 +3591,30 @@ mod reflection_tests {
     }
 
     #[test]
+    fn global_illumination_leaves_ultra_at_the_next_start_only() {
+        let mut s = reflection_state();
+        s.path = std::env::temp_dir().join(format!("jaxe-gi-ultra-{}.ini", std::process::id()));
+        s.live = true;
+        let gi = s.opts.iter().position(|o| o.def.key == "global_illumination_quality").unwrap();
+        let [medium, high, ultra] = ["medium", "high", "ultra"].map(|v| parse(s.opts[gi].def, v).unwrap());
+        s.opts[gi].running = high;
+        for to in [medium, ultra] {
+            change(&mut s, gi, to);
+            assert_eq!(s.opts[gi].queued.take(), Some(to)); // Every other step is given at once.
+            s.opts[gi].running = to;
+        }
+        for to in [high, None, medium] {
+            change(&mut s, gi, to);
+            assert_eq!((s.opts[gi].wanted, s.opts[gi].queued, s.opts[gi].written()), (to, None, Some(3.0)));
+        }
+        assert!(std::fs::read_to_string(&s.path).unwrap().contains("global_illumination_quality = medium"));
+        // Ultra as the title's own value counts too.
+        (s.opts[gi].running, s.opts[gi].title) = (None, Some(3.0));
+        assert!(matches!(s.opts[gi].when(true), When::Start(_)));
+        std::fs::remove_file(s.path).unwrap();
+    }
+
+    #[test]
     fn picture_saves_each_reflection_layer_for_the_next_start() {
         let path =
             std::env::temp_dir().join(format!("jaxe-reflections-{}.ini", std::process::id()));
@@ -3426,6 +3638,7 @@ mod reflection_tests {
             manager: None,
             live: true,
             applied: false,
+            applied_lod: None,
             ultrawide_output: None,
         };
         assert_eq!(on_page(&s, TAB_PICTURE).len(), 2);
@@ -3494,6 +3707,7 @@ mod flare_tests {
             manager: None,
             live: false,
             applied: false,
+            applied_lod: None,
             ultrawide_output: None,
         };
         act_on(&mut s, CONFIRM);
@@ -3825,7 +4039,76 @@ mod display_tests {
             assert!(saved.lines().any(|line| line == entry));
             apply(2, value);
         }
+        fog_grid_in_f10(&path);
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    // Start from the old Untested entry. The Picture slider saves the same
+    // key and leaves the running grid unchanged until settings are reloaded.
+    fn fog_grid_in_f10(path: &std::path::Path) {
+        const GRID: &str = "volumetrics_raymarch_resolution_unclamped";
+        assert_eq!(crate::settings::fine_fog_grid(), None);
+        for (action, next, percent, flag) in [
+            (RIGHT, "75%", Some(75), 1),
+            (RIGHT, "100%", Some(100), 1),
+            (LEFT, "75%", Some(75), 1),
+            (LEFT, "on", None, 1),
+            (LEFT, "off", None, 0),
+        ] {
+            {
+                let mut locked = state();
+                let s = locked.as_mut().unwrap();
+                s.live = true;
+                s.menu.page = TAB_PICTURE;
+                let rows = on_page(s, TAB_PICTURE);
+                let row = rows.iter().position(|&i| s.opts[i].def.key == GRID).unwrap();
+                s.menu.cursor[TAB_PICTURE] = row;
+                keep_cursor_in_view(s);
+                let opt = rows[row];
+                let before = s.opts[opt].running;
+                for action in [CONFIRM, action, CONFIRM] {
+                    act_on(s, action);
+                }
+                let o = &s.opts[opt];
+                assert_eq!(o.wanted, parse(o.def, next).unwrap());
+                assert_eq!(o.running, before);
+                assert!(matches!(o.when(true), When::Start(_)));
+                assert!(o.queued.is_none());
+            }
+            let saved = std::fs::read_to_string(path).unwrap();
+            assert!(saved.lines().any(|line| line == format!("{GRID} = {next}")));
+            load(path.to_path_buf());
+            assert_eq!(crate::settings::fine_fog_grid(), percent);
+            let mut block = [0u8; jaxe_game::settings::BLOCK_SIZE];
+            block[0x5e4] = 2;
+            block[0x5ec] = 3;
+            // SAFETY: the test owns this whole writable settings block.
+            unsafe { crate::settings::applying(block.as_mut_ptr()) };
+            assert_eq!(&block[0x5e4..=0x5ec], &[2, 0, 0, 0, flag, 0, 0, 0, 3]);
+        }
+        for content in ["[picture]\n", "[picture]\nvolumetrics_raymarch_resolution_unclamped = default\n"] {
+            std::fs::write(path, content).unwrap();
+            load(path.to_path_buf());
+            // Both missing and default entries use 75% without pinning a manual choice.
+            assert_eq!(crate::settings::fine_fog_grid(), Some(75));
+            {
+                let mut locked = state();
+                let s = locked.as_mut().unwrap();
+                let o = s.opts.iter().position(|o| o.def.key == GRID).unwrap();
+                let opt = &s.opts[o];
+                assert_eq!(opt.wanted, None);
+                assert_eq!(opt.text(None), "default (75%)");
+                assert_eq!(default_choice(opt.def), parse(opt.def, "75%").unwrap());
+                camera_slider::edit(s, o, 0, RIGHT);
+                assert_eq!(s.menu.edit, Some(4));
+                camera_slider::edit(s, o, 4, BACK);
+            }
+            assert_eq!(std::fs::read_to_string(path).unwrap(), content);
+            let mut block = [0u8; jaxe_game::settings::BLOCK_SIZE];
+            // SAFETY: the test owns this whole writable settings block.
+            unsafe { crate::settings::applying(block.as_mut_ptr()) };
+            assert_eq!(block[0x5e8], 1);
+        }
     }
 
     #[test]
@@ -3903,7 +4186,7 @@ mod display_tests {
             assert_eq!(lens(50.0), wide);
             for size in [(1280, 720), (1920, 1080), (3440, 1440), (3840, 2160)] {
                 let (_, _, [left, top, right, bottom]) =
-                    camera_slider::track(state().as_ref().unwrap(), size).unwrap();
+                    camera_slider::track(state().as_ref().unwrap(), size, |t, _| t == Target::FovScale).unwrap();
                 let y = (top + bottom) / 2;
                 camera_slider::start((left - 1, y), Some(size));
                 camera_slider::move_to(right, true);
@@ -3953,6 +4236,47 @@ mod display_tests {
             tap(BACK);
             assert_eq!(lens(50.0), fallback);
             tap(TOGGLE);
+            choose("foot_fov", "0.8");
+            choose("vehicle_fov", "1.25");
+            choose("first_person_fov", "1.4");
+            choose("vehicle_camera_height", "0.3");
+            choose("vehicle_follow_delay", "0.25");
+            load(path.clone());
+            assert!(lens(50.0) < 50.0);
+            let follows = |us: u64| !crate::mousehook::should_bypass_auto_center_at(0, 1, us + 1);
+            assert!(!follows(249_999));
+            assert!(follows(250_000));
+            choose("vehicle_follow_delay", "0");
+            assert!(follows(0));
+            choose("vehicle_follow_delay", "default");
+            assert!(!follows(1_499_999));
+            assert!(follows(1_500_000));
+
+            let mut view = 0;
+            // SAFETY: local camera selector fields, no native call.
+            let mut select = |first| unsafe {
+                crate::firstperson::set(first);
+                crate::firstperson::selecting(&mut view, &mut 0, true, || unreachable!());
+            };
+            select(true);
+            assert!(lens(50.0) > wide);
+            select(false);
+            let foot = lens(50.0);
+            assert!(foot < 50.0);
+            tap(TOGGLE);
+            let size = (5120, 1440);
+            let (_, _, [left, top, right, bottom]) =
+                camera_slider::track(state().as_ref().unwrap(), size, |t, _| t == Target::FootFov).unwrap();
+            let y = (top + bottom) / 2;
+            crate::modules::lifecycle::test_menu_drag(size, left, right, y, || {
+                input(0, false);
+                assert!(lens(50.0) > wide);
+            });
+            tap(BACK);
+            assert_eq!(lens(50.0), foot);
+            tap(TOGGLE);
+            choose("foot_fov", "default");
+            assert_eq!(lens(50.0), fallback);
             start("1920x1080", "auto");
             assert_eq!(ultrawide_requested(), Some(None));
             assert_eq!(requested_resolution(), Some((1920, 1080)));
@@ -4001,6 +4325,7 @@ mod layout_tests {
             manager: None,
             live: false,
             applied: false,
+            applied_lod: None,
             ultrawide_output: None,
         }
     }

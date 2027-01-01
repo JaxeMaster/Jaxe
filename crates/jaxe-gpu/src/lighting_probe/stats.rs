@@ -4,7 +4,10 @@ use super::*;
 
 static BOUND: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 const SLOT: u32 = 606_785;
-const WORDS: usize = guard::WORDS;
+// Matches READ_BASE in each gather and the slots in the temporal shader.
+const GATHER: usize = 24;
+const HISTORY: usize = guard::WORDS + GATHER * 2;
+const WORDS: usize = HISTORY + 20;
 const SIZE: u64 = WORDS as u64 * 4;
 pub(super) type Counters = [u32; WORDS];
 pub(super) type Pair = [Option<Counters>; 2];
@@ -71,7 +74,11 @@ pub(super) fn samples(hash: &str, id: u64) -> Option<[chain::Buffer; 2]> {
         offset: 0,
         bytes: SIZE,
         stride: 4,
-        key: format!("probe_stats_{hash}_dispatch{id}_{edge}"),
+        key: if crate::shader_replace::measures_texture_reads(hash) {
+            format!("probe_stats_{hash}_reads_dispatch{id}_{edge}")
+        } else {
+            format!("probe_stats_{hash}_dispatch{id}_{edge}")
+        },
     }))
 }
 pub(super) fn decode(bytes: &[u8]) -> Option<Counters> {
@@ -176,6 +183,70 @@ pub(super) fn record(row: &mut Frame, key: &str, data: Counters, frame: u64) {
             );
         }
     }
+    if tag.contains("_reads_") {
+        let (base, labels): (usize, &[&str]) = match hash {
+            "34fb51b8a0312e82" => (
+                HISTORY,
+                &[
+                    "depth",
+                    "tileMask",
+                    "gbufNorm",
+                    "gbufRough",
+                    "gbufMat",
+                    "curDiff",
+                    "mv",
+                    "prevDepth",
+                    "prevNorm",
+                    "prevMeta",
+                    "prevDiff",
+                    "halfDepthAo",
+                    "giFlags",
+                    "expLut",
+                    "curSpec",
+                    "prevSpec",
+                    "curTrans",
+                    "prevTrans",
+                    "curHalf",
+                    "prevHalf",
+                ],
+            ),
+            "940c2635dc1312f4" | "2dc364df5d3278b8" => (
+                guard::WORDS + usize::from(hash.starts_with("2dc")) * GATHER,
+                &[
+                    "atlas_lod0",
+                    "atlas_lod1",
+                    "atlas_lod2",
+                    "atlas_lod3",
+                    "sky_lod0",
+                    "sky_lod1",
+                    "sky_lod2",
+                    "sky_lod3",
+                    "sky_lod4",
+                    "sky_lod5",
+                    "sky_lod6",
+                    "sky_lod7",
+                    "height_a",
+                    "height_b",
+                    "depth_center",
+                    "tile_mask",
+                    "normal_roughness",
+                    "material",
+                    "bent_normal",
+                    "flags",
+                    "spec_normal",
+                ],
+            ),
+            _ => (0, &[]),
+        };
+        let mut reads = BTreeMap::new();
+        for (i, label) in labels.iter().enumerate() {
+            let count = b[base + i].wrapping_sub(a[base + i]);
+            reads.insert(*label, count);
+            row.values
+                .insert(format!("probe_stats_{hash}_{label}"), count as f32);
+        }
+        tracing::info!(frame, dispatch = tag, ?reads, "shader texture requests");
+    }
     row.branch_stats.remove(tag);
 }
 
@@ -250,4 +321,60 @@ mod tests {
         assert_eq!(f.branch_stats.len(), 1);
         assert!(decode(&[0; 16]).is_none());
     }
+}
+
+#[test]
+fn atlas_lod_counts_require_both_shader_samples() {
+    let mut row = Frame::default();
+    let mut counts = [0; WORDS];
+    counts[guard::WORDS + 2] = 9;
+    record(
+        &mut row,
+        "probe_stats_940c2635dc1312f4_reads_dispatch3_after",
+        counts,
+        3,
+    );
+    assert!(row.values.is_empty());
+    counts[guard::WORDS + 2] = 2;
+    record(
+        &mut row,
+        "probe_stats_940c2635dc1312f4_reads_dispatch3_before",
+        counts,
+        3,
+    );
+    assert_eq!(row.values["probe_stats_940c2635dc1312f4_atlas_lod2"], 7.0);
+    assert_eq!(row.values["probe_stats_940c2635dc1312f4_atlas_lod1"], 0.0);
+}
+
+#[test]
+fn only_matching_texture_variants_publish_disjoint_request_counts() {
+    let mut row = Frame::default();
+    let mut counts = [0; WORDS];
+    counts[guard::WORDS + 7] = 8;
+    counts[guard::WORDS + GATHER + 7] = 42;
+    counts[HISTORY + 6] = 24;
+    for tag in [
+        "2dc364df5d3278b8_reads",
+        "34fb51b8a0312e82_reads",
+        "940c2635dc1312f4",
+    ] {
+        record(
+            &mut row,
+            &format!("probe_stats_{tag}_dispatch7_before"),
+            [0; WORDS],
+            4,
+        );
+        record(
+            &mut row,
+            &format!("probe_stats_{tag}_dispatch7_after"),
+            counts,
+            4,
+        );
+    }
+    assert_eq!(row.values["probe_stats_2dc364df5d3278b8_sky_lod3"], 42.);
+    assert_eq!(row.values["probe_stats_34fb51b8a0312e82_mv"], 24.);
+    assert!(
+        !row.values
+            .contains_key("probe_stats_940c2635dc1312f4_sky_lod3")
+    );
 }

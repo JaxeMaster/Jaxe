@@ -22,6 +22,7 @@ fn select(legacy: bool, value: Option<&str>) -> Mode {
 }
 
 pub(crate) fn mode() -> Mode {
+    if jaxe_shader::emit::legacy_gpu() { return Mode::Off; }
     let setting = if jaxe_shader::emit::rdna1() {
         if !super::fast_mesh() { return Mode::Off; }
         "JAXE_RDNA1_PAIRS"

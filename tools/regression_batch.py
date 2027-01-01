@@ -4,6 +4,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import signal
 import subprocess
 import sys
 import time
@@ -39,7 +40,31 @@ def write(path, data):
     tmp.replace(path)
 
 
-def run(directory, suites, revision, resume):
+def execute(command, out, timeout):
+    with subprocess.Popen(command, cwd=ROOT, stdout=out, stderr=subprocess.STDOUT,
+                          start_new_session=os.name != "nt") as child:
+        try:
+            return child.wait(timeout=timeout)
+        except (subprocess.TimeoutExpired, KeyboardInterrupt):
+            # Include compilers or test binaries launched by this suite.
+            if child.poll() is None:
+                try:
+                    if os.name == "nt":
+                        tool = Path(os.environ["SystemRoot"]) / "System32" / "taskkill.exe"
+                        subprocess.run([tool, "/T", "/F", "/PID", str(child.pid)],
+                                       stdout=out, stderr=subprocess.STDOUT, timeout=10)
+                    else:
+                        os.killpg(child.pid, signal.SIGKILL)
+                except (OSError, subprocess.TimeoutExpired) as error:
+                    print(error, file=sys.stderr)
+                finally:
+                    child.kill()
+            raise
+
+
+def run(directory, suites, revision, resume, timeout=1800):
+    if not 0 < timeout <= 86400:
+        raise ValueError("Choose a step timeout above zero and at most 86400 seconds.")
     directory.mkdir(parents=True, exist_ok=True)
     state = directory / "results.json"
     plan = {"revision": revision, "suites": suites}
@@ -74,15 +99,16 @@ def run(directory, suites, revision, resume):
         if tries and tries[-1]["status"] == "running":
             tries[-1]["status"] = "interrupted"
         log = "{}-{}.log".format(name, len(tries) + 1)
-        row = dict(status="running", log=log, seconds=0)
+        row = dict(status="running", log=log, seconds=0, timeout=timeout)
         tries.append(row)
         save()
         start = time.monotonic()
         try:
             with (directory / log).open("wb") as out:
-                row["code"] = subprocess.run(command, cwd=ROOT, stdout=out,
-                                             stderr=subprocess.STDOUT).returncode
+                row["code"] = execute(command, out, timeout)
             row["status"] = "passed" if row["code"] == 0 else "failed"
+        except subprocess.TimeoutExpired:
+            row["status"] = "timeout"
         except OSError as error:
             row.update(status="failed", error=str(error))
         except KeyboardInterrupt:
@@ -101,11 +127,12 @@ if __name__ == "__main__":
     parser.add_argument("directory", type=Path, help="private output outside the checkout")
     parser.add_argument("--resume", action="store_true")
     parser.add_argument("--only", choices=SUITES, nargs="+")
+    parser.add_argument("--timeout", type=int, default=1800, help="seconds per suite (default 1800)")
     args = parser.parse_args()
     if args.directory.resolve().is_relative_to(ROOT):
         parser.error("keep results outside the checkout")
     try:
         sys.exit(run(args.directory, {k: SUITES[k] for k in args.only or SUITES},
-                     fingerprint(), args.resume))
+                     fingerprint(), args.resume, args.timeout))
     except ValueError as error:
         parser.error(str(error))

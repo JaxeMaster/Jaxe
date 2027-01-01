@@ -1,0 +1,85 @@
+diff --git a/src/amd/vulkan/radv_image.c b/src/amd/vulkan/radv_image.c
+index e4003370..ef684efe 100644
+--- a/src/amd/vulkan/radv_image.c
++++ b/src/amd/vulkan/radv_image.c
+@@ -450,6 +450,10 @@ radv_patch_surface_from_metadata(struct radv_device *device, struct radeon_surf
+       surface->u.gfx9.dcc_data_format = md->u.gfx12.dcc_data_format;
+       surface->u.gfx9.dcc_number_type = md->u.gfx12.dcc_number_type;
+       surface->u.gfx9.dcc_write_compress_disable = md->u.gfx12.dcc_write_compress_disable;
++
++      /* Resources imported through WDDM2 must keep the swizzle mode their creator chose. */
++      if (md->metadata_type == RADEON_METADATA_TYPE_KMW)
++         surface->flags |= RADEON_SURF_FORCE_SWIZZLE_MODE;
+    } else if (pdev->info.gfx_level >= GFX9) {
+       if (md->u.gfx9.swizzle_mode > 0)
+          surface->flags |= RADEON_SURF_SET(RADEON_SURF_MODE_2D, MODE);
+diff --git a/src/amd/vulkan/winsys/wddm2/radv_wddm2_bo.c b/src/amd/vulkan/winsys/wddm2/radv_wddm2_bo.c
+index a12ef9a7..435ff24f 100644
+--- a/src/amd/vulkan/winsys/wddm2/radv_wddm2_bo.c
++++ b/src/amd/vulkan/winsys/wddm2/radv_wddm2_bo.c
+@@ -277,6 +277,9 @@ radv_wddm2_fill_alloc_pdata(uint64_t size, unsigned alignment, enum radeon_bo_do
+    metadata->va_size = size;
+    if (flags & RADEON_FLAG_NO_CPU_ACCESS)
+       metadata->flags |= 0x2000; /* no CPU access */
++   /* As AMD's D3D12 driver sets on its heaps, render targets, depth and storage images, not on sampled ones. */
++   if (flags & RADEON_FLAG_GFX12_ALLOW_DCC)
++      metadata->flags |= 0x80; /* compressed (GFX12's PTE.DCC) */
+    if (flags & RADEON_FLAG_GL2_BYPASS) {
+       metadata->mtype = 0x4;       /* uncached in L2 */
+       metadata->mall_policy = 0x1; /* never */
+@@ -614,6 +617,7 @@ radv_wddm2_bo_create_internal(struct radeon_winsys *_ws, uint64_t size, unsigned
+ 
+    bo->base.initial_domain = initial_domain;
+    bo->base.vram_no_cpu_access = (initial_domain & RADEON_DOMAIN_VRAM) && (flags & RADEON_FLAG_NO_CPU_ACCESS);
++   bo->base.gfx12_allow_dcc = !!(flags & RADEON_FLAG_GFX12_ALLOW_DCC);
+    bo->ws = ws;
+    bo->flags = flags;
+ 
+@@ -942,11 +946,18 @@ radv_wddm2_bo_from_handle(struct radeon_winsys *_ws, void *handle, unsigned prio
+ 
+    /* The surface layout D3D12 chose, without any compression: D3D12 keeps shared resources
+     * decompressed and AMD's driver doesn't compress imports either. Without a surface section or
+-    * with an unknown swizzle mode, which includes all of them on GFX12, the metadata stays empty:
+-    * the BO can still back buffers, but D3D12 resources can't be imported as images.
++    * with an unknown swizzle mode, the metadata stays empty: the BO can still back buffers, but
++    * D3D12 resources can't be imported as images.
+     */
+    const int sw_mode = has_surf && ws->gpu_info.gfx_level < GFX12 ? radv_wddm2_sw_mode(surf->swizzle_mode) : -1;
+-   if (sw_mode >= 0) {
++   if (has_surf && ws->gpu_info.gfx_level >= GFX12 && surf->swizzle_mode <= 4 /* ADDR3_256KB_2D */) {
++      /* The 2D modes have the same numbers in the KMD's private data and in Mesa's addrlib. */
++      bo->md.metadata_type = RADEON_METADATA_TYPE_KMW;
++      bo->md.u.gfx12.swizzle_mode = surf->swizzle_mode;
++      bo->md.u.gfx12.dcc_write_compress_disable = true;
++      bo->md.kmw.pitch_bytes = surf->pitch_bytes;
++      bo->md.kmw.tile_swizzle = surf->pipe_bank_xor;
++   } else if (sw_mode >= 0) {
+       bo->md.metadata_type = RADEON_METADATA_TYPE_KMW;
+       bo->md.u.gfx9.swizzle_mode = sw_mode;
+       bo->md.kmw.pitch_bytes = surf->pitch_bytes;
+diff --git a/src/amd/vulkan/winsys/wddm2/radv_wddm2_winsys.c b/src/amd/vulkan/winsys/wddm2/radv_wddm2_winsys.c
+index e3c4e1a6..bc504c10 100644
+--- a/src/amd/vulkan/winsys/wddm2/radv_wddm2_winsys.c
++++ b/src/amd/vulkan/winsys/wddm2/radv_wddm2_winsys.c
+@@ -469,6 +469,11 @@ radv_wddm2_fill_gpu_info(struct radv_wddm2_winsys *ws, const struct vk_dx_adapte
+     * revision.
+     */
+    dev.chip_rev = props.chip_rev <= 0xff ? props.chip_rev : 0;
++   /* The chips' external revisions start at 0x40 (Navi44) and 0x50 (Navi48). Revision 0 is A0, where
++    * HiZ/HiS is disabled: don't mistake the retail chips for it.
++    */
++   if (gfx_ip_major == 12)
++      dev.chip_rev = props.chip_external_rev & 0xf;
+    dev.external_rev = props.chip_external_rev;
+    dev.family = props.family_id;
+    dev.ids_flags = radv_wddm2_is_apu(props.family_id, props.chip_external_rev) ? AMDGPU_IDS_FLAGS_FUSION : 0;
+@@ -554,6 +559,9 @@ radv_wddm2_fill_gpu_info(struct radv_wddm2_winsys *ws, const struct vk_dx_adapte
+     */
+    info->has_taskmesh_indirect0_bug = false;
+ 
++   /* amdgpu's DRM version decides this on Linux. Here the KMD takes the flag with each allocation. */
++   info->gfx12_supports_dcc_write_compress_disable = info->gfx_level >= GFX12;
++
+    ac_fill_tess_info(info);
+    ac_fill_compiler_info(info, &dev, cache_compat);
+ 

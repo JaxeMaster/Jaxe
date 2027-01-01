@@ -161,6 +161,7 @@ mod tests {
             };
             let player = p.container("Player");
             let update = Update {
+                generation: 0,
                 name: player.name.clone(),
                 dir: player.dir.clone(),
                 startup: player.startup.clone(),

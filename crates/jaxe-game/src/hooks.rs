@@ -338,6 +338,22 @@ pub struct Capacities {
     pub alias_page_table_uses: [(usize, [u8; 3]); 4],
 }
 
+/// The pool of 16-byte records the title's streaming keeps of the textures
+/// it knows, made once at its start with the count its config gives
+/// (40,000). A take that finds it empty (0xFFFE at the head of the free
+/// list) is an `int3` at title+0x3E425DA, which ends the process.
+///
+/// The record storage, the bits of the records in use and the free list are
+/// all made from the count the maker is given, and the lookup table made
+/// right after it (title+0x1D4B840) from the pool's own count and 0x1000
+/// more. Records are named by 16-bit indices, read without a sign.
+#[derive(Debug, Clone, Copy)]
+pub struct TextureRecords {
+    /// The one call of the maker, `maker(pool, count: u32, size: u32)`.
+    pub made: CallSite,
+    pub maker: usize,
+}
+
 /// The title's range allocator with 16-bit node indices (its node array
 /// `[+0x908F020]`, 20-byte nodes on two doubly linked lists between a head
 /// and a tail sentinel; each slot's 48-byte record at `[+0x908EFF0]` names
@@ -443,6 +459,32 @@ pub struct CopyBack {
 
 /// A direct call in title code: where it is and its five bytes.
 pub use crate::mips::CallSite;
+
+/// The title's getter of the type of an entry of a pack. It asks three
+/// tables in turn, compares the first two answers with null and reads the
+/// last one's type (a byte at +0xE) unchecked, so an entry that is in none
+/// of them ends the run. Offsets in the image; every return address is that
+/// of a call the title makes.
+#[derive(Debug, Clone, Copy)]
+pub struct EntryTypes {
+    /// The getter's call of the last lookup, `fn(pack, entry) -> record`.
+    pub asked: CallSite,
+    /// That lookup.
+    pub lookup: usize,
+    /// Where the getter returns to in the readers that take the title's own
+    /// "no type", 0xFF: the listing of a pack's entries goes on to the next
+    /// one, four searches by name compare it with the type asked for, and
+    /// the search by text has a case for it.
+    pub readers: &'static [usize],
+    /// Where it returns to in the function that registers an entry by its
+    /// type and makes "no handle" of "no type".
+    pub registers: usize,
+    /// Where that function returns to in its two callers that walk a pack's
+    /// entries: one skips "no handle", the other does not look at it. Its
+    /// third caller registers the pack itself and makes an array index of
+    /// the handle; "no handle" there is a write in front of the array.
+    pub walks: &'static [usize],
+}
 
 /// The rain collision volume's height range, read by the height map's
 /// build after the next tick may have rewritten it
@@ -655,6 +697,10 @@ pub struct MipCounts {
 pub struct SettingsManager {
     /// Console preset selection just before the named preset is loaded from presets.zmt.
     pub console_preset: usize,
+    /// World initialization resets four detail scales after the preset is applied.
+    pub world_init: Function,
+    /// First of those four floats, the object distance from the settings block.
+    pub world_detail_at: usize,
     /// `frame_settings_mgr_apply(manager, settings, flag)`: copies a settings
     /// block (0x6F8 bytes) over the manager's current one and applies it. The
     /// only writer of the current block: the boot preset, the pending and the
@@ -737,6 +783,10 @@ pub struct StreamPager {
     /// in (`jaxe_gpu::pager` `STREAMING_PAUSE`). `xmem_stream_pressure_frame_update_q`
     /// breaks into the debugger over a starved pool while the byte is over 1.
     pub pause: usize,
+    /// The end of that check, [`STREAM_STOP`]: the `int3` with the two tests
+    /// of the pause ahead of it. What it jumps to only restores the
+    /// function's frame and returns.
+    pub stop: usize,
     /// `g_mem_pager_window_A_prereserved` and
     /// `g_mem_pager_window_size_prereserved`: the windows the boot reserved
     /// (`xmem_init_memtype_heaps`), whose size overrides the init's argument.
@@ -747,6 +797,13 @@ pub struct StreamPager {
     pub window_size: usize,
     pub window_b: usize,
 }
+
+/// The code at [`StreamPager::stop`]: `cmp al, 1; ja` to the `int3`; `test
+/// bl, 1; je` out; `int3; jmp` out. No branch enters it but at its first
+/// instruction.
+pub const STREAM_STOP: [u8; 12] = [
+    0x3C, 0x01, 0x77, 0x05, 0xF6, 0xC3, 0x01, 0x74, 0x97, 0xCC, 0xEB, 0x94,
+];
 
 /// Title functions `xmem_readback_item_alloc_dest_q` calls, by offset.
 #[derive(Debug, Clone, Copy)]
@@ -1227,6 +1284,60 @@ pub struct Radio {
     pub prepare: Function,
 }
 
+/// Native object work queues and the final pass assigning update periods.
+/// The latter receives a fresh, writable priority list for this tick.
+#[derive(Clone, Copy)]
+pub struct Simulation {
+    pub drain: usize,
+    /// Globals loaded by the checked worker drain, before its first claim.
+    pub entries_ptr: usize,
+    pub worker_argument: usize,
+    pub entries: usize,
+    pub entry_count: u32,
+    pub text_start: usize,
+    pub text_end: usize,
+    pub workers: [CallSite; 2],
+    pub assign: usize,
+    pub assignment: CallSite,
+    /// Same component lookup and selector as the native assignment pass.
+    /// Only read by the optional diagnostic observer.
+    pub schedule_lookup: usize,
+    pub schedule_kind: usize,
+    pub player: usize,
+    pub real_step: usize,
+    pub clock: usize,
+    pub ped_data: usize,
+    /// Optional pedestrian components and the per-slot state used by the
+    /// native fallback. The scheduler only checks for absent components.
+    pub ped_pool: usize,
+    pub ped_states: usize,
+    pub ped_context: usize,
+    pub ped_checks: [usize; 5],
+    pub groups: usize,
+    pub group_lookup: usize,
+}
+
+/// Script linker and per-update interpreter sites. From EngineHook's
+/// script-fixes and script-time tables (GPL-3.0-or-later).
+#[derive(Clone, Copy)]
+pub struct ScriptSites {
+    pub link: CallSite,
+    pub update: CallSite,
+    pub step: usize,
+    pub table: usize,
+    /// Two RIP-relative references, to the table and timestep respectively.
+    pub references: [(usize, &'static [u8]); 2],
+    /// Spare opcode index, original handler, continuation after loading a constant.
+    pub loads: [ScriptLoad; 2],
+}
+
+#[derive(Clone, Copy)]
+pub struct ScriptLoad {
+    pub index: usize,
+    pub original: (usize, &'static [u8]),
+    pub resume: (usize, &'static [u8]),
+}
+
 pub struct Hooks {
     pub radio: Option<Radio>,
     /// BLAKE3 of the original executable, hex.
@@ -1259,12 +1370,18 @@ pub struct Hooks {
     pub wcheap: Option<WcHeapWrites>,
     pub upscaler_mode: Option<UpscalerMode>,
     pub capacities: Option<Capacities>,
+    /// The pool of the streaming's texture records.
+    pub texture_records: Option<TextureRecords>,
     /// Loading producer's slot wait and cleanup on the supported build.
     pub loading_stream: Option<LoadingStream>,
     pub range_allocator: Option<RangeAllocator>,
     /// More recording threads than the build's five (`crate::subrender`).
     pub subrender: Option<&'static crate::subrender::Subrender>,
     pub viewports: Option<Viewports>,
+    /// Where the title stops itself (`int3`) because a set of 27 names has no
+    /// room for one more, in the one function that puts names in such sets
+    /// (`apps/jaxe` `hooks.rs` `name_sets`).
+    pub name_set_stop: Option<usize>,
     /// `xmem_alloc_wc_256_or_break(size) -> address`: a block of ray-tracing structure memory
     /// from the write-combined heap (it calls `xmem_alloc_bvh_q(size, 1)` and breaks on a null
     /// return). Its callers: the structure arena's block (`xmem_bvh_arena_create_q`), each top
@@ -1307,6 +1424,7 @@ pub struct Hooks {
     pub copy_back: Option<CopyBack>,
     pub mip_counts: Option<MipCounts>,
     pub video_planes: Option<VideoPlanes>,
+    pub entry_types: Option<EntryTypes>,
     pub heap_events: Option<HeapEvents>,
     pub rain_height_range: Option<RainHeightRange>,
     /// The weather and season cycle fixes (`apps/jaxe` `weather.rs`).
@@ -1315,6 +1433,8 @@ pub struct Hooks {
     pub first_person: Option<FirstPerson>,
     /// Crowd and traffic density getters (`apps/jaxe` `hooks::population`).
     pub population: Option<Population>,
+    pub simulation: Option<Simulation>,
+    pub scripts: Option<ScriptSites>,
     /// Limit on camera turn rate between frames; removing it keeps motion vectors accurate during fast turns.
     pub camera_turn_limit: Option<Load>,
     /// Offsets in the image of `mov r8d, 10h` (`41 B8 10 00 00 00`), the
@@ -1335,6 +1455,11 @@ pub struct Hooks {
     /// a kernel wait (`apps/jaxe` `hooks.rs` `fence_wait`).
     pub fence_wait: Option<FenceWait>,
     pub constant_alignments: &'static [usize],
+    /// The title keeps 40 events its batches of jobs wait on, the free ones as
+    /// the set bits of a u64. Where its one function that takes an event makes
+    /// the mask that clears the bit: `mov edx, -2; rol edx, cl; movsxd rdx, edx`
+    /// (`apps/jaxe` `hooks.rs` `wait_events`).
+    pub wait_event_mask: Option<usize>,
 }
 
 const HOOKS: &[Hooks] = &[Hooks {
@@ -1403,6 +1528,7 @@ const HOOKS: &[Hooks] = &[Hooks {
     constant_alignments: &[
         0x4D9_F530, 0x4EE_CCD0, 0x3_78DD, 0x4_C11D, 0x248_D6ED, 0x248_D79D,
     ],
+    wait_event_mask: Some(0x55D_43AC),
     pieces: Some(Pieces {
         create: Function {
             rva: 0x006_DC20,
@@ -1646,6 +1772,7 @@ const HOOKS: &[Hooks] = &[Hooks {
         // `sys_pause_update_q` at title+0x22264D0 (`or`/`and` of the byte at
         // +0x2226990/+0x22269A0); the kind 2 request at +0x23D5232.
         pause: 0x744_6278,
+        stop: 0x227_9DA1,
         prereserved: 0x71B_F970,
         prereserved_size: 0x71B_F980,
         window_a: 0x9E1_DAC0,
@@ -1871,6 +1998,7 @@ const HOOKS: &[Hooks] = &[Hooks {
         camera: 0xC0,
         perspective: 0x6D0,
     }),
+    name_set_stop: Some(0x2B2_258F),
     subrender: Some(&crate::subrender::SUBRENDER),
     loading_stream: Some(LoadingStream {
         wait_site: 0x5AB_1301,
@@ -1882,6 +2010,13 @@ const HOOKS: &[Hooks] = &[Hooks {
         wait: 0x5AB_1460,
         cleanup: 0x5AB_1426,
         cleanup_code: [0x48, 0x89, 0xEC, 0x5B, 0x5F, 0x5E, 0x41, 0x5E, 0x5D, 0xC3],
+    }),
+    texture_records: Some(TextureRecords {
+        made: CallSite {
+            rva: 0x5DC_1061,
+            bytes: [0xE8, 0x2A, 0x4A, 0xD9, 0xFF],
+        },
+        maker: 0x5B5_5A90,
     }),
     capacities: Some(Capacities {
         wc_heap: [(0x618_6268, 0x4FD0_0000), (0x618_62B8, 0x8970_0000)],
@@ -1972,6 +2107,15 @@ const HOOKS: &[Hooks] = &[Hooks {
     }),
     settings: Some(SettingsManager {
         console_preset: 0x5B5_6BD1,
+        world_init: Function {
+            rva: 0x1DF_5040,
+            // sub rsp, 28h; vbroadcastss xmm0, dword ptr [rip+disp32].
+            entry: &[
+                0x48, 0x83, 0xEC, 0x28, 0xC4, 0xE2, 0x79, 0x18, 0x05, 0x8B, 0x1E, 0x1D, 0x04,
+            ],
+            rip_relative: &[9],
+        },
+        world_detail_at: 0xA15_E200,
         apply: Function {
             rva: 0x1D7_0C40,
             // push r15, r14, r13, r12, rsi, rdi, rbp, rbx.
@@ -2173,6 +2317,18 @@ const HOOKS: &[Hooks] = &[Hooks {
         scales: 0x712_8834,
         mip_bias: 0x75B_3120,
         motion: 0x98D_7800,
+    }),
+    entry_types: Some(EntryTypes {
+        asked: CallSite {
+            rva: 0x56_EDA6,
+            bytes: [0xE8, 0x75, 0xE4, 0x35, 0x02],
+        },
+        lookup: 0x28C_D220,
+        readers: &[
+            0x258_FC01, 0x56_ECF2, 0x56_ED49, 0x56_F212, 0x56_F234, 0x28C_D645,
+        ],
+        registers: 0x258_E252,
+        walks: &[0x1DE_F358, 0x1DE_F3D3],
     }),
     video_planes: Some(VideoPlanes {
         // push rsi, rdi, rbx; sub rsp, 20h.
@@ -2585,6 +2741,66 @@ const HOOKS: &[Hooks] = &[Hooks {
         cycle_distance: 0x422_45C0,
         distance_at: 0xac,
         hood_at: 0xd9,
+    }),
+    scripts: Some(ScriptSites {
+        link: CallSite { rva: 0x299_4acf, bytes: [0xe8, 0xec, 0x46, 0x47, 0x01] },
+        update: CallSite { rva: 0x29e_d097, bytes: [0xe8, 0x74, 0xf0, 0x3f, 0x01] },
+        step: 0xa94_3774,
+        table: 0x655_3900,
+        references: [
+            (0x3de_25d7, &[0x4c, 0x8d, 0x25, 0x22, 0x13, 0x77, 0x02]),
+            (0x14_12f0, &[0x8b, 0x2d, 0x7e, 0x24, 0x80, 0x0a]),
+        ],
+        loads: [
+            ScriptLoad {
+                index: 264,
+                original: (0x3de_365d, &[0x48, 0x8b, 0x45, 0x48, 0x49, 0x89, 0xf7]),
+                resume: (0x3de_263c, &[0xc5, 0xfb, 0x10, 0x46, 0x03, 0x49, 0x89, 0xf7]),
+            },
+            ScriptLoad {
+                index: 411,
+                original: (0x3de_3ec1, &[0x0f, 0xb7, 0x44, 0x24, 0x30, 0x49, 0x8b, 0x4d, 0x00]),
+                resume: (0x3de_6fb7, &[0x49, 0x83, 0x45, 0x00, 0x08, 0xe9, 0xde, 0x22, 0x00, 0x00]),
+            },
+        ],
+    }),
+    // Queue and entity layout references from PengVIn (868b0c82). The
+    // assignment call is *after* the title builds its own update bands.
+    simulation: Some(Simulation {
+        drain: 0x4ee_a9a0,
+        entries_ptr: 0x77a_e168,
+        worker_argument: 0x77a_e494,
+        entries: 0x940_bff0,
+        entry_count: 47_500,
+        text_start: 0x1000,
+        text_end: 0x5f4_0966,
+        workers: [
+            CallSite {
+                rva: 0x267_7814,
+                bytes: [0xe8, 0x87, 0x31, 0x87, 0x02],
+            },
+            CallSite {
+                rva: 0x267_7864,
+                bytes: [0xe8, 0x37, 0x31, 0x87, 0x02],
+            },
+        ],
+        assign: 0x500_8010,
+        schedule_lookup: 0x4d9_fa40,
+        schedule_kind: 0xabb_e8d0,
+        assignment: CallSite {
+            rva: 0x500_77bc,
+            bytes: [0xe8, 0x4f, 0x08, 0, 0],
+        },
+        player: 0xab5_6e38,
+        real_step: 0xa94_3774,
+        clock: 0xa95_5174,
+        ped_data: 0x4da_6540,
+        ped_pool: 0xabb_eeb8,
+        ped_states: 0x7c3_31c8,
+        ped_context: 0xa9e_c5b0,
+        ped_checks: [0x50a_0e20, 0x4fa_1860, 0x4da_10f0, 0x4da_28f0, 0x1e_7564],
+        groups: 0xab7_ef10,
+        group_lookup: 0x4ec_a8c0,
     }),
     // Population density getters, ported from larp-amd 4.7 (GPL-3.0-or-later).
     population: Some(Population {

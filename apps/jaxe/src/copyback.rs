@@ -345,6 +345,9 @@ extern "system" fn query_target(_memory: u64, resource: u64) -> u64 {
 /// the texture's memory (`CopyMemoryToMemoryX`, list vt+0x1F0, of the
 /// texture's GPU address, item+0x24 bytes).
 extern "system" fn copy_from_texture(context: u64, item: u64) -> u64 {
+    if crate::native_render::commands::shared_active() {
+        jaxe_gpu::list::native::command_recorded(1);
+    }
     let t = at();
     let g = &t.c.globals;
     let (context, item) = (context as usize, item as usize);

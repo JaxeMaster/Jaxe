@@ -88,6 +88,7 @@ use windows::Win32::Graphics::Direct3D12::{
 use windows::core::Interface;
 
 pub(crate) mod legacy;
+mod native_ranges;
 use crate::host::HostList;
 
 // D3D12_BARRIER_SYNC bits.
@@ -723,6 +724,8 @@ pub(crate) struct Read {
     /// title's order ([`Read::texture`]), and the host textures they
     /// borrow.
     textures: Vec<Texture>,
+    // Scratch only for the final driver call. The original edges still drive folding.
+    packed: Vec<Texture>,
     copies: Vec<std::sync::Arc<crate::resource::HostTexture>>,
     /// What each of `textures` says of its texture to the list
     /// (`crate::host::HostList::stated`): its place in `copies`, its
@@ -770,6 +773,46 @@ pub(crate) struct Read {
 /// 1..=1024, a call of more than 256 groups, and an entry with a value
 /// outside the title's mappings, become [`FULL`] (counted).
 pub(crate) fn read(count: u32, groups: *const u8, read: &mut Read) {
+    read_groups(count, groups, read, None);
+}
+
+// Buffer records lose their address at the host boundary because title
+// storage may be shared or change backing. Preserve every sync and access
+// pair and pass through the same ordering and validation code at replay.
+//
+// SAFETY: the single group and its records must remain live while iterating.
+pub(crate) unsafe fn buffer_scopes(groups: *const u8) -> Option<impl ExactSizeIterator<Item = Global>> {
+    // SAFETY: the caller checked there is exactly one live group.
+    let g = unsafe { groups.cast::<Group>().as_ref()? };
+    if g.kind != GROUP_BUFFER || !(1..=MOST_RECORDS).contains(&g.count) || g.records.is_null() {
+        return None;
+    }
+    let records = g.records.cast::<BufferRecord>();
+    Some((0..g.count as usize).map(move |i| {
+        // SAFETY: accessed synchronously by the recorder inside the list call.
+        let r = unsafe { &*records.add(i) };
+        Global { sync: r.sync, access: r.access }
+    }))
+}
+
+/// The buffer path currently emits global scopes, independent of the resource.
+/// Only an exact, symmetric shader UAV ordering can repeat without intervening
+/// work. Never skip indirect, copy, split, global, texture or mixed groups.
+///
+/// # Safety
+/// One live group with its declared records must be readable for this call.
+pub(crate) unsafe fn single_uav(groups: *const u8) -> Option<u32> {
+    // SAFETY: guaranteed by the caller.
+    let mut scopes = unsafe { buffer_scopes(groups)? };
+    if scopes.len() != 1 { return None; }
+    let g = scopes.next()?;
+    (g.access == [ACCESS_UNORDERED_ACCESS; 2]
+        && g.sync[0] == g.sync[1]
+        && matches!(g.sync[0], SYNC_COMPUTE_SHADING | SYNC_ALL_SHADING))
+        .then_some(g.sync[0])
+}
+
+fn read_groups(count: u32, groups: *const u8, read: &mut Read, buffers: Option<&[Global]>) {
     read.kept.clear();
     read.dropped = [0; 2];
     read.orders_indirect = false;
@@ -789,7 +832,11 @@ pub(crate) fn read(count: u32, groups: *const u8, read: &mut Read) {
         read.told.clear();
         read.ranged_named.clear();
     }
-    if groups.is_null() || count > MOST_GROUPS {
+    if let Some(scopes) = buffers {
+        for &g in scopes {
+            read.take(g);
+        }
+    } else if groups.is_null() || count > MOST_GROUPS {
         #[cfg(feature = "diagnostics")]
         stats::add(stats::UNKNOWN_GROUPS, 1);
         read.keep(FULL);
@@ -1929,6 +1976,42 @@ impl Batch {
         }
     }
 
+    // Called only for tracing. Use the same eligibility predicates as
+    // capture, and classify by the first condition that prevents a group.
+    pub(crate) fn trace_group(globals: &[Global], textures: &[Texture], commands: bool) {
+        use crate::gpu_cost::gates::*;
+        let gate = if commands {
+            &BARRIER_COMMANDS
+        } else if !globals.is_empty() {
+            &BARRIER_GLOBALS
+        } else if textures.len() == 1 {
+            &BARRIER_SINGLE
+        } else if !(2..=8).contains(&textures.len()) {
+            &BARRIER_SIZE
+        } else if !crate::gpu_cost::barriers() {
+            &BARRIER_DISABLED
+        } else if textures.iter().any(|t| t.sync != [SYNC_ALL; 2] || t.flags != 0) {
+            // Secondary classifications only. A scope mismatch never
+            // authorizes discarding a flag or widening either sync mask.
+            note(if textures.iter().any(|t| t.flags != 0) {
+                &BARRIER_FLAGS
+            } else {
+                &BARRIER_NARROW
+            });
+            if textures.iter().any(|t| !t.layout.contains(&LAYOUT_COMMON)) {
+                note(&BARRIER_COMMON_MISSING);
+            }
+            &BARRIER_SCOPE
+        } else if !textures.iter().all(Self::eligible) {
+            &BARRIER_LAYOUT
+        } else if !Self::group(textures) {
+            &BARRIER_DUPLICATE
+        } else {
+            &BARRIER_GROUP
+        };
+        note(gate);
+    }
+
     fn group(textures: &[Texture]) -> bool {
         textures.iter().enumerate().all(|(i, t)| {
             Self::eligible(t)
@@ -1962,6 +2045,9 @@ impl Batch {
     pub(crate) fn join_texture(&mut self, next: &Self) -> bool {
         let n = self.textures.len();
         if n != next.textures.len() || !self.globals.is_empty() || !next.globals.is_empty() {
+            if n > 1 || next.textures.len() > 1 {
+                crate::gpu_cost::gates::note(&crate::gpu_cost::gates::GROUP_SIZE_MISMATCH);
+            }
             return false;
         }
         if n == 1 {
@@ -1973,7 +2059,11 @@ impl Batch {
             self.textures[0].access[1] = b.access[1];
             return true;
         }
-        if !(2..=8).contains(&n) || !crate::gpu_cost::barriers() || !self.join_group(next) {
+        if !(2..=8).contains(&n) || !crate::gpu_cost::barriers() {
+            return false;
+        }
+        if !self.join_group(next) {
+            crate::gpu_cost::gates::note(&crate::gpu_cost::gates::GROUP_PAIR_MISMATCH);
             return false;
         }
         crate::frame_lab::activated("barriers");
@@ -2054,7 +2144,9 @@ impl Stages {
         let trace = crate::frame_work::enabled();
         if trace || history == 3 || (compute_queue && history == 2) {
             for g in globals.iter_mut() {
-                let reason = producer_scope(g, history, compute_queue, trace);
+                let reason = producer_scope(
+                    g, history, compute_queue, trace, jaxe_core::config::driving().barriers,
+                );
                 if trace {
                     crate::frame_work::note(reason);
                 }
@@ -2073,13 +2165,21 @@ fn producer_scope(
     history: u8,
     compute_queue: bool,
     graphics: bool,
+    narrow_reads: bool,
 ) -> crate::frame_work::Event {
     use crate::frame_work::*;
     if g.orders_indirect() {
         return Indirect;
     }
+    // A pixel/vertex-only reader carries exactly the same dependency
+    // on a proven compute producer. Keep the consumer mask, access and
+    // ordering intact. Never infer the producer from the reader alone.
+    const GRAPHICS_SHADERS: u32 = 0x8 | 0x10;
+    let graphics_read = narrow_reads && !compute_queue && history == 3
+        && g.access[1] == ACCESS_SHADER_RESOURCE
+        && g.sync[1] != 0 && g.sync[1] & !GRAPHICS_SHADERS == 0;
     if g.sync[0] != SYNC_ALL_SHADING
-        || g.sync[1] & (SYNC_ALL_SHADING | SYNC_COMPUTE_SHADING) == 0
+        || (!graphics_read && g.sync[1] & (SYNC_ALL_SHADING | SYNC_COMPUTE_SHADING) == 0)
         || g.access[0] != ACCESS_UNORDERED_ACCESS
         || !matches!(
             g.access[1],
@@ -2105,6 +2205,49 @@ fn producer_scope(
 }
 
 #[test]
+fn narrow_compute_to_graphics_reads_only_with_known_producers() {
+    for (bits, reader, enabled, expected) in [
+        (3, 0x10, true, SYNC_COMPUTE_SHADING),
+        (3, 0x18, true, SYNC_COMPUTE_SHADING),
+        (3, 0x10, false, SYNC_ALL_SHADING),
+        (2, 0x10, true, SYNC_ALL_SHADING),
+        (7, 0x10, true, SYNC_ALL_SHADING),
+        (3, SYNC_EXECUTE_INDIRECT | 0x10, true, SYNC_ALL_SHADING),
+    ] {
+        let access = [ACCESS_UNORDERED_ACCESS, ACCESS_SHADER_RESOURCE];
+        let mut g = Global { sync: [SYNC_ALL_SHADING, reader], access };
+        producer_scope(&mut g, bits, false, true, enabled);
+        assert_eq!(g.sync, [expected, reader]);
+        assert_eq!(g.access, access);
+    }
+}
+
+#[test]
+#[ignore = "isolated D3D12 process with enhanced barriers"]
+fn driving_barrier_uses_the_recorded_producer_and_preserves_a_mixed_interval() {
+    use std::sync::atomic::Ordering::Relaxed;
+    let host = crate::host::host().unwrap();
+    let list = host.new_list().unwrap();
+    let before = crate::work::STAGE_NARROWED.load(Relaxed);
+    let read = Global {
+        sync: [SYNC_ALL_SHADING, 0x10],
+        access: [ACCESS_UNORDERED_ACCESS, ACCESS_SHADER_RESOURCE],
+    };
+    title_buffers(&list, &[FULL]);
+    list.stages.shader(true);
+    title_buffers(&list, &[read]);
+    list.stages.shader(false);
+    title_buffers(&list, &[read]);
+    list.close();
+    host.execute(&[&list]);
+    assert_eq!(host.log_messages(), None);
+    // SAFETY: the live device completed the submission.
+    unsafe { host.device.GetDeviceRemovedReason() }.unwrap();
+    let narrowed = crate::work::STAGE_NARROWED.load(Relaxed) - before;
+    assert_eq!(narrowed, u64::from(jaxe_core::config::driving().barriers));
+}
+
+#[test]
 fn draw_barrier_requires_known_graphics_only_producers() {
     for (bits, on, narrow) in [
         (0, true, false),
@@ -2117,10 +2260,10 @@ fn draw_barrier_requires_known_graphics_only_producers() {
             sync: [SYNC_ALL_SHADING; 2],
             access: [ACCESS_UNORDERED_ACCESS; 2],
         };
-        producer_scope(&mut g, bits, false, on);
+        producer_scope(&mut g, bits, false, on, false);
         assert_eq!(g.sync[0] != SYNC_ALL_SHADING, narrow);
         g.sync = [SYNC_ALL_SHADING, SYNC_EXECUTE_INDIRECT];
-        producer_scope(&mut g, bits, false, on);
+        producer_scope(&mut g, bits, false, on, false);
         assert_eq!(g.sync[0], SYNC_ALL_SHADING);
     }
 }
@@ -2160,12 +2303,30 @@ fn compute_history_preserves_unknown_and_mixed_producers() {
 /// say of each texture (`HostList::stated`). Whether an entry orders
 /// execute-indirect after it.
 pub(crate) fn title_groups(list: &HostList, count: u32, groups: *const u8) -> bool {
+    record_groups(list, count, groups, None, true)
+}
+
+pub(crate) fn title_buffers(list: &HostList, scopes: &[Global]) {
+    record_groups(list, 0, std::ptr::null(), Some(scopes), true);
+}
+
+fn record_groups(
+    list: &HostList, count: u32, groups: *const u8, buffers: Option<&[Global]>, enhanced: bool,
+) -> bool {
+    let split = enhanced && crate::native_trials::profile();
+    if enhanced && !split {
+        crate::cardzones::title(list, crate::cardzones::TITLE_BARRIERS);
+    }
     crate::frame_lab::note(crate::frame_lab::Op::Barrier);
     thread_local! {
         static READ: std::cell::RefCell<Read> = Default::default();
     }
     READ.with_borrow_mut(|read| {
-        self::read(count, groups, read);
+        if buffers.is_some() {
+            read_groups(count, groups, read, buffers);
+        } else {
+            self::read(count, groups, read);
+        }
         let order_fix = barrier_order_fix();
         if order_fix {
             process_barriers(read, true, |read| {
@@ -2233,6 +2394,15 @@ pub(crate) fn title_groups(list: &HostList, count: u32, groups: *const u8) -> bo
                 }
             }
         }
+        // Use the translated groups after deduplication. Never split a driver
+        // call for timing. Include any work on a texture's depth twin.
+        if split {
+            let zone = crate::cardzones::barrier_kind(
+                !read.kept.is_empty(),
+                !read.textures.is_empty() || !read.twins.is_empty(),
+            );
+            crate::cardzones::title(list, zone);
+        }
         // Tell the list what every title texture entry states: those that
         // became host texture barriers (parallel `says`), and those that
         // were dropped (no-op transitions per `noop_tex_drop`, cross-call
@@ -2271,7 +2441,14 @@ pub(crate) fn title_groups(list: &HostList, count: u32, groups: *const u8) -> bo
             if zeroing {
                 zero_textures(list, read);
             } else {
-                record(&list.list7, &read.kept, &read.textures);
+                // All statements and touches above retain their individual
+                // subresources. Only the final driver representation changes.
+                let trials = crate::native_trials::options();
+                let packed = enhanced && (trials.barriers || trials.textures)
+                    && read.textures.len() > 1 && read.twins.is_empty()
+                    && !read.has_twin.contains(&true) && !legacy::enabled()
+                    && native_ranges::compact(read, trials.textures);
+                record(&list.list7, &read.kept, if packed { &read.packed } else { &read.textures });
             }
             #[cfg(feature = "diagnostics")]
             recorded(list, stats::SITE_TITLE);
@@ -2335,7 +2512,8 @@ fn record_transitions(list: &HostList, records: &[TextureRecord]) {
         count: records.len() as u32,
         records: records.as_ptr().cast(),
     };
-    title_groups(list, 1, std::ptr::from_ref(&group).cast());
+    // A legacy transition already has a mark at its original call.
+    record_groups(list, 1, std::ptr::from_ref(&group).cast(), None, false);
 }
 
 /// Make the writes to FSR's separate format views visible to compute.
@@ -2414,6 +2592,8 @@ pub(crate) enum MeshOrder {
     Cable,
     Full,
     Full8,
+    ShopDirect,
+    Rdna4Direct,
     Reported(crate::indirect::ReportedPair),
 }
 
@@ -2438,6 +2618,7 @@ impl MeshOrder {
             Self::Cable | Self::Full => true,
             Self::Full8 => batch.needs_barrier(call),
             Self::Reported(_) => matches!(call, MeshCall::Indirect { single: true }),
+            Self::ShopDirect | Self::Rdna4Direct => matches!(call, MeshCall::Direct),
         }
     }
 
@@ -2458,6 +2639,14 @@ impl MeshOrder {
         use crate::indirect::ReportedPair;
         use std::sync::Once;
         match self {
+            Self::ShopDirect => {
+                static SHOP: Once = Once::new();
+                SHOP.call_once(|| tracing::info!(pair = name, "RDNA3: ordered direct shop mesh draw"));
+            }
+            Self::Rdna4Direct => {
+                static DIRECT: Once = Once::new();
+                DIRECT.call_once(|| tracing::info!(pair = name, "RDNA4: ordered direct mesh draw"));
+            }
             Self::Reported(pair) => {
                 static WORLD: Once = Once::new();
                 static TREES: Once = Once::new();
@@ -4955,4 +5144,24 @@ pub(crate) fn srv_to_uav_around(texture: &ID3D12Resource) -> [Texture; 2] {
             flags: 0,
         },
     ]
+}
+
+#[test]
+fn shop_draws_always_order_directly_without_advancing_cable_batches() {
+    let batch = CableBatch::default();
+    assert!(MeshOrder::Full8.needed(&batch, MeshCall::Direct));
+    for _ in 0..7 {
+        assert!(MeshOrder::ShopDirect.needed(&batch, MeshCall::Direct));
+    }
+    for call in [MeshCall::indirect(12, 1, false), MeshCall::indirect(12, 2, true)] {
+        assert!(!MeshOrder::ShopDirect.needed(&batch, call));
+    }
+    assert!(!MeshOrder::Full8.needed(&batch, MeshCall::Direct));
+}
+
+#[test]
+fn rdna4_mesh_order_leaves_indirect_work_alone() {
+    let batch = CableBatch::default();
+    assert!(MeshOrder::Rdna4Direct.needed(&batch, MeshCall::Direct));
+    assert!(!MeshOrder::Rdna4Direct.needed(&batch, MeshCall::indirect(12, 1, false)));
 }

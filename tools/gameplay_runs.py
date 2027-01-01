@@ -53,6 +53,9 @@ def timing(log, rows, laps):
     stamps = [int(r["unix_ms"]) for r in rows]
     if any(b <= a for a, b in zip(stamps, stamps[1:])):
         raise ValueError("Duplicate or reordered samples")
+    focus = [r.get("window_foreground") for t, r in zip(stamps, rows) if bounds[0] <= t <= bounds[-1]]
+    if not focus or any(value != "1" for value in focus):
+        raise ValueError(f"Game window focus lost or unverified in {len(focus)-focus.count('1')} of {len(focus)} samples")
     # Perflog emits all intervals for the previous second. Exclude boundary
     # buckets so that loading and shutdown frames stay out of the report.
     scored = [r for t, r in zip(stamps, rows) if bounds[0] + 1000 <= t <= bounds[-1]]
@@ -65,7 +68,7 @@ def timing(log, rows, laps):
         raise ValueError("Missing or invalid frame intervals")
     def percentile(q):
         return frames[math.ceil(q*len(frames))-1]/1000
-    return dict(frames=len(frames), fps=1e6*len(frames)/sum(frames),
+    return dict(foreground_samples=len(focus), frames=len(frames), fps=1e6*len(frames)/sum(frames),
                 p95_ms=percentile(.95), p99_ms=percentile(.99), worst_ms=frames[-1]/1000,
                 hitches_100ms=sum(v >= 100000 for v in frames),
                 hitches_500ms=sum(v >= 500000 for v in frames),

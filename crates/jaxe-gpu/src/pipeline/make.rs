@@ -271,7 +271,7 @@ fn warm_compute_enabled() -> bool {
         let on = warm_compute_enabled_for(
             std::env::var("JAXE_WARM_COMPUTE").ok().as_deref(),
             amd_host(),
-            crate::host::on_wine(),
+            jaxe_shader::emit::on_vkd3d(),
             super::opening::enabled(),
             vram_bytes,
             ram_bytes,
@@ -480,6 +480,16 @@ impl Pending {
     }
 
     pub(super) fn attribute(&self, why: crate::work::Miss) {
+        #[cfg(feature = "bench")]
+        if why == crate::work::Miss::Pending && crate::producer_trace::enabled() {
+            crate::producer_trace::emit(
+                "pipeline_skip",
+                Instant::now(),
+                0,
+                trace_stage(self),
+                false,
+            );
+        }
         if let Some(record) = self.misses.get_or_init(|| {
             let stages = self
                 .shaders
@@ -784,6 +794,17 @@ fn entry_name(container: &[u8]) -> Option<&str> {
     std::str::from_utf8(&container[start..end]).ok()
 }
 
+#[cfg(feature = "bench")]
+fn trace_stage(p: &Pending) -> u64 {
+    if p.computes() {
+        1
+    } else if p.shaders.iter().any(|s| s.stage == "mesh") {
+        2
+    } else {
+        3
+    }
+}
+
 /// A draw or dispatch with `p` was dropped while it was being made
 /// (diagnostics): its first such drop is said at once, with the shaders'
 /// names; how many there were, and in which frames, when it is made. (The
@@ -859,6 +880,11 @@ pub(crate) fn waiting() -> u64 {
 static LONGEST_WAIT_US: AtomicU64 = AtomicU64::new(0);
 
 fn note_wait(p: &Pending, waited: Duration) {
+    #[cfg(feature = "bench")]
+    if crate::producer_trace::enabled() {
+        let now = Instant::now();
+        crate::producer_trace::interval("pipeline_wait", now - waited, now, trace_stage(p));
+    }
     LONGEST_WAIT_US.fetch_max(waited.as_micros() as u64, Ordering::Relaxed);
     if !p.computes() {
         super::wait_rank::note(&p.key, waited.as_micros() as u64);
@@ -1805,7 +1831,7 @@ fn listed() {
             if !PREWARMING.load(Ordering::Relaxed) {
                 super::warm::prioritize_recent(&mut list, &ranked, &hot_keys, &used);
             }
-            super::wait_rank::prioritize(&mut list);
+            super::wait_rank::prioritize(&mut list, &used);
             let mut candidates = Vec::new();
             if !used.is_empty() {
                 tracing::info!(
@@ -2851,7 +2877,7 @@ fn worker_count(logical: usize) -> usize {
     };
     // Retain the original Radeon Auto limit. The driver gate also covers
     // explicit worker counts and the Max preset.
-    if asked.is_none() && amd_host() {
+    if asked.is_none() && amd_driver() {
         workers = workers.min(super::compile::AMD_CALLS);
     }
     workers
@@ -2861,6 +2887,11 @@ fn worker_count(logical: usize) -> usize {
 pub(super) fn amd_host() -> bool {
     static AMD: OnceLock<bool> = OnceLock::new();
     *AMD.get_or_init(|| crate::host::host().is_some_and(|h| h.is_amd()))
+}
+
+/// AMD's own Windows driver compiles here, so its limit on calls at once holds. RADV's compiler has none.
+pub(super) fn amd_driver() -> bool {
+    amd_host() && !jaxe_shader::emit::on_vkd3d()
 }
 
 /// Sets the calling worker's own priority: `normal` for normal, below normal
@@ -3335,7 +3366,7 @@ fn ret_b_selected(key: &str) -> Option<usize> {
             requested,
             host.adapter_ids(),
             &host.adapter_name(),
-            crate::host::on_wine(),
+            jaxe_shader::emit::on_vkd3d(),
             jaxe_shader::emit::host_uses_wave32(),
             jaxe_shader::emit::rdna1(),
         );
@@ -3621,7 +3652,7 @@ mod tests {
             "" | "auto" | "0" | "1" | "extended" | "standard"
         ));
         let enabled =
-            relay != "0" && !jaxe_shader::emit::host_uses_wave32() && !crate::host::on_wine();
+            relay != "0" && !jaxe_shader::emit::host_uses_wave32() && !jaxe_shader::emit::on_vkd3d();
         let extended = enabled
             && relay != "standard"
             && (rdna1 || h.is_rdna4() || ret_b_older_rx(&h.adapter_name()));
@@ -3750,6 +3781,7 @@ mod tests {
                 child
                     .args(["--exact", "pipeline::make::tests::foreground_wait_changes_the_next_worker_pick_only_when_enabled"])
                     .env(CHILD, if value == Some("0") { "0" } else { "1" })
+                    .env("JAXE_DRIVING_TRIALS", if value == Some("1") { "predict" } else { "0" })
                     .env_remove("JAXE_PREWARM_WAITS");
                 if let Some(value) = value {
                     child.env("JAXE_PREWARM_WAITS", value);
@@ -3776,7 +3808,7 @@ mod tests {
         let pending = Pending::new(vec![shaders[1].clone()], None);
         note_wait(&pending, Duration::from_millis(72));
         super::super::blobs::save_created();
-        super::super::wait_rank::prioritize(&mut list);
+        super::super::wait_rank::prioritize(&mut list, &Default::default());
         let mut queue = Queue::new();
         for item in list {
             let shader = shaders
@@ -3789,8 +3821,43 @@ mod tests {
         let Some(Work::Pipeline(first)) = queue.pop(0) else {
             panic!("no pipeline work")
         };
-        std::fs::remove_dir_all(&dir).unwrap();
         assert_eq!(first.key(), expected);
+
+        // A used topology variant should move ahead of unrelated work,
+        // without displacing the pipeline whose first draw actually waited.
+        let vertex = super::super::shader("vertex", b"variant vertex");
+        let entry = |pixel: usize, topology| {
+            let mut graphics = Box::<GraphicsState>::default();
+            graphics.topology.0 = topology;
+            let stages = vec![("vertex", vertex.hash.clone()), ("pixel", shaders[pixel].hash.clone())];
+            let key = key_of(stages.iter().map(|(s, h)| (*s, h.as_str())), Some(&graphics));
+            super::super::created::Prepared { key, shaders: stages, graphics: Some(graphics) }
+        };
+        let mut variants = [entry(0, 3), entry(1, 3), entry(1, 2)];
+        let [other, slow, peer] = variants.each_ref().map(|p| p.key.clone());
+        assert_ne!(slow, peer);
+        super::super::wait_rank::note(&slow, 32_000);
+        super::super::blobs::save_created();
+        let used = [peer.clone()].into_iter().collect();
+        super::super::wait_rank::prioritize(&mut variants, &used);
+        let mut queue = Queue::new();
+        for item in variants {
+            let pixel = shaders.iter().find(|s| s.hash == item.shaders[1].1).unwrap();
+            let p = Pending::from_listed(vec![vertex.clone(), pixel.clone()], item);
+            assert_eq!(queue.push(&Arc::new(p), QUEUED), Some(true));
+        }
+        let order = if !enabled {
+            [other, slow, peer]
+        } else if jaxe_core::config::driving().predict {
+            [slow, peer, other]
+        } else {
+            [slow, other, peer]
+        };
+        for key in order {
+            let Some(Work::Pipeline(p)) = queue.pop(0) else { panic!("missing variant") };
+            assert_eq!(p.key(), key);
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

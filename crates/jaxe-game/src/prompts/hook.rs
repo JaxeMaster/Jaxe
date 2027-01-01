@@ -118,10 +118,10 @@ const SPRITE_DEF_MOVIE_DATA_OFFSET: usize = 0x20;
 const SPRITE_DEF_FRAME_COUNT_OFFSET: usize = 0x30;
 const MOVIE_DATA_LOAD_TASK_OFFSET: usize = 0x40;
 const LOAD_TASK_URL_OFFSET: usize = 0x48;
-/// Frame count of every 3-style prompt icon sprite (`0=Xbox, 1=PS, 2=KeyCaps, 3=Driving, 4=SnapGun, 5=Garage, 6=Rev`).
-const AUTO_ICON_FRAMES: u32 = 7;
+/// Frame count of every 3-style prompt icon sprite (`0=Xbox, 1=PS, 2=KeyCaps, 3=Driving, 4=SnapGun, 5=Garage, 6=Rev, 7=GarageDriving`).
+const AUTO_ICON_FRAMES: u32 = 8;
 
-/// Live 6-frame button icon sprites currently instantiated across all Scaleform
+/// Live multi-frame button icon sprites currently instantiated across all Scaleform
 /// movies, paired with their owning `MovieImpl*` so each sprite is only
 /// touched on its own movie's UI thread.
 struct LiveSprite {
@@ -647,7 +647,7 @@ unsafe fn read_movie_data_url(movie_data: usize, title: &Title) -> Option<UiText
     unsafe { UiText::read(url) }
 }
 
-/// Checks whether `sprite` is one of our 4-frame auto-switching icon sprites.
+/// Checks whether `sprite` is one of our auto-switching icon sprites.
 ///
 /// Verifies `SpriteDef::vtable` before reading `SpriteDef::pMovieDef` (`+0x20`)
 /// and `FrameCount` (`+0x30`), rejecting root sprites whose `pDef` is a
@@ -702,7 +702,7 @@ unsafe fn sprite_movie_impl(sprite: *mut c_void) -> usize {
     unsafe { *(as_root.wrapping_add(AS_ROOT_MOVIE_IMPL_OFFSET) as *const usize) }
 }
 
-/// Switches `sprite` to frame `want` (`0=Xbox, 1=PS, 2=KeyCaps, 3=Driving, 4=SnapGun, 5=Garage, 6=Rev`) once Frame 0
+/// Switches `sprite` to frame `want` (`0=Xbox, 1=PS, 2=KeyCaps, 3=Driving, 4=SnapGun, 5=Garage, 6=Rev, 7=GarageDriving`) once Frame 0
 /// has executed (`flags & 0x0020 != 0`) and the sprite is not unloaded.
 /// Returns `true` when `sprite` is now on `want`.
 ///
@@ -719,55 +719,77 @@ unsafe fn sync_icon_sprite(sprite: *mut c_void, want: u32, title: &Title) -> boo
     // - `0x0800` (bit 11): timeline-enabled bit required by `GFx::Sprite::GotoFrame`
     //   (`FUN_140b57320`) and `ExecuteFrameTags` (`FUN_14518a910`). Icon classes in
     //   `input_icons.gfx` extend `flash.display.Sprite` so AS3 leaves bit 11 clear
-    //   even though the underlying `GFx::Sprite` is a `kind=3` MovieClip with 4 frames.
+    //   even though the underlying `GFx::Sprite` is a multi-frame MovieClip.
     // - `0x1000` (bit 12): unloaded.
-    let flags = unsafe { *(base.wrapping_add(SPRITE_FLAGS_OFFSET) as *const u16) };
-    let frame0_done = (flags & 0x0020) != 0 || (flags & 0x0800) != 0;
-    let unloaded = (flags & 0x1000) != 0;
-    let depth = unsafe { *(base.wrapping_add(0x2c) as *const i32) };
-    if !frame0_done || unloaded || depth < -1 {
+    let ready_flags = || {
+        // SAFETY: the owner keeps the sprite live through the call, but a
+        // timeline operation can unload it or detach it from its display list.
+        let flags = unsafe { *(base.wrapping_add(SPRITE_FLAGS_OFFSET) as *const u16) };
+        let depth = unsafe { *(base.wrapping_add(0x2c) as *const i32) };
+        let frame0_done = flags & (0x0020 | 0x0800) != 0;
+        (frame0_done && flags & 0x1000 == 0 && depth >= -1).then_some(flags)
+    };
+    let Some(flags) = ready_flags() else {
         return false;
-    }
-    if (flags & 0x0800) == 0 {
-        // SAFETY: enabling `GotoFrame` / `ExecuteFrameTags` on our 4-frame `kind=3` icon sprite.
+    };
+    let newly_enabled = flags & 0x0800 == 0;
+    if newly_enabled {
+        // SAFETY: enabling `GotoFrame` / `ExecuteFrameTags` on our multi-frame icon sprite.
         unsafe { *(base.wrapping_add(SPRITE_FLAGS_OFFSET) as *mut u16) = flags | 0x0800 };
     }
-    // SAFETY: `CurrentFrame` (`u32`) at `sprite + 0x11c`.
-    let cur = unsafe { *(base.wrapping_add(SPRITE_CURRENT_FRAME_OFFSET) as *const u32) };
-    if cur != want {
-        // SAFETY: calling verified `GFx::Sprite::GotoFrame` on UI thread.
-        unsafe { goto_frame(sprite, want) };
-        // SAFETY: read back CurrentFrame on the owning UI thread.
-        let after = unsafe { *(base.wrapping_add(SPRITE_CURRENT_FRAME_OFFSET) as *const u32) };
-        if after != want {
-            return false;
-        }
-        if !LOGGED_FIRST_SWAP.swap(true, Ordering::Relaxed) {
-            tracing::info!(
-                from = cur,
-                to = want,
-                after,
-                "prompts: live icon sprite switched frame"
-            );
-        }
+    // SAFETY: these fields belong to the live sprite on the owning UI thread.
+    let frame = || unsafe { *(base.wrapping_add(SPRITE_CURRENT_FRAME_OFFSET) as *const u32) };
+    let playing = || unsafe { *(base.wrapping_add(SPRITE_PLAY_STATE_OFFSET) as *const u32) == 0 };
+    let cur = frame();
+    if cur == want && !playing() {
+        return true;
     }
-    // Keep `PlayState = 1 (Stopped)` (already set by `GotoFrame`) so Scaleform
-    // never auto-cycles the 4-frame icon sprite; `sweep_movie_icons` drives all
-    // future device switches.
-    if cur == want {
-        // SAFETY: ensure newly-enabled icon sprites stay stopped when `want == 0`.
-        let play_state = unsafe { *(base.wrapping_add(SPRITE_PLAY_STATE_OFFSET) as *const u32) };
-        if play_state == 0 {
+    // Frame zero is Xbox artwork. A short-lived prompt may be replaced before
+    // another advance, so give a missed initial jump one retry after stopping.
+    let attempts = if cur == 0 && want != 0 && (newly_enabled || playing()) {
+        2
+    } else {
+        1
+    };
+    for _ in 0..attempts {
+        if cur != want {
+            // SAFETY: calling verified `GFx::Sprite::GotoFrame` on the owning UI thread.
+            unsafe { goto_frame(sprite, want) };
+            if ready_flags().is_none() {
+                return false;
+            }
+        }
+        // The frames are alternatives, never an animation. Check playback even
+        // after GotoFrame, including when it left the sprite on frame zero.
+        if playing() {
             if let Some(set_play_state) = title.set_play_state {
                 // SAFETY: calling verified `GFx::Sprite::SetPlayState` on UI thread.
                 unsafe { set_play_state(sprite, 1) };
+                if ready_flags().is_none() || playing() {
+                    return false;
+                }
             } else {
                 // SAFETY: fallback direct write to `PlayState`.
                 unsafe { *(base.wrapping_add(SPRITE_PLAY_STATE_OFFSET) as *mut u32) = 1 };
             }
         }
+        let after = frame();
+        if after == want {
+            if cur != want && !LOGGED_FIRST_SWAP.swap(true, Ordering::Relaxed) {
+                tracing::info!(
+                    from = cur,
+                    to = want,
+                    after,
+                    "prompts: live icon sprite switched frame"
+                );
+            }
+            return true;
+        }
+        if after != 0 {
+            return false;
+        }
     }
-    true
+    false
 }
 
 // Text-field icons may stop advancing after frame zero.
@@ -869,7 +891,7 @@ extern "system" fn create_character_instance_hook(
 }
 
 /// `GFx::Sprite::ExecuteFrame0Events` vtable hook (`+0x390`): registers every
-/// newly instantiated 4-frame button icon sprite and immediately switches it
+/// newly instantiated button icon sprite and immediately switches it
 /// to the active input device's frame.
 extern "system" fn sprite_execute_frame0(sprite: *mut c_void) {
     let Some(title) = TITLE.get() else {
@@ -1146,6 +1168,131 @@ mod tests {
             execute_frame0: None,
             goto_frame: None,
             set_play_state: None,
+        }
+    }
+
+    unsafe extern "system" fn set_play_state(sprite: *mut c_void, state: u32) {
+        // SAFETY: all test sprites are aligned and cover the play state field.
+        unsafe {
+            sprite
+                .byte_add(super::SPRITE_PLAY_STATE_OFFSET)
+                .cast::<u32>()
+                .write(state)
+        };
+    }
+
+    #[test]
+    fn new_keyboard_icon_recovers_a_deferred_jump_on_the_first_update() {
+        use super::{SPRITE_CURRENT_FRAME_OFFSET, SPRITE_FLAGS_OFFSET, SPRITE_PLAY_STATE_OFFSET};
+        // The first jump leaves the sprite playing on its Xbox frame. A stopped
+        // sprite accepts the request. Count calls in the fixture's unused prefix.
+        unsafe extern "system" fn jump(sprite: *mut c_void, frame: u32) {
+            // SAFETY: the aligned fixture spans the counter and both sprite fields.
+            unsafe {
+                *sprite.cast::<u32>() += 1;
+                if *sprite.byte_add(SPRITE_PLAY_STATE_OFFSET).cast::<u32>() == 1 {
+                    sprite
+                        .byte_add(SPRITE_CURRENT_FRAME_OFFSET)
+                        .cast::<u32>()
+                        .write(frame);
+                }
+            }
+        }
+        let title = Title {
+            goto_frame: Some(jump),
+            set_play_state: Some(set_play_state),
+            ..test_title()
+        };
+        for flags in [0x20, 0x820] {
+            let mut sprite = [0u32; 80];
+            let ptr = sprite.as_mut_ptr().cast::<c_void>();
+            // SAFETY: the buffer covers every field the UI hook uses.
+            unsafe {
+                ptr.byte_add(SPRITE_FLAGS_OFFSET).cast::<u16>().write(flags);
+                assert!(super::sync_icon_sprite(ptr, 2, &title));
+                assert_eq!(sprite[SPRITE_CURRENT_FRAME_OFFSET / 4], 2);
+                assert_eq!(sprite[0], 2);
+                // No further work on a stable icon. A deliberate switch still works.
+                for (want, calls) in [(2, 2), (1, 3), (0, 4), (2, 5)] {
+                    assert!(super::sync_icon_sprite(ptr, want, &title));
+                    assert_eq!(sprite[SPRITE_CURRENT_FRAME_OFFSET / 4], want);
+                    assert_eq!(sprite[0], calls);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_successful_jump_that_leaves_the_timeline_playing_is_stopped() {
+        use super::{SPRITE_CURRENT_FRAME_OFFSET, SPRITE_FLAGS_OFFSET, SPRITE_PLAY_STATE_OFFSET};
+        unsafe extern "system" fn jump(sprite: *mut c_void, frame: u32) {
+            // SAFETY: both fields are within the aligned sprite below.
+            unsafe {
+                sprite
+                    .byte_add(SPRITE_CURRENT_FRAME_OFFSET)
+                    .cast::<u32>()
+                    .write(frame);
+                sprite
+                    .byte_add(SPRITE_PLAY_STATE_OFFSET)
+                    .cast::<u32>()
+                    .write(0);
+            }
+        }
+        let title = Title {
+            goto_frame: Some(jump),
+            set_play_state: Some(set_play_state),
+            ..test_title()
+        };
+        let mut sprite = [0u32; 80];
+        let ptr = sprite.as_mut_ptr().cast::<c_void>();
+        // SAFETY: the fixture is live and covers every accessed field.
+        unsafe {
+            ptr.byte_add(SPRITE_FLAGS_OFFSET).cast::<u16>().write(0x20);
+            for want in [2, 1, 0, 2] {
+                assert!(super::sync_icon_sprite(ptr, want, &title));
+                assert_eq!(sprite[SPRITE_CURRENT_FRAME_OFFSET / 4], want);
+                assert_eq!(sprite[SPRITE_PLAY_STATE_OFFSET / 4], 1);
+            }
+        }
+    }
+
+    #[test]
+    fn a_deferred_icon_retries_once_and_leaves_unloaded_sprites_alone() {
+        use super::{SPRITE_FLAGS_OFFSET, SPRITE_PLAY_STATE_OFFSET};
+        unsafe extern "system" fn refuse(sprite: *mut c_void, _: u32) {
+            // SAFETY: the aligned fixtures reserve their first word for a call count.
+            unsafe { *sprite.cast::<u32>() += 1 };
+        }
+        unsafe extern "system" fn unload(sprite: *mut c_void, frame: u32) {
+            // SAFETY: the same fixtures also cover the flags.
+            unsafe {
+                refuse(sprite, frame);
+                *sprite.byte_add(SPRITE_FLAGS_OFFSET).cast::<u16>() |= 0x1000;
+            }
+        }
+        let mut title = Title {
+            goto_frame: Some(refuse),
+            ..test_title()
+        };
+        let mut sprite = [0u32; 80];
+        let ptr = sprite.as_mut_ptr().cast::<c_void>();
+        // SAFETY: the buffer covers every field the UI hook uses.
+        unsafe {
+            assert!(!super::sync_icon_sprite(ptr, 2, &title));
+            assert_eq!(sprite[0], 0);
+            ptr.byte_add(SPRITE_FLAGS_OFFSET).cast::<u16>().write(0x20);
+            assert!(!super::sync_icon_sprite(ptr, 2, &title));
+            assert_eq!(sprite[0], 2);
+            assert_eq!(sprite[SPRITE_PLAY_STATE_OFFSET / 4], 1);
+            // A persistent refusal gets only the regular retry on a later advance.
+            assert!(!super::sync_icon_sprite(ptr, 2, &title));
+            assert_eq!(sprite[0], 3);
+            title.goto_frame = Some(unload);
+            set_play_state(ptr, 0);
+            ptr.byte_add(SPRITE_FLAGS_OFFSET).cast::<u16>().write(0x20);
+            assert!(!super::sync_icon_sprite(ptr, 2, &title));
+            assert_eq!(sprite[0], 4);
+            assert_eq!(sprite[SPRITE_PLAY_STATE_OFFSET / 4], 0);
         }
     }
 

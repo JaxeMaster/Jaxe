@@ -8,6 +8,9 @@ impl Music {
         fs::create_dir(&path).unwrap();
         Self(path)
     }
+    pub(super) fn tracks(&self) -> Vec<PathBuf> {
+        tracks(&self.0)
+    }
     pub(super) fn wav(&self, name: &str) {
         let mut bytes = b"RIFF".to_vec();
         bytes.extend(16036_u32.to_le_bytes());
@@ -31,39 +34,38 @@ impl Drop for Music {
 }
 
 #[test]
-fn folders_make_separate_stations_and_ignore_nested_or_unrelated_files() {
+fn nested_folders_share_one_playlist_and_use_launcher_order() {
     let dir = Music::temp("scan");
-    assert!(stations(&dir.0).is_empty());
-    for name in ["Jazz", "Ambient", "Empty", "Empty/Nested"] {
-        fs::create_dir(dir.0.join(name)).unwrap();
-    }
-    for file in [
+    assert!(dir.tracks().is_empty());
+    let expected = [
+        "A/1.MP3",
+        "A/Album/02.Flac",
+        "A/Album/03.ogg",
+        "B/live.m4a",
+        "B/test.aac",
+        "Mix.AIF",
+        "Mix.AIFF",
+        "Mix.mp2",
+        "Mix.oga",
         "own.WAV",
-        "Jazz/2.flac",
-        "Jazz/1.MP3",
-        "Ambient/test.ogg",
-        "Empty/Nested/sub.wav",
-        "test.exe",
-        "playlist.m3u",
-        "cover.png",
-    ] {
-        fs::write(dir.0.join(file), []).unwrap();
+    ];
+    for path in expected
+        .into_iter()
+        .chain(["cover.png", "url.m3u", "A/file.exe"])
+    {
+        let path = dir.0.join(path);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, []).unwrap();
     }
-    let list = stations(&dir.0);
-    assert_eq!(
-        list.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(),
-        ["Jaxe Radio", "Ambient", "Jazz"]
-    );
-    assert_eq!(list[0].tracks.len(), 1);
-    assert_eq!(
-        list[2].tracks,
-        [dir.0.join("Jazz/1.MP3"), dir.0.join("Jazz/2.flac")]
-    );
-    for idx in 0..10 {
-        fs::create_dir(dir.0.join(idx.to_string())).unwrap();
-        dir.wav(&format!("{idx}/one.wav"));
+    assert_eq!(tracks(&dir.0), expected.map(|p| dir.0.join(p)));
+}
+
+#[test]
+fn both_driver_layouts_and_standalone_find_the_same_music_folder() {
+    for exe in ["bin/jaxe.exe", "bin/RADV/jaxe.exe", "jaxe.exe"] {
+        let root = Path::new("package");
+        assert_eq!(package_dir(&root.join(exe)), Some(root));
     }
-    assert_eq!(stations(&dir.0).len(), MAX_STATIONS);
 }
 
 #[test]
@@ -73,10 +75,9 @@ fn retuning_and_stalled_game_silence_the_player() {
         signal: 0,
         refreshed: now,
     };
-    assert_eq!(lease.selected(now, 0), None);
-    assert_eq!(lease.selected(now, 257), Some(0));
-    assert_eq!(lease.selected(now, 514), Some(1));
-    assert_eq!(lease.selected(now + Duration::from_secs(1), 514), None);
-    assert_eq!(lease.selected(now + Duration::from_secs(1), 770), Some(1));
-    assert_eq!(lease.selected(now + Duration::from_secs(1), 1024), None);
+    assert!(!lease.selected(now, 0));
+    assert!(lease.selected(now, 3));
+    assert!(!lease.selected(now + Duration::from_secs(1), 3));
+    assert!(lease.selected(now + Duration::from_secs(1), 5));
+    assert!(!lease.selected(now + Duration::from_secs(1), 6));
 }

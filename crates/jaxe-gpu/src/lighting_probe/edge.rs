@@ -162,7 +162,7 @@ fn copy(
             back: 1,
         };
         copy_region(
-            list,
+            &list.list,
             tex,
             &buffer,
             fmt,
@@ -173,7 +173,7 @@ fn copy(
         );
     }
     list.lighting_probe(Probe(Some(Sample {
-        region: Some(r),
+        region: Some(super::Region::Edge(r)),
         buffer,
         frame: 0,
         name: format!("edge_{:?}", r.pass),

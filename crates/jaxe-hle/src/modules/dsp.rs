@@ -123,10 +123,12 @@ fn worker_count(value: Option<&str>, legacy: Option<&str>) -> usize {
 fn dsp_thread(worker: usize) -> Option<&'static mpsc::Sender<Job>> {
     static THREADS: OnceLock<Vec<mpsc::Sender<Job>>> = OnceLock::new();
     let pool = THREADS.get_or_init(|| {
-        let n = worker_count(
-            std::env::var("JAXE_DSP_WORKERS").ok().as_deref(),
-            super::audio::sound_switch("DSP_THREAD").as_deref(),
-        );
+        let count = std::env::var("JAXE_DSP_WORKERS").ok();
+        let mut legacy = super::audio::sound_switch("DSP_THREAD");
+        if count.is_none() {
+            legacy = super::audio::trial_worker("dsp", legacy);
+        }
+        let n = worker_count(count.as_deref(), legacy.as_deref());
         let mut pool = Vec::new();
         for index in 0..n {
             let (send, receive) = mpsc::channel::<Job>();
@@ -148,6 +150,31 @@ fn dsp_thread(worker: usize) -> Option<&'static mpsc::Sender<Job>> {
         pool
     });
     (!pool.is_empty()).then(|| &pool[worker % pool.len()])
+}
+
+#[test]
+#[ignore = "isolated 4C/8T process with optional support pack"]
+fn support_dsp_preserves_explicit_worker_choices() {
+    assert_eq!(jaxe_gpu::work::visible_processors(), Some(8));
+    assert_eq!(super::placement::fast_core_count(), Some(4));
+    let count = std::env::var("JAXE_DSP_WORKERS").ok();
+    let legacy = super::audio::sound_switch("DSP_THREAD");
+    let expected = if count.is_none() && legacy.is_none() {
+        if jaxe_core::support::requested("dsp") { 1 } else { 2 }
+    } else {
+        worker_count(count.as_deref(), legacy.as_deref())
+    };
+    let first = dsp_thread(0);
+    eprintln!("expected reverb workers={expected}");
+    if expected == 0 {
+        assert!(first.is_none());
+    } else {
+        let first = first.unwrap();
+        for i in 1..expected {
+            assert!(!std::ptr::eq(first, dsp_thread(i).unwrap()));
+        }
+        assert!(std::ptr::eq(first, dsp_thread(expected).unwrap()));
+    }
 }
 
 #[test]

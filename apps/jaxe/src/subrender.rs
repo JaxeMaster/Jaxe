@@ -744,8 +744,8 @@ fn lighting_schedule_keeps_native_lists_only_in_auto_mode_with_async_compute() {
     if let Ok(case) = std::env::var(CASE) {
         let logical = std::thread::available_parallelism().map_or(8, |n| n.get());
         let expected = match case.as_str() {
-            "auto" => None,
-            "manual" => Some(7),
+            "auto" | "contact" => None,
+            "manual" | "contact_manual" => Some(7),
             _ => (logical > 12).then_some(8),
         };
         assert_eq!(asked(8), expected);
@@ -761,8 +761,14 @@ fn lighting_schedule_keeps_native_lists_only_in_auto_mode_with_async_compute() {
         ("guard", "JAXE_IRRADIANCE_GUARD", "1"),
         ("rollback", "JAXE_LIGHTING_SCHEDULE", "0"),
         ("group", "JAXE_GPU_WORK_REDUCTION", "0"),
+        ("contact", "JAXE_NO_RT_LIGHTING", "high"),
+        ("contact_manual", "JAXE_SUBRENDER_WORKERS", "7"),
+        ("contact_direct", "JAXE_ASYNC_COMPUTE", "0"),
+        ("contact_group", "JAXE_GPU_WORK_REDUCTION", "0"),
+        ("contact_disabled", "JAXE_NO_RT_LIGHTING", "0"),
     ] {
-        let result = std::process::Command::new(std::env::current_exe().unwrap())
+        let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+        child
             .args(["--exact", "subrender::lighting_schedule_keeps_native_lists_only_in_auto_mode_with_async_compute"])
             .env(CASE, case)
             .env("JAXE_DATA_DIR", &dir)
@@ -773,9 +779,12 @@ fn lighting_schedule_keeps_native_lists_only_in_auto_mode_with_async_compute() {
             .env_remove("JAXE_IRRADIANCE_GUARD")
             .env_remove("JAXE_ONE_QUEUE")
             .env_remove("JAXE_ASYNC_COMPUTE")
-            .env(key, value)
-            .output()
-            .unwrap();
+            .env_remove("JAXE_NO_RT_LIGHTING")
+            .env("JAXE_RT", "on");
+        if case.starts_with("contact") {
+            child.env("JAXE_RT", "off").env("JAXE_LIGHTING_SCHEDULE", "0");
+        }
+        let result = child.env(key, value).output().unwrap();
         assert!(result.status.success(), "{case} {}", String::from_utf8_lossy(&result.stdout));
     }
     std::fs::remove_dir(dir).unwrap();

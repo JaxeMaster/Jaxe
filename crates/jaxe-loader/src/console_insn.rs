@@ -7,8 +7,9 @@
 //! `clwb`, which older processors lack. On a host without one, the
 //! instruction raises an illegal-instruction exception; [`emulate`], called
 //! by the crate's vectored handler on the faulting thread, does its work on
-//! the thread's context and steps over it. Everything else is left to the
-//! caller (`ud2`, the title's own trap, among it).
+//! the thread's context and steps over it. On AVX-only hosts the separate
+//! fallback also handles the title's newer instructions. Other faults go to the
+//! caller. The only handled UD2 sites are registered count conversions.
 //!
 //! The handler runs very often: the title zeroes memory with a `clzero` loop
 //! all through a frame, one exception per 64-byte line. So that loop is
@@ -27,7 +28,9 @@ use iced_x86::{Code, Decoder, DecoderError, DecoderOptions, OpKind, Register};
 #[cfg(windows)]
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::Relaxed};
 #[cfg(windows)]
-use windows_sys::Win32::System::Diagnostics::Debug::{CONTEXT, FlushInstructionCache, M128A};
+use windows_sys::Win32::System::Diagnostics::Debug::{
+    CONTEXT, EXCEPTION_RECORD, FlushInstructionCache, M128A,
+};
 #[cfg(windows)]
 use windows_sys::Win32::System::Memory::{
     MEM_COMMIT, MEMORY_BASIC_INFORMATION, PAGE_EXECUTE_READ, PAGE_EXECUTE_READWRITE,
@@ -549,7 +552,16 @@ fn sites_text() -> String {
         .take(12)
         .map(|(a, n)| format!("{:#x}/k{} {n}", a & ((1 << 56) - 1), a >> 56))
         .collect();
-    format!("kinds {} | sites {}", kinds.join(" "), top.join(", "))
+    let mut text = format!("kinds {} | sites {}", kinds.join(" "), top.join(", "));
+    let bmi = bmi::HANDLED.load(Relaxed);
+    if bmi != 0 {
+        text.push_str(&format!(" | legacy BMI {bmi}"));
+    }
+    let legacy = legacy::HANDLED.load(Relaxed);
+    if legacy != 0 {
+        text.push_str(&format!(" | legacy vector and scalar {legacy}"));
+    }
+    text
 }
 
 /// Does the work of the instruction at `ctx.Rip` if it is one the console's
@@ -560,8 +572,9 @@ fn sites_text() -> String {
 ///
 /// # Safety
 /// `ctx` is the faulting thread's context, from the exception being dispatched.
+/// `fault` is the associated exception record.
 #[cfg(windows)]
-pub(crate) unsafe fn emulate(ctx: &mut CONTEXT) -> i32 {
+pub(crate) unsafe fn emulate(ctx: &mut CONTEXT, fault: &EXCEPTION_RECORD) -> i32 {
     let mut began = 0i64;
     // SAFETY: a plain query.
     unsafe { QueryPerformanceCounter(&mut began) };
@@ -595,7 +608,21 @@ pub(crate) unsafe fn emulate(ctx: &mut CONTEXT) -> i32 {
             decoded = classify(&bytes, rip);
         }
     }
-    let Some(op) = decoded.op else { return 0 };
+    let Some(op) = decoded.op else {
+        // Only a complete, otherwise unhandled instruction can be a legacy
+        // fallback. The decoder may have crossed a readable page boundary.
+        let len = decoded.next.wrapping_sub(rip) as usize;
+        return if !decoded.short
+            && (1..=15).contains(&len)
+            && (bmi::resume(ctx, fault, &bytes[..len])
+                // SAFETY: original dispatch context, including OS extended state.
+                || unsafe { legacy::resume(ctx, fault, &bytes[..len]) })
+        {
+            -1
+        } else {
+            0
+        };
+    };
     // SAFETY: forwarded from the caller.
     if !unsafe { apply(ctx, op, decoded.next) } {
         return 0;
@@ -1201,6 +1228,7 @@ unsafe fn replace_zero_loop(head: u64, limit: usize, end: u64) {
 #[cfg(windows)]
 pub(crate) fn read_settings() {
     patches();
+    legacy::activate();
 }
 
 /// [`patches`]: zeroing loops replaced by code of ours ([`replace_zero_loop`]).
@@ -1214,6 +1242,10 @@ const PATCH_SPINS: u32 = 2;
 #[cfg(windows)]
 const PATCH_FIELDS: u32 = 4;
 mod fields;
+#[cfg(windows)]
+pub(crate) mod bmi;
+#[cfg(windows)]
+pub(crate) mod legacy;
 
 /// What is replaced in the title's code where it faults (`JAXE_CONSOLE_PATCH`, bits: 1 zeroing loops, 2 spin
 /// waits, 4 immediate SSE4a fields). Zero disables all three.

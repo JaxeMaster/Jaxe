@@ -106,6 +106,25 @@ fn select_block_size(override_mb: Option<&str>, compact: bool) -> (u64, bool) {
     }
 }
 
+/// Only change the size of an existing compact pool. Use the actual
+/// adapter, never a simulated VRAM tier or software budget.
+fn trial_blocks(
+    current: (u64, bool),
+    capacity: u64,
+    discrete: bool,
+    budget: Option<u64>,
+) -> (u64, bool) {
+    if current == (BLOCK_COMPACT, true)
+        && discrete
+        && ((6 << 30) - (256 << 20)..=8 << 30).contains(&capacity)
+        && budget.is_some_and(|b| b > 0 && b <= capacity)
+    {
+        (16 << 20, true)
+    } else {
+        current
+    }
+}
+
 /// Active top block size of the texture pools (for `cardmem` reporting).
 pub(crate) fn block() -> u64 {
     ALLOCATOR
@@ -132,9 +151,25 @@ fn allocator(host: &crate::host::Host) -> Option<&'static Allocator> {
         return a.as_ref();
     }
     let override_mb = std::env::var("JAXE_TEX_BLOCK_MB").ok();
-    let (block, segregated) = select_block_size(override_mb.as_deref(), crate::heaps::compact_heaps());
+    let current = select_block_size(override_mb.as_deref(),
+        crate::heaps::compact_heaps() || crate::cardmem::radeon::tuning().small_textures);
     ALLOCATOR
         .get_or_init(|| {
+            let (block, segregated) = if jaxe_core::support::requested("textures")
+                && override_mb.is_none()
+                && crate::cardmem::auto::enabled()
+                && std::env::var_os("JAXE_TEST_VRAM_GB").is_none()
+            {
+                let capacity = host.adapter_memory();
+                let discrete = crate::host::discrete_device(&host.device);
+                let budget = host.video_memory().map(|m| m[0]);
+                let choice = trial_blocks(current, capacity, discrete, budget);
+                tracing::info!(capacity, discrete, ?budget, active = current != choice,
+                    "support pack texture pools");
+                choice
+            } else {
+                current
+            };
             // SAFETY: plain queries and object creation; the allocator
             // holds the device and the adapter it is given.
             let made = unsafe {
@@ -198,7 +233,12 @@ pub(crate) fn texture(
     let allocator = allocator(host)?;
     let mut texture = std::ptr::null_mut();
     let (mut bytes, mut how, mut saved) = (0u64, 0u32, 0u64);
-    let grow = crate::cardmem::may_grow(allocator.block);
+    let (grow, reservation) = if jaxe_core::config::driving().memory {
+        let reservation = crate::cardmem::reserve_texture(allocator.block);
+        (reservation.is_some(), reservation)
+    } else {
+        (crate::cardmem::may_grow(allocator.block), None)
+    };
     // SAFETY: the allocator and the device are live; `desc` is a whole
     // description the caller holds; the out pointers are ours.
     let made = unsafe {
@@ -214,6 +254,7 @@ pub(crate) fn texture(
             &mut saved,
         )
     };
+    drop(reservation);
     if made.is_err() || texture.is_null() {
         static SAID: std::sync::Once = std::sync::Once::new();
         SAID.call_once(|| {
@@ -279,6 +320,55 @@ fn info_cache() -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[ignore = "isolated D3D12 host, compact heaps, expected top block in JAXE_TEST_TOP_MB"]
+    fn support_live_texture_pool_places_and_releases_a_texture() {
+        use windows::Win32::Graphics::Direct3D12::{
+            D3D12_RESOURCE_DIMENSION_TEXTURE2D, D3D12_RESOURCE_STATE_COMMON,
+        };
+        use windows::Win32::Graphics::Dxgi::Common::{
+            DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_SAMPLE_DESC,
+        };
+        let expected: u64 = std::env::var("JAXE_TEST_TOP_MB").unwrap().parse().unwrap();
+        let host = crate::host::host().expect("D3D12 device");
+        let d = D3D12_RESOURCE_DESC {
+            Dimension: D3D12_RESOURCE_DIMENSION_TEXTURE2D,
+            Width: 1024,
+            Height: 1024,
+            DepthOrArraySize: 1,
+            MipLevels: 1,
+            Format: DXGI_FORMAT_R8G8B8A8_UNORM,
+            SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+            ..Default::default()
+        };
+        let resource = texture(host, &d, D3D12_RESOURCE_STATE_COMMON).unwrap();
+        let [count, pooled, all] = blocks().unwrap();
+        let [_, live] = bytes().unwrap();
+        eprintln!("adapter={} top={} count={count} pooled={pooled} all={all} live={live}",
+            host.adapter_name(), block() >> 20);
+        assert_eq!(block(), expected << 20);
+        assert!(count >= 1 && pooled >= expected << 19 && live >= 4 << 20);
+        drop(resource);
+        assert!(bytes().unwrap()[1] < live);
+    }
+
+    #[test]
+    fn support_texture_blocks_require_compact_discrete_capacity_and_a_real_budget() {
+        let compact = select_block_size(None, true);
+        let roomy = select_block_size(None, false);
+        for size in [6, 8] {
+            assert_eq!(trial_blocks(compact, size << 30, true, Some(5 << 30)), (16 << 20, true));
+        }
+        for size in [0, 4, 5, 9, 12, 16, 24] {
+            assert_eq!(trial_blocks(compact, size << 30, true, Some(4 << 30)), compact);
+        }
+        for budget in [None, Some(0), Some(10 << 30)] {
+            assert_eq!(trial_blocks(compact, 8 << 30, true, budget), compact);
+        }
+        assert_eq!(trial_blocks(compact, 8 << 30, false, Some(6 << 30)), compact);
+        assert_eq!(trial_blocks(roomy, 8 << 30, true, Some(6 << 30)), roomy);
+    }
 
     #[test]
     fn select_block_size_default_compact_and_override() {

@@ -46,6 +46,10 @@ fn selected(vendor: u32, device: u32, discrete: bool, name: &str) -> Option<Seri
     }
 }
 
+pub(crate) fn supports_stream_tuning(vendor: u32, device: u32, discrete: bool, name: &str) -> bool {
+    selected(vendor, device, discrete, name).is_some()
+}
+
 fn resolve(selected: Option<Series>, bench: bool, read: impl Fn(&str) -> bool) -> Options {
     // A profile may have been constructed for a different GPU. Reject
     // mismatched or conflicting markers even across two supported cards.
@@ -62,7 +66,71 @@ fn resolve(selected: Option<Series>, bench: bool, read: impl Fn(&str) -> bool) -
     }
 }
 
-pub(crate) fn init(vendor: u32, device: u32, discrete: bool, name: &str) {
+/// Automatic choices require both launcher markers. Never infer these from
+/// the modeled memory size, compatibility mode or a forced benchmark profile.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Tuning {
+    pub(crate) compute: bool,
+    pub(crate) small_textures: bool,
+    pub(crate) compact_rt: bool,
+    pub(crate) whole_rt: bool,
+    pub(crate) upload_ranges: bool,
+}
+
+static TUNING: OnceLock<Tuning> = OnceLock::new();
+
+pub(crate) fn tuning() -> Tuning {
+    TUNING.get().copied().unwrap_or_default()
+}
+
+fn tune(
+    selected: Option<Series>,
+    native: bool,
+    bytes: u64,
+    free: u64,
+    ram: u64,
+    env: impl Fn(&str) -> Option<String>,
+) -> Tuning {
+    let on = |key| env(key).as_deref() == Some("1");
+    if !native
+        || selected != Some(Series::Rx6000)
+        || !on("JAXE_RX6000_RENDER_AUTO")
+        || !on("JAXE_RX6000_TUNING")
+        || on("JAXE_RX7000_AUTO")
+    {
+        return Tuning::default();
+    }
+    let automatic = |key| env(key).is_none_or(|v| v == "1");
+    // Tolerate small firmware reservations. Unknown capacity never selects
+    // either allocation strategy. Honor even an explicit compact-heaps Off.
+    let gb = super::auto::profile(bytes, true);
+    let small = (4..=8).contains(&gb);
+    let managed = automatic("JAXE_MEMORY_AUTO");
+    let rt = managed
+        && env("JAXE_RT_WHOLE").is_none()
+        && !env("JAXE_RT").is_some_and(|s| s.eq_ignore_ascii_case("off"));
+    Tuning {
+        compute: env("JAXE_UNIFORM_LOADS").is_none() && on("JAXE_RX6000_LIVE_LANES"),
+        small_textures: managed
+            && small
+            && env("JAXE_TEX_BLOCK_MB").is_none()
+            && env("JAXE_COMPACT_HEAPS").is_none(),
+        compact_rt: rt && (4..=12).contains(&gb) && automatic("JAXE_RX6000_COMPACT_RT"),
+        whole_rt: rt && gb >= 16 && free >= 13 << 30 && automatic("JAXE_RX6000_WHOLE_RT"),
+        upload_ranges: on("JAXE_RX6000_UPLOAD_RANGES")
+            && env("JAXE_GPU_UPLOAD").as_deref() != Some("0")
+            && ram >= 4 << 30,
+    }
+}
+
+pub(crate) fn init(
+    vendor: u32,
+    device: u32,
+    discrete: bool,
+    name: &str,
+    bytes: u64,
+    free: impl FnOnce() -> u64,
+) {
     OPTIONS.get_or_init(|| {
         let read = |key: &str| match std::env::var_os(key) {
             Some(v) => v == "1",
@@ -71,7 +139,21 @@ pub(crate) fn init(vendor: u32, device: u32, discrete: bool, name: &str) {
         let selected = selected(vendor, device, discrete, name);
         let options = resolve(selected, cfg!(feature = "bench"), read);
         if read("JAXE_RX6000_RENDER_AUTO") || selected == Some(Series::Rx6000) {
-            tracing::info!(?selected, ?options, "RX 6000 rendering options");
+            let tuning = TUNING.get_or_init(|| {
+                tune(
+                    selected,
+                    !crate::host::on_wine(),
+                    bytes,
+                    free(),
+                    crate::host::memory_headroom().map_or(0, |(ram, commit)| ram.min(commit)),
+                    |k| match k {
+                        "JAXE_RT" => crate::frame_work::ray_setting(),
+                        _ => std::env::var(k).ok(),
+                    },
+                )
+            });
+            jaxe_shader::emit::set_rx6000_compute(tuning.compute);
+            tracing::info!(?selected, ?options, ?tuning, "RX 6000 rendering options");
         }
         if read("JAXE_RX7000_AUTO") || selected == Some(Series::Rx7000) {
             tracing::info!(?selected, ?options, "RX 7000 rendering options");
@@ -87,6 +169,69 @@ pub(crate) fn options() -> Options {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rx6000_tuning_requires_native_profile_and_respects_pressure_and_overrides() {
+        let rx6 = selected(0x1002, 0x73ff, true, "Radeon RX 6600");
+        let run = |series, native, gb: u64, free: u64, ram: u64, overrides: &[(&str, &str)]| {
+            tune(series, native, gb << 30, free << 30, ram << 30, |k| {
+                overrides
+                    .iter()
+                    .find(|p| p.0 == k)
+                    .map(|p| p.1.to_string())
+                    .or_else(|| {
+                        matches!(
+                            k,
+                            "JAXE_RX6000_RENDER_AUTO"
+                                | "JAXE_RX6000_TUNING"
+                                | "JAXE_RX6000_UPLOAD_RANGES"
+                                | "JAXE_RX6000_LIVE_LANES"
+                        )
+                        .then(|| "1".into())
+                    })
+            })
+        };
+        let off = Tuning::default();
+        for other in [None, Some(Series::Rx7000)] {
+            assert_eq!(run(other, true, 8, 7, 8, &[]), off);
+        }
+        assert_eq!(run(rx6, false, 8, 7, 8, &[]), off);
+        for opt in [
+            ("JAXE_RX6000_RENDER_AUTO", "0"),
+            ("JAXE_RX6000_TUNING", "0"),
+            ("JAXE_RX7000_AUTO", "1"),
+        ] {
+            assert_eq!(run(rx6, true, 8, 7, 8, &[opt]), off);
+        }
+        for gb in [0, 4, 8, 10, 12, 16] {
+            let t = run(rx6, true, gb, gb, 5, &[]);
+            assert_eq!(t.small_textures, gb == 4 || gb == 8);
+            assert_eq!(t.compact_rt, (4..=12).contains(&gb));
+            assert_eq!(t.whole_rt, gb == 16);
+            assert!(t.compute && t.upload_ranges);
+        }
+        assert!(!run(rx6, true, 15, 14, 8, &[]).whole_rt);
+        assert!(!run(rx6, true, 8, 7, 8, &[("JAXE_GPU_UPLOAD", "0")]).upload_ranges);
+        let low = run(rx6, true, 16, 11, 3, &[]);
+        assert!(!low.whole_rt && !low.upload_ranges);
+        let manual = run(
+            rx6,
+            true,
+            8,
+            7,
+            8,
+            &[
+                ("JAXE_TEX_BLOCK_MB", "16"),
+                ("JAXE_RT", "off"),
+                ("JAXE_RX6000_UPLOAD_RANGES", "0"),
+                ("JAXE_UNIFORM_LOADS", "1"),
+            ],
+        );
+        assert_eq!(manual, off);
+        let unmanaged = run(rx6, true, 8, 7, 8, &[("JAXE_MEMORY_AUTO", "0")]);
+        assert!(!unmanaged.small_textures && !unmanaged.compact_rt);
+        assert!(unmanaged.compute && unmanaged.upload_ranges);
+    }
 
     #[test]
     fn selected_discrete_rx7000_accepts_desktop_and_mobile_models() {

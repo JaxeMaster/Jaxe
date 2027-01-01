@@ -16,6 +16,8 @@ struct Site {
 /// `xor eax, eax; nop; nop; nop` â€” replaces 5-byte `call sub_144FD8550`.
 const XOR_EAX_NOP3: &[u8] = &[0x31, 0xC0, 0x90, 0x90, 0x90];
 
+// Even without host RT, the two post-SSR calls, hit readback and reflection
+// binning feed the no-hit path. Water needs those results for sky reflections.
 const SITES: &[Site] = &[
     Site {
         what: "screenprobe: skip zero-hit material bin loop (keep RayMiss)",
@@ -58,46 +60,6 @@ const SITES: &[Site] = &[
         patch_at: 0x356b770,
         replacement: XOR_EAX_NOP3,
     },
-    Site {
-        what: "reflections (tier3): skip post-SSR BVH trace #1",
-        verify_at: 0x3593cb4,
-        expected: &[
-            0x31, 0xC9, 0xE8, 0x95, 0x48, 0xA4, 0x01, 0x84, 0xC0, 0x0F, 0x84, 0xFF, 0x03, 0x00,
-            0x00,
-        ],
-        patch_at: 0x3593cb6,
-        replacement: XOR_EAX_NOP3,
-    },
-    Site {
-        what: "reflections (tier3): skip post-SSR BVH trace #2",
-        verify_at: 0x3593d98,
-        expected: &[
-            0x31, 0xC9, 0xE8, 0xB1, 0x47, 0xA4, 0x01, 0x84, 0xC0, 0x0F, 0x84, 0x1B, 0x03, 0x00,
-            0x00,
-        ],
-        patch_at: 0x3593d9a,
-        replacement: XOR_EAX_NOP3,
-    },
-    Site {
-        what: "reflections (tier4): sub_1455798B0 skip RT hit readback",
-        verify_at: 0x55798e9,
-        expected: &[
-            0x31, 0xC9, 0xE8, 0x60, 0xEC, 0xA5, 0xFF, 0x84, 0xC0, 0x0F, 0x84, 0x10, 0x01, 0x00,
-            0x00,
-        ],
-        patch_at: 0x55798eb,
-        replacement: XOR_EAX_NOP3,
-    },
-    Site {
-        what: "reflections (tier4): sub_143598EF0 skip dead RayBinning passes (keep SSR + RayMiss)",
-        verify_at: 0x3598fa8,
-        expected: &[
-            0x83, 0xBF, 0xA0, 0x09, 0x00, 0x00, 0x03, 0x0F, 0x92, 0xC1, 0xE8, 0xE9, 0x85, 0xFF,
-            0xFF, 0x48,
-        ],
-        patch_at: 0x3598faf,
-        replacement: &[0x31, 0xC9, 0x90],
-    },
 ];
 
 fn enabled(hash: &str, rt: Option<&str>, prune: bool) -> bool {
@@ -119,7 +81,7 @@ fn window(site: &Site, size: usize) -> Option<std::ops::Range<usize>> {
 pub(super) unsafe fn install(hash: &str, base: usize, size: usize) -> Result<(), String> {
     if !enabled(
         hash,
-        std::env::var("JAXE_RT").ok().as_deref(),
+        jaxe_gpu::frame_work::ray_setting().as_deref(),
         jaxe_core::config::frame_feature("JAXE_NO_RT_PRUNE"),
     ) {
         return Ok(());
@@ -158,7 +120,7 @@ pub(super) unsafe fn install(hash: &str, base: usize, size: usize) -> Result<(),
     }
     tracing::info!(
         sites = SITES.len(),
-        "no-RT binning, trace and readback pruning"
+        "no-RT screen probe and zero-hit material pruning"
     );
     Ok(())
 }
@@ -179,6 +141,22 @@ fn no_rt_selects_only_known_images_and_complete_nonoverlapping_windows() {
                 prev.patch_at + prev.replacement.len() <= site.patch_at
                     || site.patch_at + site.replacement.len() <= prev.patch_at
             );
+        }
+    }
+}
+
+#[test]
+fn no_rt_keeps_post_ssr_calls_readback_and_reflection_binning() {
+    let required = [
+        0x3593cb6..0x3593cbb,
+        0x3593d9a..0x3593d9f,
+        0x55798eb..0x55798f0,
+        0x3598faf..0x3598fb2,
+    ];
+    for site in SITES {
+        let end = site.patch_at + site.replacement.len();
+        for keep in &required {
+            assert!(end <= keep.start || site.patch_at >= keep.end, "{}", site.what);
         }
     }
 }

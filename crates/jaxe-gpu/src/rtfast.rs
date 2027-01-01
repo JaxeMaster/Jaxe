@@ -22,6 +22,7 @@ use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 
 const ALLOW_UPDATE: u32 = 0x1;
+const ALLOW_COMPACTION: u32 = 0x2;
 const PREFER_FAST_TRACE: u32 = 0x4;
 const PREFER_FAST_BUILD: u32 = 0x8;
 const PERFORM_UPDATE: u32 = 0x20;
@@ -107,10 +108,27 @@ static CHANGED: AtomicU64 = AtomicU64::new(0);
 /// asked `flags` of (prebuild and build alike).
 #[inline]
 pub(crate) fn flags(top: bool, flags: u32) -> u32 {
-    match mode() {
-        None | Some(0) => flags,
-        Some(m) => fast_trace_flags(m, top, flags),
+    let o = crate::native_trials::options();
+    selected_flags(mode(), top, flags, o.dynamic, o.fixed)
+}
+
+fn fixed_candidate(mode: Option<u8>, top: bool, flags: u32) -> bool {
+    // Includes rehydrates. Prebuild and recording see the same inputs.
+    const MASK: u32 = ALLOW_UPDATE | PERFORM_UPDATE | ALLOW_COMPACTION
+        | PREFER_FAST_TRACE | PREFER_FAST_BUILD;
+    mode == Some(1) && !top && flags & MASK == PREFER_FAST_BUILD
+}
+
+fn selected_flags(mode: Option<u8>, top: bool, flags: u32, dynamic: bool, fixed: bool) -> u32 {
+    if fixed && fixed_candidate(mode, top, flags) {
+        return flags;
     }
+    // Only the ordinary fast-trace policy leaves dynamic BLAS at title
+    // preference. Keep explicit overrides authoritative, including report.
+    if dynamic && mode == Some(1) && !top && flags & ALLOW_UPDATE != 0 {
+        return flags & !PREFER_FAST_TRACE | PREFER_FAST_BUILD;
+    }
+    mode.map_or(flags, |m| fast_trace_flags(m, top, flags))
 }
 
 fn build_kind(top: bool, requested: u32, recorded: u32, rehydrate: bool) -> usize {
@@ -125,10 +143,31 @@ fn build_kind(top: bool, requested: u32, recorded: u32, rehydrate: bool) -> usiz
     }
 }
 
+/// Keep zone classification in step with the actual command counters.
+pub(crate) fn build_zone(requested: u32, recorded: u32, rehydrate: bool) -> &'static str {
+    match build_kind(false, requested, recorded, rehydrate) {
+        2 => "layer: RT BLAS build dynamic",
+        3 => "layer: RT BLAS build fixed",
+        4 => "layer: RT BLAS refit",
+        5 => "layer: RT BLAS build rehydrate",
+        6 => "layer: RT BLAS build fallback",
+        _ => unreachable!("bottom level"),
+    }
+}
+
 /// Count the actual command, including an update recorded as a full build.
 pub(crate) fn built(top: bool, requested: u32, recorded: u32, rehydrate: bool) {
     if !cfg!(feature = "bench") && mode().is_none() {
         return;
+    }
+    if !top && requested & ALLOW_UPDATE != 0 && crate::native_trials::options().dynamic
+        && mode() == Some(1) && recorded & PREFER_FAST_BUILD != 0
+        && (requested ^ recorded) & (PREFER_FAST_TRACE | PREFER_FAST_BUILD) != 0 {
+        crate::native_trials::DYNAMIC.fetch_add(1, Relaxed);
+    }
+    if crate::native_trials::options().fixed && fixed_candidate(mode(), top, requested)
+        && recorded & (PREFER_FAST_BUILD | PREFER_FAST_TRACE) == PREFER_FAST_BUILD {
+        crate::native_trials::FIXED.fetch_add(1, Relaxed);
     }
     let kind = build_kind(top, requested, recorded, rehydrate);
     BUILDS[kind].fetch_add(1, Relaxed);
@@ -151,7 +190,51 @@ mod tests {
     use super::fast_trace_flags;
 
     #[test]
+    fn dynamic_build_and_update_keep_identical_preferences_and_policy_exclusions() {
+        use super::{ALLOW_UPDATE, PERFORM_UPDATE, PREFER_FAST_TRACE, PREFER_FAST_BUILD, selected_flags};
+        for flags in 0..64 {
+            for mode in [None, Some(0), Some(1), Some(2), Some(3), Some(4)] {
+                for top in [true, false] {
+                    let before = selected_flags(mode, top, flags, false, false);
+                    let actual = selected_flags(mode, top, flags, true, false);
+                    if !top && flags & ALLOW_UPDATE != 0 && mode == Some(1) {
+                        assert_eq!(actual, flags & !PREFER_FAST_TRACE | PREFER_FAST_BUILD);
+                        assert_eq!(actual & !PERFORM_UPDATE,
+                            selected_flags(mode, top, flags & !PERFORM_UPDATE, true, false));
+                    } else {
+                        assert_eq!(actual, before);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn fixed_only_preserves_requested_build_speed_on_immutable_uncompacted_blas() {
+        for flags in 0..64 {
+            for mode in [None, Some(0), Some(1), Some(2), Some(3), Some(4)] {
+                for top in [true, false] {
+                    for dynamic in [true, false] {
+                        let before = super::selected_flags(mode, top, flags, dynamic, false);
+                        let actual = super::selected_flags(mode, top, flags, dynamic, true);
+                        if !top && mode == Some(1) && matches!(flags, 8 | 24) {
+                            assert_eq!(actual, flags);
+                            assert_ne!(actual, before);
+                        } else {
+                            assert_eq!(actual, before);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
     fn classify_the_recorded_build_after_update_fallback() {
+        assert_eq!(super::build_zone(0x21, 0x01, false), "layer: RT BLAS build fallback");
+        assert_eq!(super::build_zone(0x01, 0x01, false), "layer: RT BLAS build dynamic");
+        assert_eq!(super::build_zone(0, 0, true), "layer: RT BLAS build rehydrate");
+        assert_eq!(super::build_zone(0, 0, false), "layer: RT BLAS build fixed");
         use super::{ALLOW_UPDATE, KINDS, PERFORM_UPDATE, build_kind};
         let update = ALLOW_UPDATE | PERFORM_UPDATE;
         for (top, ask, actual, rehydrate, expected) in [

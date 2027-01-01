@@ -38,6 +38,34 @@ pub enum ShaderError {
     Unsupported { offset: usize, what: &'static str },
 }
 
+use std::sync::atomic::{AtomicU64, Ordering};
+
+pub(crate) static DIRECT_CUBE_BYPASS_HITS: AtomicU64 = AtomicU64::new(0);
+pub(crate) static CUBE_DIRECTION_FALLBACK_HITS: AtomicU64 = AtomicU64::new(0);
+
+/// `(bypassed, fallback)` counts for cube-direction lowering since process start.
+pub fn cube_bypass_counts() -> (u64, u64) {
+    (
+        DIRECT_CUBE_BYPASS_HITS.load(Ordering::Relaxed),
+        CUBE_DIRECTION_FALLBACK_HITS.load(Ordering::Relaxed),
+    )
+}
+
+pub(crate) fn compute_sources(polaris: bool, work: bool) -> Vec<&'static str> {
+    if polaris {
+        OWN_SOURCES
+            .iter()
+            .map(|&(_, text)| text)
+            .chain([include_str!("emit/mesh_emu.rs"), include_str!("emit/bary.rs")])
+            .collect()
+    } else {
+        OWN_SOURCES
+            .iter()
+            .map(|&(path, text)| key_sources::for_shader_work(path, text, work))
+            .collect()
+    }
+}
+
 /// The translator's own sources, by which translations kept on disk tell
 /// whether this translator made them (`jaxe-gpu` `shader_cache`): a
 /// rebuild that changed no file here keeps them (the fork jaxe-amd,
@@ -54,19 +82,13 @@ pub fn sources() -> &'static [&'static str] {
     let work = emit::shader_work();
     // The compatibility backend has its own identity, including every
     // translator source without the native backend's compatibility aliases.
-    if emit::emulate_mesh() {
+    if emit::compatibility() != 0 {
         static POLARIS_SOURCES: std::sync::OnceLock<Vec<&'static str>> = std::sync::OnceLock::new();
-        return POLARIS_SOURCES.get_or_init(|| OWN_SOURCES.iter().map(|&(_, text)| text)
-            .chain([include_str!("emit/mesh_emu.rs"), include_str!("emit/bary.rs")]).collect());
+        return POLARIS_SOURCES.get_or_init(|| compute_sources(true, work));
     }
     static SOURCES: [std::sync::OnceLock<Vec<&'static str>>; 2] =
         [const { std::sync::OnceLock::new() }; 2];
-    SOURCES[usize::from(work)].get_or_init(|| {
-        OWN_SOURCES
-            .iter()
-            .map(|&(path, text)| key_sources::for_shader_work(path, text, work))
-            .collect()
-    })
+    SOURCES[usize::from(work)].get_or_init(|| compute_sources(false, work))
 }
 
 /// The translator's own sources ([`sources`]), by path.
@@ -77,6 +99,7 @@ const PROBE_SOURCES: &[(&str, &str)] = &[
         "emit/bitcode/opt/place.rs",
         include_str!("emit/bitcode/opt/place.rs"),
     ),
+    ("emit/sampler_feedback.rs", include_str!("emit/sampler_feedback.rs")),
     ("emit/probe.rs", include_str!("emit/probe.rs")),
 ];
 
@@ -85,6 +108,7 @@ const OWN_SOURCES: &[(&str, &str)] = &[
     ("dxbc.rs", include_str!("dxbc.rs")),
     ("dxil.rs", include_str!("dxil.rs")),
     ("emit/alike.rs", include_str!("emit/alike.rs")),
+    ("emit/rdna4.rs", include_str!("emit/rdna4.rs")),
     ("emit/bitcode.rs", include_str!("emit/bitcode.rs")),
     (
         "emit/bitcode/fastfp.rs",
@@ -166,6 +190,7 @@ pub const SWITCHES: &[&str] = &[
     "JAXE_SMEM_VEC",
     "JAXE_SPLIT_JOINS",
     "JAXE_COHERENT_VIEWS",
+    "JAXE_CUBE_BYPASS",
     "JAXE_RDNA_FLOAT",
     "JAXE_UNIFORM_LOADS",
     "JAXE_KILLS_GO_ON",
@@ -180,6 +205,7 @@ mod switches_tests {
     const KEYED_PER_PROGRAM: &[&str] = &[
         "JAXE_AMD_LOD_FIX",
         "JAXE_BLOOM_PRECISION",
+        "JAXE_FOCUSED_FLARES",
         "JAXE_FOG_FIX",
         "JAXE_FOG_TILE_BOUNDS",
         "JAXE_GI_REFLECT_FIX",
@@ -187,12 +213,17 @@ mod switches_tests {
         "JAXE_HEAT_HAZE",
         "JAXE_LENS_GHOSTS",
         "JAXE_MASKED_GLARE",
+        "JAXE_MESH_COMPUTE",
         "JAXE_PED_SKINNING_FIX",
         "JAXE_PROBE_OPT",
+        "JAXE_RDNA3_WAXMAN",
+        "JAXE_RDNA4",
         "JAXE_REFLECTION_RULES",
         "JAXE_ROAD_GRADIENTS",
         "JAXE_RX6000_GLASS_OPT",
         "JAXE_RX6000_QUAD_EDGES",
+        "JAXE_SOFT_BLOOM",
+        "JAXE_SOLID_CABLES",
         "JAXE_STARBURST",
         "JAXE_TINTED_GLASS_FIX",
         "JAXE_UNMASKED_GLARE",

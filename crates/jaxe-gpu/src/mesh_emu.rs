@@ -22,7 +22,7 @@ struct Budget {
     fast: bool,
 }
 
-static RDNA1: OnceLock<Budget> = OnceLock::new();
+static MULTIPASS: OnceLock<Budget> = OnceLock::new();
 
 fn budget(mb: u64, fast: bool) -> Budget {
     let output = match mb {
@@ -34,11 +34,44 @@ fn budget(mb: u64, fast: bool) -> Budget {
 }
 
 pub(crate) fn set_rdna1(mb: u64, fast: bool) {
-    let _ = RDNA1.set(budget(mb, fast));
+    let _ = MULTIPASS.set(budget(mb, fast));
+}
+
+/// Reuse the complete multi-pass command layout. A smaller output changes
+/// the slice size, never the number of groups covered by a dispatch.
+pub(crate) fn set_legacy(mb: u64) {
+    let _ = MULTIPASS.set(budget(mb, false));
+}
+
+fn fit_output(mut bytes: u32, room: Option<u64>) -> u32 {
+    // At most a quarter of remaining working space for mesh output. Leave
+    // headroom for descriptors, the optional index buffer and streaming.
+    if let Some(headroom) = room {
+        while bytes > BYTES && u64::from(bytes) * 4 > headroom {
+            bytes /= 2;
+        }
+    }
+    bytes
+}
+
+#[test]
+fn legacy_scratch_respects_pressure_and_covers_a_full_dispatch() {
+    for (mb, spare, expected) in [(4096, 0, 32), (6144, 256, 64), (8192, 512, 128),
+                                  (8192, 1024, 256), (3072, 2048, 64)] {
+        let bytes = fit_output(budget(mb, false).output, Some(spare << 20));
+        assert_eq!(bytes, expected << 20);
+        for stride in (2560..=35840).step_by(512) {
+            let cap = stock_capacity(bytes, stride, 65535);
+            let passes = rx_passes(cap);
+            let slice = if passes > 1 { cap & !3 } else { cap };
+            assert!(slice * passes >= 65535);
+        }
+    }
+    assert_eq!(fit_output(128 << 20, None), 128 << 20);
 }
 
 pub(crate) fn fast_mesh() -> bool {
-    RDNA1.get().is_some_and(|b| b.fast)
+    MULTIPASS.get().is_some_and(|b| b.fast)
 }
 
 // Only allocation pressure is transient. Do not retry device loss or a
@@ -211,11 +244,23 @@ fn wide_mesh_respects_pressure_and_restores_the_original_retry_sequence() {
 
 impl Scratch {
     fn new(h: &Host) -> Result<Option<Self>, ()> {
-        let rdna = RDNA1.get();
+        // A native RDNA3 host runs only the reported program this way. It takes the
+        // exact multi-pass form, which never cuts a draw's groups.
+        let native = budget(8192, false);
+        let rdna = MULTIPASS.get().or_else(|| {
+            (jaxe_shader::emit::mesh_compute_enabled()
+                || crate::pipeline::host::waxman::requested() == Some(jaxe_shader::emit::Waxman::Compute))
+                .then_some(&native)
+        });
         let requested = if rdna.is_some() { 1 } else { chunks() };
         let wide = requested == 2;
         let stock = rdna.map_or(if wide { BYTES * 2 } else { BYTES }, |b| b.output);
-        let larger = rdna.is_some_and(|b| {
+        let adaptive = rdna.is_some() && (jaxe_shader::emit::legacy_gpu()
+            || (jaxe_shader::emit::rdna1() && crate::legacy_gpu::stream()));
+        let stock = if adaptive {
+            fit_output(stock, crate::cardmem::figures().map(|f| f.target().saturating_sub(f.used)))
+        } else { stock };
+        let larger = jaxe_shader::emit::rdna1() && rdna.is_some_and(|b| {
             std::env::var("JAXE_RDNA1_WIDE_MESH").as_deref() == Ok("1")
                 && !crate::barriers::legacy::enabled()
                 && wide_allowed(*b, crate::cardmem::auto::level(),

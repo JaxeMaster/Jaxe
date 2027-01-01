@@ -22,6 +22,7 @@
 //! gives the interface first (the layer reports no such mode).
 
 use std::sync::atomic::{AtomicU32, Ordering};
+pub mod replay;
 use std::sync::{Mutex, OnceLock};
 
 use windows::Win32::Foundation::RECT;

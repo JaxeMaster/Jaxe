@@ -10,6 +10,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use crate::console_insn::{bmi, legacy};
 use crate::{DLL_PROCESS_DETACH, LoadedImage};
 
 const DLL_THREAD_ATTACH: u32 = 2;
@@ -30,17 +31,37 @@ fn images() -> std::sync::MutexGuard<'static, Vec<Mapped>> {
     IMAGES.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-pub(crate) fn mapped(image: &LoadedImage) {
+/// Only execution installs the exception handler. Include modules already
+/// mapped for binding, and track later DLLs under the same lock.
+pub(crate) fn enable_legacy_bmi(missing: bmi::Missing) {
+    if !missing.bmi1 && !missing.bmi2 && !legacy::selected() {
+        return;
+    }
+    tracing::info!(?missing, "legacy BMI fallback for title images only");
+    let images = images();
+    bmi::activate(missing);
+    for m in images.iter() {
+        bmi::mapped(m.image.base());
+    }
+}
+
+pub(crate) fn mapped(image: &LoadedImage) -> anyhow::Result<()> {
     // SAFETY: reads our own static, so the linker keeps it (and its section).
     unsafe { std::ptr::from_ref(&ON_THREAD).read_volatile() };
     let image = Arc::new(image.clone());
     let mut images = images();
     images.retain(|m| m.image.base() != image.base());
+    anyhow::ensure!(
+        !legacy::selected() || images.len() < bmi::MAX_IMAGES,
+        "too many mapped images for legacy AVX compatibility"
+    );
+    bmi::mapped(image.base());
     images.push(Mapped {
         image,
         attached: false,
         quiet: false,
     });
+    Ok(())
 }
 
 /// Its `DLL_PROCESS_ATTACH` is done. The list keeps attach order, which is
@@ -215,7 +236,10 @@ fn end_other_threads(keep: &[u32]) {
 }
 
 pub(crate) fn unmapped(base: usize) {
-    images().retain(|m| m.image.base() != base);
+    let mut images = images();
+    bmi::unmapped(base);
+    legacy::unmapped(base);
+    images.retain(|m| m.image.base() != base);
 }
 
 /// `DisableThreadLibraryCalls` for a title image; `None` if `base` is not

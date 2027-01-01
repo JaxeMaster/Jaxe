@@ -137,7 +137,7 @@ pub(super) fn buffers(
         }
         let gpu = shadow.gpu(address);
         let windows = if out {
-            trace::windows(address, gpu, len)
+            trace::windows(gpu, len)
         } else {
             Vec::new()
         };

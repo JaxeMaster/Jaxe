@@ -7,6 +7,8 @@ mod advisor;
 mod agility;
 mod census;
 mod copyback;
+mod fast_sim;
+mod fog;
 mod heap_events;
 mod hooks;
 mod inspect;
@@ -20,6 +22,7 @@ mod phase_order;
 mod pieces;
 mod rain;
 mod run;
+mod script_fixes;
 mod shader;
 mod subrender;
 mod texture_api;
@@ -67,6 +70,24 @@ struct Cli {
 enum Command {
     /// Report CPU-visible VRAM and D3D12 upload support for the selected GPU.
     GpuProbe,
+    /// Replay one local BC1 dispatch capture on D3D12 and compare its output.
+    ReplayBc1 { file: PathBuf },
+    /// Replay one local screen lighting dispatch and compare the pre-HUD pixels.
+    ReplayLight {
+        file: PathBuf,
+        /// Run the native depth restoration draw before the lighting dispatch.
+        #[arg(long)]
+        restore_depth: bool,
+    },
+    /// Rebuild the recorded frame composition on D3D12 and compare every output.
+    ReplayFrame {
+        file: PathBuf,
+        /// Inspect an output pixel at each command, formatted as x,y.
+        #[arg(long)]
+        pixel: Option<String>,
+    },
+    /// Report usable CPU features without opening or starting a title.
+    CpuProbe,
     /// Snapshot verified translated shaders for memory-mapped cache reads.
     PackShaders,
     /// Activate a complete extracted replacement folder for the next launch.
@@ -113,6 +134,17 @@ enum Command {
         #[arg(long)]
         disasm: bool,
     },
+    /// Emit a diagnostic pixel shader for one sample into a new DXIL file.
+    FeedbackShader {
+        input: PathBuf,
+        output: PathBuf,
+        #[arg(long)]
+        instruction: usize,
+        #[arg(long)]
+        texture: u32,
+        #[arg(long)]
+        feedback: u32,
+    },
     /// Run every shader found (containers, SGD5 files) through the
     /// translator and report what it cannot handle yet.
     Translate {
@@ -143,6 +175,9 @@ enum Command {
         /// Actually start the title. Without it, stop after binding.
         #[arg(long)]
         execute: bool,
+        /// The launcher verified VISE in bin for this Windows RADV launch.
+        #[arg(long, hide = true, requires = "execute")]
+        radv_vise: bool,
         /// Console profile. PS5 Pro selects the game's graphics preset on Series X hardware.
         #[arg(long, value_enum, default_value_t = Console::SeriesX)]
         console: Console,
@@ -247,6 +282,43 @@ impl Console {
     }
 }
 
+// Set process defaults before the first shader key or renderer option is
+// read. The shader cache must see exactly the value the translator sees.
+// Keep explicit settings (including "0") and all device eligibility checks.
+fn launch_defaults(command: &Command) {
+    let play = matches!(command, Command::Run { execute: true, .. });
+    if !play && !matches!(command, Command::Precompile | Command::Translate { .. }) {
+        return;
+    }
+    let default = |name: &str, value: &str| {
+        if std::env::var_os(name).is_none() {
+            // SAFETY: Windows supports updating this process's environment.
+            // No title, renderer or shader workers have started yet.
+            unsafe { std::env::set_var(name, value) };
+        }
+    };
+    default("JAXE_SMEM_VEC", "1");
+    if play {
+        // JAXE_NATIVE_BINDINGS inherits the native group. An explicit
+        // group opt-out must also turn off bindings unless overridden.
+        for key in [
+            "JAXE_NATIVE_TRIALS",
+            "JAXE_NATIVE_SLOTS",
+            "JAXE_NATIVE_DYNAMIC",
+            "JAXE_NATIVE_FIXED",
+            "JAXE_PIECES_DIRECT",
+            "JAXE_PIECES_QUEUE",
+            "JAXE_FED_HEAP_HIGH",
+            "JAXE_BATCH_SIGNALS",
+            "JAXE_GROUP_BARRIER_LISTS",
+            "JAXE_RECENT_PIPELINES",
+        ] {
+            default(key, "1");
+        }
+        default("JAXE_FAST_SIM", "jobs");
+    }
+}
+
 fn main() -> Result<()> {
     jaxe_core::logging::init();
     // Before any library or thread of ours takes the low 4 GiB: the title's
@@ -255,6 +327,7 @@ fn main() -> Result<()> {
     jaxe_tracy::thread_name("jaxe-main");
     jaxe_tracy::wait_for_profiler();
     let cli = Cli::parse();
+    launch_defaults(&cli.command);
     jaxe_core::i18n::initialize(cli.lang.as_deref());
     // Offline commands have no mapped title. Play uses the result of the actual
     // reflection setup instead, including F10 changes made since launcher preview.
@@ -267,6 +340,50 @@ fn main() -> Result<()> {
     }
     match cli.command {
         Command::GpuProbe => Ok(jaxe_gpu::rebar::probe()?),
+        Command::ReplayFrame { file, pixel } => {
+            let at = pixel
+                .as_deref()
+                .map(|s| -> Result<[u32; 2]> {
+                    let (x, y) = s.split_once(',').ok_or_else(|| anyhow::anyhow!("expected x,y"))?;
+                    Ok([x.parse()?, y.parse()?])
+                })
+                .transpose()?;
+            for line in jaxe_gpu::planes::replay::run(&file, at).map_err(anyhow::Error::msg)? {
+                println!("{line}");
+            }
+            Ok(())
+        }
+        Command::ReplayLight { file, restore_depth } => {
+            let count = if restore_depth {
+                jaxe_gpu::replay_depth(&file)?
+            } else {
+                jaxe_gpu::replay_light(&file)?
+            };
+            println!("Screen lighting matched {count} pixels");
+            Ok(())
+        }
+        Command::ReplayBc1 { file } => {
+            let blocks = jaxe_gpu::gpu_decode::replay_file(&file).map_err(anyhow::Error::msg)?;
+            println!("BC1 replay matched {blocks} blocks");
+            Ok(())
+        }
+        Command::CpuProbe => {
+            // Use runtime detection, including OS vector state. This is an
+            // inventory, not authorization to run unsupported instructions.
+            #[cfg(target_arch = "x86_64")]
+            {
+                macro_rules! report {
+                    ($($feature:tt),+) => {
+                        $(println!("{}={}", $feature, std::is_x86_feature_detected!($feature));)+
+                    };
+                }
+                report!("sse4.2", "popcnt", "avx", "avx2", "fma", "f16c", "bmi1", "bmi2", "lzcnt");
+            }
+            #[cfg(not(target_arch = "x86_64"))]
+            println!("x86_64=false");
+            println!("title_compatibility=unverified");
+            Ok(())
+        }
         Command::Inspect {
             file,
             imports,
@@ -283,6 +400,33 @@ fn main() -> Result<()> {
             verbose,
             disasm,
         } => shader::run(paths, verbose || disasm, disasm),
+        Command::FeedbackShader {
+            input,
+            output,
+            instruction,
+            texture,
+            feedback,
+        } => {
+            use jaxe_shader::emit::{
+                SamplerFeedback, translate_with_sampler_feedback, validator::Validator,
+            };
+            use std::io::Write;
+            let source = std::fs::read(input)?;
+            let target = SamplerFeedback {
+                instruction,
+                texture_descriptor: texture,
+                descriptor: feedback,
+            };
+            let mut probe = translate_with_sampler_feedback(&source, target)
+                .map_err(|e| anyhow::anyhow!("{e:?}"))?;
+            let mut validator = Validator::load(Validator::default_path().as_deref())
+                .map_err(anyhow::Error::msg)?;
+            validator
+                .validate(&mut probe.dxil)
+                .map_err(anyhow::Error::msg)?;
+            std::fs::File::create_new(output)?.write_all(&probe.dxil)?;
+            Ok(())
+        }
         Command::Translate {
             paths,
             validate,
@@ -302,6 +446,7 @@ fn main() -> Result<()> {
             unimplemented,
             strict,
             execute,
+            radv_vise,
             console,
             stream_budget,
             card_budget,
@@ -321,6 +466,9 @@ fn main() -> Result<()> {
             };
             if execute {
                 jaxe_gpu::session::boot("start");
+                if radv_vise {
+                    mods::load_radv_vise();
+                }
                 advisor::check();
                 mods::load_mfg();
                 mods::load_mods();

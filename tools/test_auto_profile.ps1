@@ -1,10 +1,10 @@
 # Run the actual first-start block, Detect button and launch resolver against synthetic hardware.
-param([string]$Launcher = "$PSScriptRoot\..\release\jaxe.ps1", [switch]$Wpf, [switch]$Upgrade, [switch]$Polaris, [switch]$Rdna1)
+param([string]$Launcher = "$PSScriptRoot\..\release\jaxe.ps1", [switch]$Wpf, [switch]$Advice, [switch]$Upgrade, [switch]$Polaris, [switch]$Rdna1)
 $ErrorActionPreference = 'Stop'
 $source = & "$PSScriptRoot\Export-Launcher.ps1" -Launcher $Launcher
 $source = $source.Replace('[System.Windows.Forms.Screen]::PrimaryScreen.Bounds', '$script:screen')
 # Run in a fresh STA process. Exercise real controls in a disposable, offline launcher.
-if ($Wpf) {
+if ($Wpf -or $Advice) {
     $fixture = Join-Path $env:TEMP ('jaxe-profile-ui-' + [guid]::NewGuid().ToString('N'))
     $oldLocal = $env:LOCALAPPDATA
     try {
@@ -35,18 +35,225 @@ if ($Wpf) {
         . "$fixture\launcher.ps1"
         $script:gameTimer.Stop()
         $script:padTimer.Stop()
+        if ($Advice) {
+            $system = @{ Build=26100; Windows='Windows'; Boot='UEFI' }
+            function Set-TestAdapter($gpu, $mb, $pci, $kind='discrete') {
+                $probe = ConvertFrom-GpuProbe "JAXE_DXGI`t$kind`t$pci`t$mb`tunknown`t$gpu`n" ''
+                Set-RebarStatus $probe $system
+            }
+            function Assert-AdviceKeys([string]$keys) {
+                $actual = @($script:adviceItems | ForEach-Object Key) -join ','
+                if ($actual -ne $keys) { throw "Expected [$keys] for $($barChip.Tag.Gpu), got [$actual]" }
+            }
+            function Click-Advice($button) {
+                $button.RaiseEvent([Windows.RoutedEventArgs]::new([Windows.Controls.Primitives.ButtonBase]::ClickEvent))
+            }
+            $s.ProfileRules = 'Updated'
+            $s.StreamBudget = '6000 MB'
+            Set-Val ProfileRules
+            Set-Val StreamBudget
+            Set-TestAdapter 'NVIDIA GeForce GTX 1050 Ti' 4096 '10DE:1C82'
+            $before = Get-Launch $hw $s -ForGame
+            if (($before.Cmd -join ' ') -notmatch '--stream-budget 6000') { throw 'Fixture did not emit the fixed budget' }
+            if (!$advicePanel -or $advicePanel.Visibility -ne 'Visible') { throw 'Play did not flag 6000 MB on a 4 GB card' }
+            Assert-AdviceKeys StreamBudget
+            Select-Page $pGr.Index
+            $row = $script:uiRows.StreamBudget
+            $icon = $row.Border.FindName('Advice')
+            if ($icon.Visibility -ne 'Visible' -or !$icon.ToolTip) { throw 'Lazy row lost its warning' }
+            Click-Advice $adviceToggle
+            if ($adviceDetails.Visibility -ne 'Visible') { throw 'Review button did not expand' }
+            Click-Advice $adviceHide
+            Assert-AdviceKeys ''
+            if ($icon.Visibility -ne 'Collapsed' -or !$s.AdviceDismissed) { throw 'Dismiss left a warning visible' }
+            $s = Load-Settings
+            Show-Tier -FromEdit
+            Assert-AdviceKeys ''
+            if (((Get-Launch $hw $s -ForGame).Cmd -join ' ') -ne ($before.Cmd -join ' ')) { throw 'Dismiss changed command' }
+            Save-ProfileSlot 1
+            if ((Get-ProfileSlots).Slot1.Settings.AdviceDismissed) { throw 'Dismissal leaked to saved slot' }
+            $row.Ctl.SelectedItem = $row.Ctl.Items | Where-Object Tag -eq '5500 MB'
+            Assert-AdviceKeys StreamBudget
+            Click-Advice $script:adviceItems[0].Button
+            $s = Load-Settings
+            $after = Get-Launch $hw $s -ForGame
+            if ($s.StreamBudget -ne 'Auto' -or $after.Cmd -contains '--stream-budget' -or
+                (Get-Val $row.Ctl) -ne 'Auto') { throw 'Apply failed to remove the override across restart' }
+            Assert-AdviceKeys ''
+            'PASS fixed pool, lazy marker, dismissal, reload, edit, button, command and control'
+            function Set-TestPick($key, $value) {
+                $s[$key] = $value
+                Set-Val $key
+                Show-Tier -FromEdit
+            }
+            Set-TestPick Console 'Series X'
+            Set-TestPick StreamBudget '3200 MB'
+            Assert-AdviceKeys ''
+            Set-TestPick StreamBudget Auto
+            Set-TestPick Console Profile
+            Set-TestPick D_texture_streaming_quality high
+            Set-TestPick MemoryManagement Off
+            Set-TestPick Resolution 4K
+            Set-TestPick FrameGen 'FSR 2x'
+            Set-TestPick Taa Off
+            Set-TestPick StreamBudget '6000 MB'
+            $all = 'StreamBudget,D_texture_streaming_quality,Resolution,FrameGen,Taa'
+            foreach ($case in @(
+                @('Intel(R) Arc(TM) A380 Graphics',6144,'8086:56A5'),
+                @('NVIDIA GeForce RTX 3050 Laptop GPU',4096,'10DE:25A2'),
+                @('AMD Radeon RX 5600 XT',6144,'1002:731F'),
+                @('Radeon RX 580 Series',4096,'1002:67DF'),
+                @('Unknown discrete GPU',4096,'ABCD:1234')
+            )) {
+                Set-TestAdapter @case
+                Assert-AdviceKeys $all
+            }
+            $stale = $script:adviceItems[0].Button
+            Set-TestAdapter 'AMD Radeon RX 7600' 8176 '1002:7480'
+            Assert-AdviceKeys 'MemoryManagement,D_texture_streaming_quality,Resolution,Taa'
+            Click-Advice $stale
+            if ($s.StreamBudget -ne '6000 MB') { throw 'Stale suggestion changed an unrelated adapter' }
+            Set-TestAdapter 'Intel(R) Arc(TM) B580 Graphics' 12288 '8086:E20B'
+            Assert-AdviceKeys Taa
+            Set-TestAdapter 'AMD Radeon RX 9070 XT' 16320 '1002:7550'
+            Assert-AdviceKeys Taa
+            Set-TestAdapter 'NVIDIA GeForce RTX 4080' 16384 '10DE:2704'
+            Assert-AdviceKeys Taa
+            Set-TestAdapter 'Intel(R) Iris(R) Xe Graphics' 128 '8086:9A49' uma
+            Assert-AdviceKeys 'D_texture_streaming_quality,Taa'
+            if ($adviceToggle.Label.Text -match 'VRAM') { throw 'Shared memory counted as dedicated' }
+            foreach ($kind in 'remote','software','unknown') {
+                Set-TestAdapter 'Unknown' 1024 '1234:ABCD' $kind
+                Assert-AdviceKeys Taa
+            }
+            Set-RebarStatus $null $system
+            Assert-AdviceKeys Taa
+            Set-TestAdapter 'Intel(R) Arc(TM) A380 Graphics' 6144 '8086:56A5'
+            Assert-AdviceKeys $all
+            Click-Advice $adviceToggle
+            foreach ($lang in $LangShow.Keys) {
+                if ($lang -eq 'English') { continue }
+                Initialize-LauncherLanguage $lang
+                $table = $script:i18n[$lang]
+                foreach ($id in 'title','apply','hide','all','pool','manage','texture','shared','size','fg','cap','taa','sample','over') {
+                    if (!$table["advice.$id"]) { throw "Missing $id in $lang" }
+                }
+                $null = $table['advice.sample'] -f 6,4900,4400
+                $s.Language = $lang
+                Show-Tier -FromEdit
+                if (!$adviceToggle.Label.Text.StartsWith(($table['advice.title'] -f 5))) { throw "Stale language in $lang" }
+            }
+            $s.Language = 'English'
+            Show-Tier -FromEdit
+            Click-Advice $script:adviceItems[0].Button
+            if ($s.StreamBudget -ne 'Auto' -or $s.MemoryManagement -ne 'Auto' -or $s.Resolution -ne '4K' -or
+                $s.Taa -ne 'Off') { throw 'Streaming fix must change just the pool and its required Auto policy' }
+            Select-Page $pDe.Index
+            $s.DrawDistance = '75%'
+            Set-Val DrawDistance
+            Click-Advice $adviceAll
+            Assert-AdviceKeys ''
+            $s = Load-Settings
+            $launch = Get-Launch $hw $s -ForGame
+            if ($launch.Env.JAXE_MEMORY_AUTO -ne 1 -or $launch.Game.resolution -ne '1920x1080' -or
+                $launch.Game.texture_streaming_quality -ne 'low' -or $launch.Game.frame_gen -ne 'off' -or
+                $s.DrawDistance -ne '75%' -or $s.Taa -ne 'Default') { throw 'Apply all did not reach the launch' }
+            $TitleId = 'synthetic'
+            Set-GameSettings $launch.Game
+            $iniText = [IO.File]::ReadAllText("$DataRoot\$TitleId\settings.ini")
+            foreach ($line in 'resolution = 1920x1080','texture_streaming_quality = low','frame_gen = off') {
+                if (!$iniText.Contains($line)) { throw "Missing $line in game settings" }
+            }
+            Set-TestPick FrameRate '30 game, 60 shown'
+            Assert-AdviceKeys FrameRate
+            Click-Advice $script:adviceItems[0].Button
+            if ($s.FrameRate -ne '30' -or (Get-Launch $hw $s).Env.JAXE_XESS_FG) { throw 'Implicit generation still active' }
+            Set-TestPick FrameGen 'XeSS 3x (OptiScaler)'
+            Set-TestPick AmdNrFgMode 'XeFG 3x'
+            Assert-AdviceKeys FrameGen
+            Click-Advice $script:adviceItems[0].Button
+            if ($s.AmdNrFgMode -ne 'Off' -or (Get-Launch $hw $s).Env.JAXE_XESS_FG) { throw 'Linked generation still active' }
+            Set-TestPick StreamBudget '6000 MB'
+            $xt.Text = 'JAXE_STREAM_FLOOR_MB=4800'
+            Read-Form
+            Show-Tier
+            Assert-AdviceKeys ''
+            Set-TestPick StreamBudget Auto
+            Set-TestPick MemoryManagement Off
+            $xt.Text = 'JAXE_MEMORY_AUTO=1'
+            Read-Form
+            Show-Tier
+            Assert-AdviceKeys ''
+            'PASS mixed adapters, device tiers, shared memory, failure, conflicts, linked settings and emitted game file'
+
+            $log = "$fixture\logs\run-20260101-120000.log.err"
+            $meta = "$fixture\logs\settings-20260101-120000.txt"
+            [IO.File]::WriteAllText($meta,'release=unknown mode=play startedUtc=2026-01-01T12:00:00Z')
+            $prefix = '2026-01-01T12:'
+            $sample = 'Z  INFO jaxe_gpu::hostmem: the layer''s memory on the host device, MB: the card''s own memory in use '
+            $lines = @(
+                "$($prefix)00:01Z  INFO jaxe_gpu::cardmem::auto: automatic memory profile (0 inactive) size=6 bytes=6442450944 policy_bytes=6442450944 discrete=true adaptive=true",
+                "$($prefix)00:02$($sample)6300 of a budget of 4000,",
+                "$($prefix)00:03Z  INFO jaxe_gpu::session: boot stage=first_scene elapsed_ms=3000",
+                "$($prefix)00:10Z  INFO jaxe_gpu::host: 60.0 fps, test, 8000 draws/frame",
+                "$($prefix)00:15$($sample)5100 of a budget of 5000,",
+                "$($prefix)01:15$($sample)4900 of a budget of 4400,"
+            )
+            [IO.File]::WriteAllLines($log,$lines)
+            $last = Get-LastSession $fixture
+            Set-LastSessionCard $last
+            if (!$last.RepeatedOver -or $last.Vram.Used -ne 4900 -or $last.Vram.Budget -ne 4400 -or
+                $uiLsCard.Child.Children[1].Text -notmatch '4900.*4400' -or $sessionTip.Text -notmatch 'Repeated VRAM') {
+                throw 'Missing repeated pressure or paired historical budget'
+            }
+            $recovery = @($lines[0..4]) + "$($prefix)00:45$($sample)3500 of a budget of 5000," + $lines[5]
+            [IO.File]::WriteAllLines($log,$recovery)
+            if ((Get-LastSession $fixture).RepeatedOver) { throw 'Recovery did not break the pressure sequence' }
+            [IO.File]::WriteAllLines($log,($lines -replace 'policy_bytes=6442450944','policy_bytes=4294967296'))
+            if ((Get-LastSession $fixture).Vram) { throw 'Simulated capacity counted as real hardware' }
+            foreach ($bad in '3500 of a budget of 5000,','5100 of a budget of 0,','bad sample') {
+                $lines[4] = "$($prefix)00:15$sample$bad"
+                [IO.File]::WriteAllLines($log,$lines)
+                if ((Get-LastSession $fixture).RepeatedOver) { throw 'One spike triggered pressure warning' }
+            }
+            [IO.File]::WriteAllLines($log,($lines -replace 'discrete=true','discrete=false'))
+            if ((Get-LastSession $fixture).Vram) { throw 'Shared GPU history shown as VRAM' }
+            [IO.File]::WriteAllLines($log,$lines)
+            [IO.File]::WriteAllText($meta,'release=unknown mode=benchmark startedUtc=2026-01-01T12:00:00Z')
+            $last = Get-LastSession $fixture
+            Set-LastSessionCard $last
+            if ($last.Vram -or $uiLsCard.Child.Children[1].Children[1].Text -ne '60 fps') { throw 'Benchmark or stale history leaked' }
+            'PASS measured memory, irregular samples, spike, missing data, shared GPU and non-Play controls'
+            return
+        }
+        function Assert-Inspector($key, $expected) {
+            # Use the same row event as a player. Selection changes must refresh the
+            # current inspector without needing a second mouse enter.
+            if ($script:uiDescKey -ne $key) {
+                $row = $script:uiRows[$key]
+                $enter = [Windows.Input.MouseEventArgs]::new([Windows.Input.Mouse]::PrimaryDevice, 0)
+                $enter.RoutedEvent = [Windows.Input.Mouse]::MouseEnterEvent
+                $row.Border.RaiseEvent($enter)
+            }
+            $cards = $uiInspBody.Children[2].Children
+            $now = $cards[0].Child.Children[1].Text
+            $base = $cards[1].Child.Children[1].Text
+            if ($script:uiDescKey -ne $key -or $now -cne $expected -or $base -cne (TL 'opt.Profile' 'Profile')) {
+                throw "$key inspector showed '$now' / '$base', expected '$expected' with Profile as the default"
+            }
+        }
         if ($Rdna1) {
             $card = $script:uiProfCards | Where-Object Tag -eq 'RX 5000'
             $other = $script:uiProfCards | Where-Object Tag -eq 'Other'
             $launch = Get-Launch $hw $s -ForGame
-            if (!$card.IsChecked -or $card.NameTb.Text -ne 'RX 5000' -or
+            if (!$card.IsChecked -or $card.NameTb.Text -ne 'RX 5600 XT' -or
                 $card.HardwareBadge.Visibility -ne 'Visible' -or $card.Visibility -ne 'Visible' -or
                 $other.Visibility -ne 'Collapsed' -or $launch.Cmd[1] -ne 'series-s' -or
                 $launch.Env.JAXE_GPU_PROFILE_SHOWN -ne 'RX 5000') { throw 'RX 5000 Auto card was not selected' }
             $s.Extra = 'JAXE_RDNA1_AUTO=0'
             Show-Tier -FromEdit
-            if ($card.IsChecked -or !$other.IsChecked -or $other.Visibility -ne 'Visible' -or
-                $s.Profile -ne 'Auto') { throw 'RX 5000 opt-out still shows the tuned profile' }
+            if ($card.IsChecked -or $other.IsChecked -or $other.Visibility -ne 'Collapsed' -or
+                $s.Profile -ne 'Auto' -or (Get-Launch $hw $s).GpuProfile -ne 'Other') { throw 'RX 5000 opt-out still shows the tuned profile' }
             $s.Extra = ''
             Show-Tier -FromEdit
             if (!$card.IsChecked -or $other.Visibility -ne 'Collapsed') { throw 'RX 5000 Auto was not restored' }
@@ -66,19 +273,19 @@ if ($Wpf) {
             return
         }
         if ($Polaris) {
-            $card = $script:uiProfCards | Where-Object Tag -eq 'Other'
+            $card = $script:uiProfCards | Where-Object Tag -eq 'Auto'
             $launch = Get-Launch $hw $s -ForGame
-            if (!$card.IsChecked -or $card.NameTb.Text -ne 'RX 400/500' -or
+            if (!$card.IsChecked -or $card.NameTb.Text -ne 'RX 580 2048SP' -or
                 $card.HardwareBadge.Visibility -ne 'Visible' -or $card.DescTb.Text -notmatch 'Polaris' -or
                 $launch.Env.JAXE_POLARIS_AUTO -ne '1' -or $launch.Cmd[1] -ne 'series-s' -or
                 $launch.Game.resolution -ne '1920x1080' -or $launch.Game.upscaler_mode -ne 'performance') {
                 throw "Polaris Auto card was not selected ($($card.NameTb.Text), $($hw.Gen), $($s.Profile))"
             }
-            $hw.Gpu = 'AMD Radeon RX 9070 XT'
-            $hw.Gen = 'RDNA4'
-            Update-ProfCardTexts
+            $result = @{Gpu='AMD Radeon RX 9070 XT'; Kind='discrete'; DedicatedMB=16384; Pci='1002:7550'}
+            Set-RebarStatus $result @{Build=26100; Windows='Windows'; Boot='UEFI'}
             $native = Get-Launch $hw $s -ForGame
-            if ($card.NameTb.Text -eq 'RX 400/500' -or $card.HardwareBadge.Visibility -eq 'Visible' -or
+            if ($card.Visibility -ne 'Collapsed' -or $card.HardwareBadge.Visibility -eq 'Visible' -or
+                $native.GpuProfile -ne 'RX 9000' -or
                 $native.Env.Contains('JAXE_POLARIS_AUTO') -or $native.Cmd[1] -ne 'series-x' -or
                 $native.Game.upscaler_mode -eq 'performance') { throw 'Polaris remained after adapter change' }
             'Polaris WPF Auto, badge and return to RDNA4 passed'
@@ -200,8 +407,48 @@ if ($Wpf) {
             return
         }
         if ($s.ProfileRules -ne 'Classic') { throw 'New setups must start on Classic' }
+        Select-Page $pDe.Index
+        Assert-Inspector D_particle_quality 'Game default'
+        Assert-Inspector D_upscaler_sharpening '100%'
+        Assert-Inspector D_screen_lighting 'Off'
+        $s.AutoHideHelp = 'On'
+        Show-Tier -FromEdit
+        Assert-Inspector D_directional_shadow_quality 'Medium'
+        $tip = $script:uiRows.D_directional_shadow_quality.Border.ToolTip
+        if ($tip.Content.Text -notlike '*Profile*Medium*') { throw 'Profile value missing from hidden sidebar tooltip' }
+        $shadows = $boxes.D_directional_shadow_quality
+        $shadows.SelectedItem = $shadows.Items | Where-Object Tag -eq 'high'
+        Assert-Inspector D_directional_shadow_quality 'high'
+        if ($tip.Content.Text -like '*Medium*') { throw 'Stale Profile tooltip on manual setting' }
+        $s.AutoHideHelp = 'Off'
+        Show-Tier -FromEdit
+        $uiInspBody.Children[3].RaiseEvent([Windows.RoutedEventArgs]::new($click))
+        Assert-Inspector D_directional_shadow_quality 'Medium'
+        $saved = Load-Settings
+        if ($saved.D_directional_shadow_quality -ne 'Profile' -or $shadows.SelectedItem.Tag -ne 'Profile' -or
+            (Get-Launch $hw $saved -ForGame).Game.directional_shadow_quality -ne 'medium') {
+            throw 'The inspector must keep the automatic choice after a reset and reload'
+        }
+        'PASS Profile values in the sidebar, manual override and reset'
+        $sim = $boxes.FastSimulation
+        if (!$sim -or $sim.Items.Count -ne 4 -or $s.FastSimulation -ne 'Work batches') { throw 'Missing Fast simulation choices or wrong default' }
+        foreach ($mode in 'Work batches','Background updates','Combined','Off') {
+            $sim.SelectedItem = $sim.Items | Where-Object Tag -eq $mode
+            Read-Form
+            Save-Settings $s
+            $saved = Load-Settings
+            $launch = Get-Launch $hw $saved -ForGame
+            $expected = @{'Work batches'='jobs';'Background updates'='background';Combined='1';Off='0'}[$mode]
+            if ($saved.FastSimulation -ne $mode -or $launch.Env.JAXE_FAST_SIM -ne $expected) {
+                throw "Fast simulation lost $mode on restart"
+            }
+        }
+        'PASS Fast simulation selection, restart and reset'
         Select-Page $pGr.Index
         $consoleBox = $boxes.Console
+        Assert-Inspector Console 'Series X'
+        Assert-Inspector FrameRate '60 fps'
+        Assert-Inspector Resolution 'Game default'
         $pro = @($consoleBox.Items | Where-Object { $_.Tag -eq 'PS5 Pro' })
         if ($pro.Count -ne 1) { throw 'Missing PS5 Pro console choice' }
         $consoleBox.SelectedItem = $pro[0]
@@ -219,6 +466,7 @@ if ($Wpf) {
         'PASS PS5 Pro selection, restart and reset'
         $boxes.ProfileRules.SelectedIndex = 1
         if ($s.ProfileRules -ne 'Updated') { throw 'Fresh setup could not opt into Updated' }
+        Assert-Inspector Resolution '1440p'
         foreach ($fps in $tuneBox.Items) {
             $s.FrameRate = "$fps"; Set-Val FrameRate; Read-Form
             if ($s.FrameRate -ne "$fps" -or !$LinkedRate.Contains("$fps")) { throw "Tune target $fps became $($s.FrameRate)" }
@@ -228,7 +476,10 @@ if ($Wpf) {
         foreach ($lang in $LangShow.Keys) {
             Initialize-LauncherLanguage $lang
             if ($lang -eq 'English') { continue }
-            foreach ($key in 'ui.profLowNote','ui.smallCard','ui.seriesSNoFg','ui.profileReset','lbl.ProfileRules','help.ProfileRules','opt.Classic','opt.Updated','ui.confirmDetect',
+            foreach ($key in 'ui.gameDefault','ui.guardReported','ui.spatialOnly','ui.motionOnly','ui.now','ui.default','ui.tipProfile',
+                'ui.gpuSeries','ui.gpuDetected','ui.gpuIdentified','ui.genericActive','lbl.GenericProfile','help.GenericProfile','play.prof.Auto','play.prof.Other',
+                'ui.profLowNote','ui.smallCard','ui.seriesSNoFg','ui.profileReset','lbl.ProfileRules','help.ProfileRules','opt.Classic','opt.Updated','ui.confirmDetect',
+                'sec.Legacy hardware and low memory','lbl.SupportPack','lbl.PackStorage','lbl.PackTextures','lbl.PackRam','lbl.PackApu','lbl.PackDsp','help.SupportPack','help.PackStorage','help.PackTextures','help.PackRam','help.PackApu','help.PackDsp','pack.requested','pack.skipped','pack.autoBadge','pack.ramBadge','opt.Custom',
                 'lbl.ShaderOptimizer','help.ShaderOptimizer','opt.Original','opt.Combined','probe.newest','probe.override','fix.nvidiaMesh.title','fix.nvidiaMesh.desc','ui.fixAuto','ui.fixDisable') {
                 if (!$script:i18n[$lang][$key]) { throw "Missing $key in $lang" }
             }
@@ -238,6 +489,7 @@ if ($Wpf) {
         $before = [IO.File]::ReadAllText($Ini)
         $record = ConvertFrom-GpuProbe ("JAXE_DXGI`tdiscrete`t1002:1234`t6144`tno`tAMD Radeon RX 6000")
         Set-RebarStatus $record @{Build=26100; Windows='Windows'; Boot='UEFI'}
+        Assert-Inspector D_texture_streaming_quality 'Low'
         $badge = @($uiProfCards | Where-Object {$_.HardwareBadge.Visibility -eq 'Visible'})
         if ($boxes.AmdNrQuickNr.Items.Count -ne 2 -or $s.FrameRate -ne '45' -or
             $hw.VramGB -ne 6 -or $hw.Gen -ne 'RDNA2' -or $hwT2.Text -ne $hw.Gpu -or
@@ -305,14 +557,27 @@ if ($Wpf) {
         $saved = Load-Settings
         if ($mesh.Reset.Visibility -ne 'Visible' -or
             (Get-Launch $hw $saved -ForGame).Env.JAXE_NVIDIA_MESH_GUARD -ne '0') { throw 'Lost NVIDIA opt-out after restart' }
-        ($uiProfCards | Where-Object Tag -eq 'RX 7000').IsChecked = $true
-        if ($mesh.Apply.Visibility -ne 'Collapsed' -or $mesh.Reset.Visibility -ne 'Visible' -or
-            (Get-Launch $hw $s).Env.Contains('JAXE_NVIDIA_MESH_GUARD')) { throw 'NVIDIA fix leaked into RX profile' }
-        ($uiProfCards | Where-Object Tag -eq 'Other').IsChecked = $true
-        if ((Get-Launch $hw $s).Env.JAXE_NVIDIA_MESH_GUARD -ne '0') { throw 'Other lost the saved opt-out' }
+        $other = $uiProfCards | Where-Object Tag -eq 'Other'
+        $detected = $uiProfCards | Where-Object Tag -eq 'Auto'
+        if ($other.Visibility -ne 'Collapsed' -or !$detected.IsChecked -or !$detected.IsEnabled -or
+            $detected.NameTb.Text -ne 'GTX 1660 SUPER' -or $detected.HardwareBadge.Visibility -ne 'Visible' -or
+            $resetHint.Text -notlike '*GTX 1660 SUPER*GTX 16 Series*') { throw 'Missing NVIDIA identification' }
+        [void]$detected.ApplyTemplate()
+        $highlight = $detected.Template.FindName('Sel',$detected)
+        if ($highlight.Opacity -ne 1 -or $highlight.BorderBrush -ne (Sty 'GoodBrush') -or
+            $highlight.Background -ne (Sty 'GoodSoftBrush')) { throw 'Detected GPU is not highlighted in green' }
+        $s.Resolution = '936p'; Set-Val Resolution
+        foreach ($blocked in $uiProfCards | Where-Object { $_ -ne $detected }) {
+            if ($blocked.IsEnabled) { throw "Unrelated card is clickable: $($blocked.Tag)" }
+            # Also simulate a Checked event queued before adapter correction.
+            $blocked.IsChecked = $true
+            if ($s.Profile -ne 'Auto' -or $s.Resolution -ne '936p' -or !$detected.IsChecked -or $blocked.IsChecked -or
+                (Get-Launch $hw $s).Env.JAXE_NVIDIA_MESH_GUARD -ne '0') { throw "Stale click applied $($blocked.Tag)" }
+        }
+        'PASS detected NVIDIA card blocks unrelated choices without resetting settings'
         $mesh.Reset.RaiseEvent([Windows.RoutedEventArgs]::new($click))
         if ((Get-Launch $hw (Load-Settings) -ForGame).Env.JAXE_NVIDIA_MESH_GUARD -ne '1' -or
-            $s.Extra -match 'JAXE_NVIDIA_MESH_GUARD') { throw 'Reset did not restore automatic NVIDIA fix on Other' }
+            $s.Extra -match 'JAXE_NVIDIA_MESH_GUARD') { throw 'Reset did not restore automatic NVIDIA fix on detected card' }
         Add-ExtraSwitch 'JAXE_NVIDIA_MESH_GUARD' '1'
         if ((Get-Launch $hw (Load-Settings)).Env.JAXE_NVIDIA_MESH_GUARD -ne '1') { throw 'Lost existing NVIDIA opt-in' }
         foreach ($adapter in $record,(ConvertFrom-GpuProbe ("JAXE_DXGI`tdiscrete`t8086:56A0`t8192`tno`tIntel Arc A770"))) {
@@ -326,6 +591,117 @@ if ($Wpf) {
         Set-RebarStatus $nv $system
         if ((Get-Launch $hw (Load-Settings)).Env.JAXE_NVIDIA_MESH_GUARD -ne '1') { throw 'Reset did not persist' }
         'PASS automatic NVIDIA mesh guard, strict runs, opt-out, restart, profiles, adapter changes and reset'
+
+        Select-Page $pSy.Index
+        if ((Get-Val $boxes.SupportPack) -ne 'Auto' -or $boxes.PackRam.IsEnabled -or !$boxes.PackRam.IsChecked) { throw 'Automatic RAM indicator' }
+        if ($cpuRamBadge.Visibility -ne 'Visible' -or $cpuRamDetail.Text -ne ((TL 'pack.ramBadge' 'Low RAM mode ({0} GB)') -f 16)) { throw 'RAM-only automatic badge' }
+        $oldGpu = $hwT2.Text
+        $oldProfile = (Get-Launch $hw $s).GpuProfile
+        $cpuFixture = @{Threads=8;CpuLayout=@{Cores=4;Fast=4;Threads=8};RamGB=32;Gpu='AMD Radeon RX 6600';VramGB=8}
+        $pick = @{} + $Defaults
+        $pick.Extra = 'JAXE_DSTORAGE_WORKERS=2;JAXE_APU_WORKERS=1;JAXE_DSP_THREAD=1'
+        $support = (Get-Launch $cpuFixture $pick -ForGame).Env.JAXE_SUPPORT_PACK -split ','
+        Update-CpuRamBadge $cpuFixture $pick.SupportPack $support
+        if ($cpuRamBadge.Visibility -ne 'Visible' -or $cpuRamDetail.Text -ne 'CPU 4C / 8T' -or
+            $cpuRamBadge.ToolTip -ne (T 'lbl.PackStorage')) { throw 'CPU badge included GPU or manual audio' }
+        $cpuFixture.RamGB=8
+        Update-CpuRamBadge $cpuFixture 'Auto' ((Get-Launch $cpuFixture $pick).Env.JAXE_SUPPORT_PACK -split ',')
+        if ($cpuRamDetail.Text -notlike ('CPU 4C / 8T*' + ((TL 'pack.ramBadge' 'Low RAM mode ({0} GB)') -f 8)) -or $cpuRamTitle.Text -ne (TL 'pack.autoBadge' 'Legacy support selected automatically')) { throw 'Combined CPU and RAM badge' }
+        Update-CpuRamBadge $cpuFixture 'Auto' @('textures')
+        if ($cpuRamBadge.Visibility -ne 'Collapsed' -or $cpuRamDetail.Text -or $hwT2.Text -ne $oldGpu -or
+            (Get-Launch $hw $s).GpuProfile -ne $oldProfile) { throw 'Graphics profile and CPU/RAM badge must be independent' }
+        Show-Tier
+        'PASS automatic CPU, RAM and combined badge, GPU-only stays separate'
+        Read-Form
+        if ($s.PackRam -ne 'Off') { throw 'Automatic choice leaked into Custom' }
+        $boxes.SupportPack.SelectedIndex = [array]::IndexOf($choices.SupportPack, 'Custom')
+        if ((Get-Val $boxes.SupportPack) -ne 'Custom' -or $boxes.PackRam.IsChecked) { throw 'New custom settings' }
+        if (!$boxes.PackRam.IsEnabled -or $cpuRamBadge.Visibility -ne 'Collapsed') { throw 'Custom mode retained automatic badge' }
+        $boxes.PackRam.IsChecked = $true
+        Save-Settings $s
+        $after = Load-Settings
+        if ($after.SupportPack -ne 'Custom' -or $after.PackRam -ne 'On') { throw 'Pack did not persist' }
+        Save-ProfileSlot 1
+        if ((Get-ProfileSlots).Slot1.Settings.PackRam -or
+            (Write-LauncherSettings $s '') -match '^(SupportPack|PackRam)=') { throw 'Trials exported' }
+        $boxes.SupportPack.SelectedIndex = [array]::IndexOf($choices.SupportPack, 'Auto')
+        if (!$boxes.PackRam.IsChecked -or $boxes.PackRam.IsEnabled -or $cpuRamBadge.Visibility -ne 'Visible') { throw 'Automatic support after Custom' }
+        $boxes.SupportPack.SelectedIndex = [array]::IndexOf($choices.SupportPack, 'Off')
+        Read-Form
+        if ($boxes.PackRam.IsChecked -or $s.PackRam -ne 'On' -or $cpuRamBadge.Visibility -ne 'Collapsed') { throw 'Off lost saved choices or badge did not clear' }
+        if ($boxes.PackRam.IsEnabled -or (Get-Launch $hw $s).Env.Contains('JAXE_SUPPORT_PACK')) { throw 'Pack rollback' }
+        'PASS support controls, save, rollback and export isolation'
+        $boxes.GenericProfile.IsChecked = $true
+        Read-Form; Save-Settings $s
+        $saved = Load-Settings
+        if ($saved.GenericProfile -ne 'On' -or $saved.Resolution -ne '936p' -or $detected.IsChecked -or
+            $other.Visibility -ne 'Collapsed' -or (Get-Launch $hw $saved).GpuProfile -ne 'Other') {
+            throw 'Local fallback or restart failed'
+        }
+        Save-ProfileSlot 1
+        if ((Get-ProfileSlots).Slot1.Settings.GenericProfile -or (Get-ProfileSlots).Slot1.Settings.LegacyGpu -or
+            (Write-LauncherSettings $s '') -match '^(GenericProfile|LegacyGpu)=') {
+            throw 'A local override was exported'
+        }
+        $detected.IsChecked = $true
+        if ($boxes.GenericProfile.IsChecked -or $s.GenericProfile -ne 'Off' -or $s.Resolution -ne '936p' -or
+            (Get-Launch $hw $s).GpuProfile -ne 'GTX 16xx') { throw 'Returning to detected profile changed settings' }
+
+        $TitleId = 'abc'
+        $portable = Join-Path $fixture 'other.json'
+        $payload = @{ Version=1; Title=$TitleId; Profile='Other'; Files=@{}
+            Launcher=@('GenericProfile=On','LegacyGpu=Experimental','FrameRate=45','SupportPack=On','PackTextures=On'); Slots=@{
+                Slot1=@{ Profile='Other'; Settings=@{ GenericProfile='On'; LegacyGpu='Off'; Resolution='936p'; SupportPack='On'; PackTextures='On' } }
+            }
+        }
+        Write-ProfileRecord $portable ($payload | ConvertTo-Json -Depth 7)
+        [void](Import-PortableProfile $portable $s)
+        $saved = Load-Settings
+        if ($saved.SupportPack -ne 'Off' -or $saved.PackTextures -ne 'Off' -or $saved.PackRam -ne 'On') { throw 'Portable profile changed local trials' }
+        if ($saved.Profile -ne 'Auto' -or $saved.GenericProfile -ne 'Off' -or $saved.LegacyGpu -ne 'Auto' -or $saved.FrameRate -ne '45' -or
+            (Get-Launch $hw $saved).GpuProfile -ne 'GTX 16xx') { throw 'Portable profile replaced detected card' }
+        Restore-ProfileSlot 1
+        if ($s.GenericProfile -ne 'Off' -or $s.LegacyGpu -ne 'Auto' -or !$detected.IsChecked -or $s.Resolution -ne '936p') {
+            throw 'Imported slot replaced detected card'
+        }
+        Write-ProfileSlots $payload.Slots
+        Restore-ProfileSlot 1
+        if ($s.GenericProfile -ne 'Off' -or $s.LegacyGpu -ne 'Auto' -or !$detected.IsChecked -or $s.Profile -ne 'Auto') {
+            throw 'Legacy local slot replaced detected card'
+        }
+        if ($s.SupportPack -ne 'Off' -or $s.PackTextures -ne 'Off' -or $s.PackRam -ne 'On') { throw 'Slot changed local trials' }
+        'PASS local fallback, return to detected card, portable and local slots'
+        Set-RebarStatus @{Gpu='NVIDIA GeForce RTX 3050 Laptop GPU'; Kind='discrete'; DedicatedMB=4096; Pci='10de:25a2'} $system
+        if (!$detected.IsChecked -or $detected.DescTb.Text -notlike '*/ NVIDIA 4 GB' -or
+            $detected.HardwareBadge.Visibility -ne 'Visible') { throw 'Missing NVIDIA 4 GB hardware card' }
+        'PASS detected NVIDIA 4 GB profile card'
+        foreach ($fps in '15','20') {
+            $s.FrameRate = $fps; Set-Val FrameRate; Read-Form
+            if ($s.FrameRate -ne $fps -or $LinkedRate[$fps] -ne $fps) { throw "Low frame cap $fps did not round trip" }
+        }
+        $s.FrameRate = 'Profile'; Set-Val FrameRate
+        'PASS low frame caps round trip'
+        foreach ($model in 'GTX 1060','GTX 1080','GTX 1080 Ti') {
+            $adapter = @{Gpu="NVIDIA GeForce $model"; Kind='discrete'; DedicatedMB=8192; Pci='10de:1b80'}
+            Set-RebarStatus $adapter $system
+            if ($detected.DescTb.Text -like '*/ NVIDIA 4 GB' -or $detected.NameTb.Text -ne $model -or $resetHint.Text -notlike '*GTX 10 Series*' -or
+                (Get-Launch $hw $s).GpuProfile -ne 'GTX 10xx' -or !$detected.IsChecked) { throw "Wrong model for $model" }
+        }
+        'PASS distinct GTX 1060 and 1080 models in one family'
+        Select-Page $pPl.Index
+        if ($legacySection.Wrap.Visibility -ne 'Visible') { throw 'No compatibility card for GTX 1080 Ti' }
+        $legacySection.Wrap.RaiseEvent([Windows.RoutedEventArgs]::new([Windows.FrameworkElement]::LoadedEvent))
+        $compat = $boxes.LegacyGpu
+        if (!$compat -or $compat.SelectedItem.Tag -ne 'Auto') { throw 'Play compatibility setting missing' }
+        foreach ($mode in 'Experimental','Off','Auto') {
+            $compat.SelectedIndex = [array]::IndexOf($choices.LegacyGpu, $mode)
+            Save-Settings $s
+            $restored = Load-Settings
+            $preview = Get-Launch $hw $restored -ForGame
+            if ($restored.LegacyGpu -ne $mode -or ($mode -eq 'Auto' -and $preview.Env.Contains('JAXE_LEGACY_GPU')) -or
+                ($mode -ne 'Auto' -and $preview.Env.JAXE_LEGACY_GPU -ne $mode)) { throw "Play lost $mode on restart" }
+        }
+        'PASS Play compatibility selection survives restart and returns to Auto'
     } finally {
         $env:LOCALAPPDATA = $oldLocal
         if ((Split-Path $fixture -Parent) -eq $env:TEMP.TrimEnd('\') -and (Split-Path $fixture -Leaf) -match '^jaxe-profile-ui-[a-f0-9]{32}$') {
@@ -341,11 +717,11 @@ if ($errors) { throw $errors[0] }
 foreach ($node in $ast.EndBlock.Statements) {
     if (($node -is [Management.Automation.Language.FunctionDefinitionAst] -and
         $node.Name -in 'Get-Profile','Get-Series','Get-SeriesProfile','Get-ProfileDisplay','Reset-AutoSettings',
-            'Set-LearnedFsrScale','Get-Launch','Get-LinkedFrameGen','Set-UploadPolicy','Get-GameResolution','Get-GameUltrawide',
+            'Set-LearnedFsrScale','Get-Launch','Get-LinkedFrameGen','Get-HardwareSupport','Get-CpuWorkerPlan','Set-UploadPolicy','Get-GameResolution','Get-GameUltrawide',
             'Get-GameQuality','Get-GameDisplay','Get-GameFsrVersion','Set-FrameGenKey','Set-StreamPolicy',
             'Set-LensEffects','Set-ReflectionSettings','Resolve-AmdNrQuick','Get-ThemeHex','Remove-Star',
-            'Get-UserSwitches','Load-Settings','Save-Settings','Get-RamNotice','Get-Hardware','Get-GpuGeneration',
-            'ConvertFrom-GpuProbe','Update-ProfileAdapter','Sync-FromGameNow','Initialize-ProfileHardware') -or
+            'Get-RadioOverride','Get-UserSwitches','Load-Settings','Save-Settings','Get-RamNotice','Get-Hardware','Get-GpuGeneration',
+            'ConvertFrom-GpuProbe','Update-ProfileAdapter','Sync-FromGameNow','Sync-FromRestart','Initialize-ProfileHardware') -or
         ($node -is [Management.Automation.Language.AssignmentStatementAst] -and
         $node.Left.Extent.Text -match '^\$(Defaults|Linked\w+|GameKeys|HighGame|LowGame|UltraGame|SeriesProfiles)$')) {
         . ([scriptblock]::Create($node.Extent.Text))
@@ -366,8 +742,8 @@ function Set-Title { $false }
 function Set-Val {}
 function Show-Tier {}
 function Show-Msg($text,$buttons) { if ($buttons -eq 'YesNo') { return 'Yes' }; $script:message = $text }
-function TL($key,$fallback) { $fallback }
 function Get-CpuLayout {}
+function TL($key,$fallback) { $fallback }
 $choices = @{D_lod_scale=@('Profile','1.5')}
 $boxes = @{}
 $firstEver = $true
@@ -380,6 +756,44 @@ function Assert-Pick($ok,$label) {
 }
 [void][IO.Directory]::CreateDirectory($Root)
 try {
+    $hw = @{Gpu='AMD Radeon RX 9070 XT'; Gen='RDNA4'; VramGB=16; RamGB=32; Threads=24; IsAMD=$true}
+    $script:screen = @{Width=2560;Height=1440}
+    foreach ($line in 'SmoothOnce=6','FastSimulation=bad','FastSimulation=Off') {
+        [IO.File]::WriteAllText($Ini, $line)
+        $s = Load-Settings
+        $envMap = (Get-Launch $hw $s -ForGame).Env
+        if ($line -eq 'SmoothOnce=6') {
+            if ($s.FastSimulation -ne 'Work batches' -or $envMap.JAXE_FAST_SIM -ne 'jobs') { throw 'Missing work batch default' }
+            if ($envMap.JAXE_PIECES_DIRECT -ne 1) { throw 'Missing direct geometry default' }
+        } elseif ($s.FastSimulation -ne 'Off' -or $envMap.JAXE_FAST_SIM -ne '0') {
+            throw 'Off and invalid simulation modes must disable work batches'
+        }
+    }
+    $s.FastSimulation = 'Combined'
+    if ((Get-Launch $hw $s -ForGame).Env.JAXE_FAST_SIM -ne '1') { throw 'Combined simulation missing' }
+    $s.Extra = 'JAXE_FAST_SIM=jobs'
+    if ((Get-Launch $hw $s -ForGame).Env.JAXE_FAST_SIM -ne 'jobs') { throw 'Advanced override missing' }
+    $script:rollback = $true
+    if ((Get-Launch $hw $s -ForGame).Env.Contains('JAXE_FAST_SIM')) { throw 'Legacy engine received simulation hooks' }
+    $script:rollback = $false
+    $s._Bench = '1'
+    $bench = Get-Launch $hw $s -ForGame
+    [IO.Directory]::Delete($bench.Env.JAXE_DRIVE_DIR)
+    if ($bench.Env.JAXE_FAST_SIM -ne '0') { throw 'Standard benchmark received simulation hooks' }
+    $s.Remove('_Bench')
+    if ((Get-Launch $hw $s -ForGame).Env.Contains('JAXE_SCRIPT_FIXES')) { throw 'Launcher masked the single-player engine default' }
+    foreach ($value in '0','audit','1,-script_time','1') {
+        $s.Extra = "JAXE_SCRIPT_FIXES=$value"
+        if ((Get-Launch $hw $s -ForGame).Env.JAXE_SCRIPT_FIXES -ne $value) { throw "Script fix override lost: $value" }
+    }
+    $s.Multiplayer = 'On'
+    if ((Get-Launch $hw $s -ForGame).Env.JAXE_SCRIPT_FIXES -ne '0') { throw 'Multiplayer received script fixes' }
+    $s.Extra = ''
+    if ((Get-Launch $hw $s -ForGame).Env.JAXE_SCRIPT_FIXES -ne '0') { throw 'Multiplayer inherited the single-player default' }
+    'PASS Script fix defaults, overrides and multiplayer exclusion'
+    $s.Extra = 'JAXE_FAST_SIM=jobs'
+    if ((Get-Launch $hw $s -ForGame).Env.JAXE_FAST_SIM -ne '0') { throw 'Multiplayer received simulation hooks' }
+    'PASS Fast simulation migration, overrides and exclusions'
     foreach ($case in @(@('5300M',3,'1280x720',1200),@('5500 XT',4,'1280x720',1200),@('5600M',6,'1664x936',1800),@('5700 XT',8,'1920x1080',2400))) {
         $model,$vram,$resolution,$budget = $case
         $gpu = "AMD Radeon RX $model"
@@ -404,9 +818,14 @@ try {
             }
         }
         $s.Profile = 'Other'
+        $recovered = Get-Launch $hw $s
+        Assert-Pick ($recovered.Cmd[1] -eq 'series-s' -and $recovered.Env.JAXE_GPU_PROFILE_SHOWN -eq 'RX 5000' -and
+            $recovered.Env.JAXE_RDNA_REFLECTIONS -eq '1') "$gpu legacy Other follows Auto"
+        $s.GenericProfile = 'On'
         $other = Get-Launch $hw $s
+        $s.GenericProfile = 'Off'
         Assert-Pick ($other.Cmd[1] -eq 'series-x' -and $other.Env.JAXE_GPU_PROFILE_SHOWN -eq 'Other' -and
-            !$other.Env.Contains('JAXE_RDNA_REFLECTIONS')) "$gpu manual Other"
+            !$other.Env.Contains('JAXE_RDNA_REFLECTIONS')) "$gpu advanced generic profile"
         $s.Profile = 'Auto'
         Assert-Pick ($s.SpeckleFilter -eq 'Profile') "$gpu default filtering follows profile"
         $s.SpeckleFilter = 'Off'
@@ -468,6 +887,12 @@ try {
     $mixed = Get-Launch $hw $s
     Assert-Pick ($mixed.Cmd[1] -eq 'series-x' -and $mixed.Game.resolution -eq '2560x1440' -and
         $mixed.Game.upscaler_mode -eq 'default' -and !$mixed.Env.Contains('JAXE_POLARIS_AUTO')) 'Polaris cannot override the selected RDNA4 adapter'
+    $reverse = $script:updatedHardware
+    $script:updatedHardware = $hw
+    $script:classicHardware = $reverse
+    $mixed = Get-Launch $reverse $s
+    Assert-Pick ($mixed.Cmd[1] -eq 'series-s' -and $mixed.Env.JAXE_POLARIS_AUTO -eq '1' -and
+        $mixed.Game.upscaler_mode -eq 'performance') 'Selected Polaris overrides stale Radeon hardware'
     $script:classicHardware = $script:updatedHardware = $null
     $s.Console = 'Series X'
     $s.Resolution = 'Monitor'
@@ -521,10 +946,267 @@ try {
         $reset = Get-Launch $hw $s
         Assert-Pick ($reset.Game.resolution -eq $expected -and $reset.Game.upscaler_mode -eq $quality) "$id profile reset"
     }
+    # Keep launch inference, persistence and explicit choices in the same fixture.
+    $small = @{Gpu='AMD Radeon RX 6600'; Gen='RDNA2'; IsAMD=$true; VramGB=8; RamGB=16; Threads=8; CpuLayout=@{Fast=4;Threads=8;Cores=4;FastThreads=8;Classes=1}}
+    $roomy = @{Gpu='AMD Radeon RX 9070 XT'; Gen='RDNA4'; IsAMD=$true; VramGB=16; RamGB=32; Threads=24; CpuLayout=@{Fast=12;Threads=24;Cores=12;FastThreads=24;Classes=1}}
+    $trial = @{} + $Defaults
+    $trial.Extra = 'JAXE_DSTORAGE_WORKERS=2'
+    $trial.D_texture_detail = '1 level down'
+    Save-Settings $trial
+    $trial = Load-Settings
+    $stock = Get-Launch $roomy $trial -ForGame
+    Assert-Pick (!$stock.Env.Contains('JAXE_SUPPORT_PACK')) 'roomy launch needs no extra support'
+    Assert-Pick ($trial.SupportPack -eq 'Auto' -and (Get-Launch $small $trial -ForGame).Env.JAXE_SUPPORT_PACK -eq 'storage,textures,ram,apu,dsp') 'defaults apply support without setup'
+    $trial.SupportPack='Off'
+    foreach ($key in 'PackStorage','PackTextures','PackRam','PackApu','PackDsp') { $trial[$key]='On' }
+    Assert-Pick (!(Get-Launch $small $trial).Env.Contains('JAXE_SUPPORT_PACK')) 'master off'
+    # -NoGui builds a launch before the translation helpers are available.
+    Remove-Item Function:\TL
+    $trial.SupportPack='On'
+    Save-Settings $trial
+    $trial = Load-Settings
+    Assert-Pick ($trial.SupportPack -eq 'Custom') 'old On retains manual selection'
+    foreach ($play in $true,$false) {
+        $run = Get-Launch $small $trial -ForGame:$play
+        Assert-Pick ($run.Env.JAXE_SUPPORT_PACK -eq 'storage,textures,ram,apu,dsp') 'eligible trials round trip'
+        Assert-Pick ($run.Summary -like '*Hardware support (storage, textures, ram, apu, dsp)*') 'headless trial summary'
+        Assert-Pick ($run.Env.JAXE_DSTORAGE_WORKERS -eq '2' -and !$run.Env.Contains('JAXE_DSTORAGE_AUTO_WORKERS') -and
+            $run.Game.texture_detail -eq '1 level down') 'manual storage count and image preserved'
+    }
+    function TL($key,$fallback) { $fallback }
+    $scene = @{} + $trial
+    $scene.Upscaler='Game'
+    $scene.FrameGen='XeSS 3x (OptiScaler)'
+    $scene.D_lod_scale='0.75'
+    $scene.DrawDistance='50%'
+    $scene.CrowdDensity='25%'
+    $scene.TrafficDensity='25%'
+    $launch = Get-Launch $small $scene -ForGame
+    Assert-Pick ($launch.Game.lod_scale -eq '0.25' -and $launch.Env.JAXE_UPSCALER -eq 'fsr' -and
+        $launch.Game.frame_generation -eq 'off' -and $launch.Env.JAXE_XESS_FG -eq '3' -and
+        !$launch.Env.Contains('JAXE_FRAME_GENERATION')) 'scale floor and single frame generator request'
+    $scene.DrawDistance='75%'
+    $higher = Get-Launch $small $scene -ForGame
+    Assert-Pick ($higher.Game.lod_scale -eq '0.5' -and $higher.Game.texture_detail -eq $launch.Game.texture_detail -and
+        $higher.Env.JAXE_CROWD_DENSITY -eq 25 -and $higher.Env.JAXE_TRAFFIC_DENSITY -eq 25) 'isolate object detail from textures and population'
+    foreach ($percent in 20,15,10) {
+        $scene.Extra="JAXE_CROWD_DENSITY=$percent;JAXE_TRAFFIC_DENSITY=$percent"
+        $fewer = Get-Launch $small $scene -ForGame
+        Assert-Pick ($fewer.Env.JAXE_CROWD_DENSITY -eq $percent -and $fewer.Env.JAXE_TRAFFIC_DENSITY -eq $percent -and
+            $fewer.Game.lod_scale -eq '0.5') "explicit density $percent preserves object detail"
+    }
+    # A saved suite choice can remain visible after native generation is turned off.
+    # Check the resolved plan as well as the two controls.
+    $scene.FrameGen='Off'
+    $scene.AmdNrFgMode='XeFG 3x'
+    $scene.Upscaler='XeSS'
+    $scene.FsrVersion='4.1 (FSR 4)'
+    $scene.FrameRate='30'
+    $scene.AmdNrEnabled='Off'
+    $off = Get-Launch $small $scene -ForGame
+    Assert-Pick ($off.Env.JAXE_UPSCALER -eq 'xess' -and !$off.Env.Contains('JAXE_FRAME_GENERATION') -and
+        !$off.Env.Contains('JAXE_XESS_FG') -and $off.Game.frame_generation -eq 'off') 'dormant AMD-NR choice with suite off'
+    $scene.AmdNrEnabled='On'
+    $on = Get-Launch $small $scene -ForGame
+    Assert-Pick ($on.Env.JAXE_UPSCALER -eq 'xess' -and !$on.Env.Contains('JAXE_FRAME_GENERATION') -and
+        $on.Env.JAXE_XESS_FG -eq '3' -and $on.Game.frame_generation -eq 'off') 'single XeFG request with suite on'
+    $control = Get-Launch $roomy $trial -ForGame
+    foreach ($part in 'Env','Game','Cmd','Summary') {
+        Assert-Pick (($stock.$part | ConvertTo-Json -Compress) -ceq ($control.$part | ConvertTo-Json -Compress)) "roomy system unchanged $part"
+    }
+    $trial.Extra='JAXE_DSTORAGE_WORKERS=3;JAXE_TEX_BLOCK_MB=32;APU_WORKERS=0;DSP_THREAD=0;JAXE_MIP_READ_POOL=0'
+    Assert-Pick (!(Get-Launch $small $trial).Env.Contains('JAXE_SUPPORT_PACK')) 'manual overrides win'
+    $trial.Extra='JAXE_DSTORAGE_WORKERS=2;JAXE_DSTORAGE_PRIORITY=normal;JAXE_DSP_WORKERS=3;JAXE_APU_WORKERS=0'
+    $trial.MemoryManagement='Off'
+    Assert-Pick ((Get-Launch $small $trial).Env.JAXE_SUPPORT_PACK -eq 'ram') 'independent RAM test'
+    $trial.MemoryManagement='Auto'
+    $trial.Extra=''
+    $small.RamGB=32
+    $small.Threads=24
+    $small.CpuLayout=$roomy.CpuLayout
+    Assert-Pick ((Get-Launch $small $trial).Env.JAXE_SUPPORT_PACK -eq 'textures') 'new CPU and small GPU'
+    $small.ClassicVramGB=4
+    Assert-Pick (!(Get-Launch $small $trial).Env.Contains('JAXE_SUPPORT_PACK')) 'uncertain adapter'
+    $small.ClassicVramGB=$null
+    $script:rollback=$true
+    Assert-Pick (!(Get-Launch $small $trial).Env.Contains('JAXE_SUPPORT_PACK')) 'old engine'
+    $script:rollback=$false
+    Reset-AutoSettings $trial
+    Assert-Pick ($trial.SupportPack -eq 'Auto' -and $trial.PackRam -eq 'Off' -and $trial.PackTextures -eq 'Off') 'reset to hardware detection'
+    $trial.SupportPack='Off'
+    $trial.Extra = 'JAXE_DSTORAGE_WORKERS=2;JAXE_SUPPORT_PACK=ram'
+    Assert-Pick (!(Get-Launch $small $trial).Env.Contains('JAXE_SUPPORT_PACK')) 'Advanced cannot import a trial'
+    [IO.File]::WriteAllLines($Ini, [string[]]@('Resolution=936p','ProfileRules=Classic'))
+    $detected = Load-Settings
+    Assert-Pick ($detected.SupportPack -eq 'Auto' -and $detected.Resolution -eq '936p') 'upgrade without pack settings selects Auto'
+    $four = @{} + $roomy
+    $four.Threads = 8
+    $four.CpuLayout = @{Fast=4;Threads=8;Cores=4;FastThreads=8;Classes=1}
+    $six = @{} + $roomy
+    $six.Threads = 12
+    $six.CpuLayout = @{Fast=6;Threads=12;Cores=6;FastThreads=12;Classes=1}
+    $gpuOnly = @{} + $roomy
+    $gpuOnly.VramGB = 6
+    $ramOnly = @{} + $roomy
+    $ramOnly.RamGB = 8
+    $reported = @{} + $four
+    $reported.Gpu='AMD Radeon RX 6600'; $reported.Gen='RDNA2'; $reported.VramGB=8
+    Assert-Pick ((Get-Launch $four $detected -ForGame).Env.JAXE_SUPPORT_PACK -eq 'apu,dsp') 'small CPU with automatic storage already protected'
+    Assert-Pick ((Get-Launch $gpuOnly $detected -ForGame).Env.JAXE_SUPPORT_PACK -eq 'textures') 'six GB GPU leaves modern CPU alone'
+    Assert-Pick ((Get-Launch $ramOnly $detected -ForGame).Env.JAXE_SUPPORT_PACK -eq 'ram') 'eight GB RAM leaves GPU and CPU alone'
+    $detected.Extra='JAXE_DSTORAGE_WORKERS=3'
+    Assert-Pick ((Get-Launch $six $detected -ForGame).Env.JAXE_SUPPORT_PACK -eq 'storage') 'six fast cores preserve matching manual count'
+    $detected.Extra='JAXE_CORES=free;JAXE_DSTORAGE_WORKERS=2;JAXE_APU_WORKERS=1;JAXE_DSP_THREAD=1;JAXE_FEED_DIRECT=0;JAXE_OBJECT_DIRECT=0;JAXE_STREAM_AUTO=1'
+    $reference = Get-Launch $reported $detected -ForGame
+    Assert-Pick ($reference.Env.JAXE_SUPPORT_PACK -eq 'storage,textures' -and $reference.Env.JAXE_APU_WORKERS -eq '1' -and
+        $reference.Env.JAXE_DSP_THREAD -eq '1' -and $reference.Env.JAXE_OBJECT_DIRECT -eq '0' -and
+        $reference.Env.JAXE_FEED_DIRECT -eq '0') 'four core 32 GB RAM 8 GB GPU and explicit overrides'
+    $detected.Extra='JAXE_DSTORAGE_WORKERS=2;JAXE_APU_WORKERS=0;DSP_THREAD=0;JAXE_STREAM_GUARD=0;JAXE_STREAM_COOPERATE=0;JAXE_TEX_BLOCK_MB=32'
+    Assert-Pick (!(Get-Launch $reported $detected -ForGame).Env.Contains('JAXE_SUPPORT_PACK')) 'Auto respects all local opt outs'
+    $detected.Extra=''
+    $detected.SupportPack='Custom'; $detected.PackDsp='On'
+    Assert-Pick ((Get-Launch $reported $detected -ForGame).Env.JAXE_SUPPORT_PACK -eq 'dsp') 'custom subset excludes automatic choices'
+    $detected.SupportPack='Off'
+    Save-Settings $detected
+    $detected=Load-Settings
+    Assert-Pick ($detected.SupportPack -eq 'Off' -and !(Get-Launch $reported $detected -ForGame).Env.Contains('JAXE_SUPPORT_PACK')) 'Off survives restart'
+    $card = @{Gpu='AMD Radeon RX 5600 XT'; Gen='RDNA1'; IsAMD=$true; VramGB=6; RamGB=16; Threads=8}
+    $pick = @{} + $Defaults
+    $pick.LegacyGpu = 'Experimental'
+    $adaptive = Get-Launch $card $pick -ForGame
+    Assert-Pick ('--stream-budget' -notin $adaptive.Cmd -and $adaptive.Env.JAXE_MEMORY_AUTO -eq 1 -and
+        $adaptive.Env.JAXE_LEGACY_GPU -eq 'experimental') 'RX 5000 trial leaves the adaptive streaming controller active'
+    $pick.MemoryManagement = 'Off'
+    Assert-Pick ('1800' -in (Get-Launch $card $pick -ForGame).Cmd) 'memory opt-out restores fixed RX 5000 streaming'
+    $pick.MemoryManagement = 'Auto'
+    $pick.Extra = 'JAXE_STREAM_AUTO=0'
+    Assert-Pick ('1800' -in (Get-Launch $card $pick -ForGame).Cmd) 'advanced streaming opt-out survives experimental selection'
+    $pick.Extra = 'JAXE_LEGACY_GPU=off'
+    Assert-Pick ('1800' -in (Get-Launch $card $pick -ForGame).Cmd) 'advanced GPU opt-out survives experimental selection'
+    $trial = @{} + $Defaults
+    $trial.LegacyGpu = 'Experimental'
+    $rtx = @{Gpu='NVIDIA GeForce RTX 3050 Laptop GPU'; Gen='Other'; IsAMD=$false; VramGB=4; RamGB=16; Threads=8}
+    # Presence check only. Never load the dummy model.
+    [void][IO.Directory]::CreateDirectory("$Root\stub\dlss")
+    $Bin = "$Root\stub"
+    [IO.File]::WriteAllBytes("$Bin\dlss\nvngx_dlss.dll", [byte[]]@())
+    $dlss = Get-Launch $rtx $trial -ForGame
+    Assert-Pick ($dlss.AutoDlss -and !$dlss.Env.Contains('JAXE_UPSCALER') -and $dlss.Summary -like '*DLSS*') 'RTX uses automatic DLSS with engine fallback'
+    $trial.Upscaler='FSR'; $trial.D_screen_lighting='medium'
+    $manual = Get-Launch $rtx $trial -ForGame
+    Assert-Pick ($manual.Env.JAXE_UPSCALER -eq 'fsr' -and !$manual.AutoDlss -and $manual.Env.JAXE_AMBIENT -eq '0') 'manual FSR and screen lighting win'
+    $Bin = $Root
+    $trial = @{} + $Defaults
+    $trial.LegacyGpu='Experimental'; $trial.MemoryManagement='Off'
+    Assert-Pick ('--stream-budget' -notin (Get-Launch $rtx $trial -ForGame).Cmd) 'memory management Off skips tiny pool'
+    $trial.MemoryManagement='Auto'; $trial.Extra='JAXE_STREAM_FLOOR_MB=1600'
+    Assert-Pick ('--stream-budget' -notin (Get-Launch $rtx $trial -ForGame).Cmd) 'manual floor skips tiny pool'
+    $trial.Extra=''
+    foreach ($capacity in 0,3,6,8) {
+        $rtx.VramGB=$capacity
+        $safe = Get-Launch $rtx $trial -ForGame
+        Assert-Pick (!$safe.Env.Contains('JAXE_NVIDIA_4GB') -and !$safe.Env.Contains('JAXE_AMBIENT')) "Experimental excludes $capacity GB"
+    }
+    foreach ($model in 'GTX 1050 Ti','GTX 1630','GTX 1650 SUPER','RTX 3050 Laptop GPU','RTX 3050 Ti Laptop GPU') {
+        $card = @{Gpu="NVIDIA GeForce $model"; Gen='Other'; IsAMD=$false; VramGB=4; RamGB=16; Threads=8}
+        foreach ($rules in 'Classic','Updated') {
+            $pick = @{} + $Defaults
+            $pick.ProfileRules = $rules
+            foreach ($play in $true,$false) {
+                $l = Get-Launch $card $pick -ForGame:$play
+                Assert-Pick ($l.Nvidia4GB -and $l.Cmd[1] -eq 'series-s' -and $l.Game.resolution -eq '1280x720' -and
+                    $l.Game.volumetrics_quality -eq 'low' -and $l.Game.directional_shadow_quality -eq 'low' -and
+                    $l.Env.JAXE_UPSCALER -eq 'fsr' -and $l.Game.texture_detail -eq '2 levels down' -and $l.Game.upscaler_mode -eq 'performance' -and
+                    $l.Env.JAXE_COMPACT_HEAPS -eq '1') "NVIDIA 4 GB $model $rules Play=$play"
+            }
+            Assert-Pick (!$l.Env.Contains('JAXE_NVIDIA_4GB') -and !$l.Env.Contains('JAXE_AMBIENT')) "NVIDIA $model Auto stays on the standard renderer"
+            $pick.LegacyGpu = 'Experimental'
+            foreach ($play in $true,$false) {
+                $l = Get-Launch $card $pick -ForGame:$play
+                Assert-Pick ($l.Env.JAXE_NVIDIA_4GB -eq '1' -and $l.Env.JAXE_RT -eq 'off' -and
+                    $l.Env.JAXE_AMBIENT -eq '1' -and $l.Env.JAXE_REFLEX_SLEEP -eq '0' -and
+                    $l.Game.local_shadow_quality -eq 'low' -and $l.Game.lod_scale -eq '0.5' -and
+                    $l.Game.grass_lod -eq '0.25' -and $l.Game.small_cull_threshold -eq '4' -and
+                    $l.Game.frame_rate -eq '30' -and '2000' -in $l.Cmd -and $l.Env.JAXE_STREAM_KEEP_TOTAL -eq '1' -and
+                    $l.Env.JAXE_UPSCALER -eq 'fsr') "NVIDIA 4 GB $model $rules Experimental Play=$play"
+            }
+            $pick.D_lod_scale='1.5'; $pick.StreamBudget='2100'; $pick.FrameRate='20'
+            $pick.Extra='JAXE_RT=on;JAXE_AMBIENT=0;JAXE_REFLEX_SLEEP=1'
+            $l = Get-Launch $card $pick -ForGame
+            Assert-Pick ($l.Game.lod_scale -eq '1.5' -and $l.Game.frame_rate -eq '20' -and '2100' -in $l.Cmd -and
+                $l.Env.JAXE_RT -eq 'on' -and $l.Env.JAXE_AMBIENT -eq '0' -and $l.Env.JAXE_REFLEX_SLEEP -eq '1') "NVIDIA $model manual controls"
+            $pick = @{} + $Defaults
+            $pick.ProfileRules = $rules
+            $pick.Console='Series X'; $pick.Resolution='1080p'; $pick.D_texture_detail='full'
+            $pick.Extra='JAXE_COMPACT_HEAPS=0'
+            $l = Get-Launch $card $pick -ForGame
+            Assert-Pick ($l.Game.texture_detail -eq 'full' -and $l.Game.resolution -eq '1920x1080' -and
+                $l.Cmd[1] -eq 'series-x' -and $l.Env.JAXE_COMPACT_HEAPS -eq '0') "NVIDIA 4 GB $model overrides"
+        }
+        foreach ($mode in 'Off','Generic','Uncertain',0,3,6,8) {
+            $pick = @{} + $Defaults
+            $card.ClassicVramGB = if ($mode -eq 'Uncertain') { 4 } else { $null }
+            $card.VramGB = if ($mode -is [int]) { $mode } else { 4 }
+            if ($mode -eq 'Off') { $pick.LegacyGpu='Off' }
+            if ($mode -eq 'Generic') { $pick.GenericProfile='On' }
+            $l = Get-Launch $card $pick -ForGame
+            Assert-Pick (!$l.Nvidia4GB -and !$l.Env.Contains('JAXE_COMPACT_HEAPS')) "NVIDIA $model excluded $mode"
+        }
+    }
+    # Resolve the selected profile through both launch consumers, including
+    # saved overrides. These are synthetic inputs, never a renderer probe.
+    $script:screen = @{Width=2560;Height=1440}
+    foreach ($case in @(
+        @('NVIDIA GeForce GTX 1050 Ti',4,'1280x720'), @('NVIDIA GeForce GTX 1060',6,'1664x936'),
+        @('NVIDIA GeForce GTX 1080 Ti',11,'1920x1080'), @('AMD Radeon RX Vega 56',8,'1920x1080')
+    )) {
+        $model,$mb,$size = $case
+        $card = @{Gpu=$model; Gen=(Get-GpuGeneration $model); IsAMD=$model.StartsWith('AMD'); VramGB=$mb; RamGB=16; Threads=8}
+        foreach ($rules in 'Classic','Updated') {
+            $pick = @{} + $Defaults
+            $pick.ProfileRules = $rules
+            foreach ($play in $true,$false) {
+                $l = Get-Launch $card $pick -ForGame:$play
+                Assert-Pick ($l.Cmd[1] -eq 'series-s' -and $l.Game.resolution -eq $size -and
+                    $l.Game.upscaler_mode -eq 'performance' -and !$l.Env.Contains('JAXE_POLARIS_AUTO') -and
+                    !$l.Env.Contains('JAXE_RDNA1_AUTO')) "legacy $model $rules Play=$play automatic launch"
+            }
+            $pick.Console='Series X'; $pick.Resolution='936p'; $pick.FrameRate='45'
+            $pick.StreamBudget='2100'; $pick.UpscaleQuality='Quality'
+            $pick.LegacyGpu='Experimental'
+            $l = Get-Launch $card $pick -ForGame
+            Assert-Pick ($l.Cmd[1] -eq 'series-x' -and $l.Game.resolution -eq '1664x936' -and
+                $l.Game.frame_rate -eq '45' -and '2100' -in $l.Cmd -and $l.Game.upscaler_mode -eq 'quality' -and
+                $l.Env.JAXE_LEGACY_GPU -eq 'experimental') "legacy $model $rules individual choices win"
+        }
+        foreach ($off in 'Off','Generic','Override','Rollback') {
+            $pick = @{} + $Defaults
+            if ($off -eq 'Off') { $pick.LegacyGpu='Off' }
+            if ($off -eq 'Generic') { $pick.GenericProfile='On' }
+            if ($off -eq 'Override') { $pick.Extra='JAXE_LEGACY_GPU=0' }
+            $script:rollback = $off -eq 'Rollback'
+            $l = Get-Launch $card $pick -ForGame
+            $script:rollback = $false
+            Assert-Pick ($l.Cmd[1] -eq 'series-x' -and ($off -in 'Rollback','Generic' -or
+                $l.Env.JAXE_LEGACY_GPU -in '0','off')) "legacy $model $off profile fallback"
+        }
+    }
+    foreach ($model in 'NVIDIA GeForce GTX 1660 SUPER','NVIDIA GeForce RTX 2060','AMD Radeon RX 9070 XT','Unknown GPU') {
+        $pick = @{} + $Defaults
+        $card = @{Gpu=$model; Gen=(Get-GpuGeneration $model); IsAMD=$model.StartsWith('AMD'); VramGB=8; RamGB=16; Threads=8}
+        $l = Get-Launch $card $pick -ForGame
+        Assert-Pick ($l.Cmd[1] -eq 'series-x' -and !$l.Env.Contains('JAXE_LEGACY_GPU')) "legacy $model native Auto control"
+    }
     foreach ($case in @(
         @('RX 9070 XT','Auto','RX 9000'), @('RX 7600','Auto','RX 7000'), @('RX 6600','Auto','RX 6000'),
-        @('RX 580','Auto','Legacy'), @('RX 480','Auto','Legacy'), @('RX 5800','Auto','Other'),
-        @('NVIDIA GeForce RTX 4080','Auto','Other'), @('RX 9070 XT','Other','Other'), @('RX 7600','RX 6000','RX 6000')
+        @('RX 580','Auto','Legacy'), @('RX 480','Auto','Legacy'), @('RX 5800','Auto','Other'), @('RX 60000','Auto','Other'), @('RX 90000','Auto','Other'),
+        @('NVIDIA GeForce GTX 980 Ti','Auto','GTX 9xx'), @('GeForce GTX 1050 Ti','Other','GTX 10xx'),
+        @('NVIDIA GeForce GTX 1660 SUPER','Other','GTX 16xx'), @('GeForce RTX 2060','Other','RTX 20xx'),
+        @('GeForce RTX 3050 Laptop GPU','Auto','RTX 30xx'), @('NVIDIA GeForce RTX 4080','Auto','RTX 40xx'),
+        @('NVIDIA GeForce RTX 5090','Other','RTX 50xx'), @('NVIDIA RTX A4000','Other','NVIDIA'),
+        @('Intel(R) Arc(TM) A770 Graphics','Other','Intel Arc'), @('AMD Radeon RX Vega 56','Other','Vega'),
+        @('Unknown adapter','Other','Other'), @('RX 9070 XT','Other','RX 9000'), @('RX 7600','RX 6000','RX 7000'),
+        @('NVIDIA GeForce GTX 1660','RX 7000','GTX 16xx'), @('Unknown adapter','RX 7000','RX 7000')
     )) {
         $name,$profile,$expected = $case
         $card = @{Gpu=$name; Gen=(Get-GpuGeneration $name); IsAMD=($name -like 'RX *'); VramGB=8; RamGB=16; Threads=8}
@@ -596,6 +1278,20 @@ try {
     Assert-Pick (!$unknown.VramGB -and (Get-Profile $unknown) -eq 'Low end') 'saturated WMI reading stays unknown'
     $legacy = 2GB
     Assert-Pick ((Get-Hardware).VramGB -eq 2) 'unsaturated WMI reading retained'
+    foreach ($noWindow in $false,$true) {
+        $NoGui = $noWindow
+        [IO.File]::WriteAllLines($Ini,[string[]]@('SmoothOnce=6','Profile=Other','Resolution=936p','FrameRate=45','Console=Series S'))
+        $saved = Load-Settings
+        Save-Settings $saved
+        $saved = Load-Settings
+        $nv = @{Gpu='NVIDIA GeForce GTX 1660'; Gen='Other'; IsAMD=$false; VramGB=6; RamGB=16; Threads=8}
+        foreach ($game in $false,$true) {
+            $run = Get-Launch $nv $saved -ForGame:$game
+            Assert-Pick ($saved.Profile -eq 'Auto' -and $run.GpuProfile -eq 'GTX 16xx' -and
+                $run.Env.JAXE_NVIDIA_MESH_GUARD -eq '1' -and $run.Game.resolution -eq '1664x936' -and
+                $run.Game.frame_rate -eq '45' -and $run.Cmd[1] -eq 'series-s') "Other migration, NoGui=$noWindow ForGame=$game"
+        }
+    }
     # Upgrades must preserve effective settings, including the old meaning of Profile.
     $script:screen = @{Width=3840;Height=2160}
     $hw = @{Gpu='RX 7600'; Gen='RDNA3'; IsAMD=$true; VramGB=8; RamGB=16; Threads=8}
@@ -647,6 +1343,11 @@ try {
     if ($failures.Count) { throw "$($failures.Count) profile checks failed" }
 } finally {
     [IO.File]::Delete($Ini)
+    if ([IO.Directory]::Exists("$Root\stub\dlss")) {
+        [IO.File]::Delete("$Root\stub\dlss\nvngx_dlss.dll")
+        [IO.Directory]::Delete("$Root\stub\dlss")
+        [IO.Directory]::Delete("$Root\stub")
+    }
     if ([IO.Directory]::Exists("$Root\logs")) { [IO.Directory]::Delete("$Root\logs") }
     [IO.Directory]::Delete($Root)
 }

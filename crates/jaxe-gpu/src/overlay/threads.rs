@@ -65,6 +65,7 @@ pub(crate) fn tick(hitch: Option<Hitch>) {
     if !super::perf::needs_samples()
         && !crate::perflog::on()
         && !tracing::enabled!(tracing::Level::INFO)
+        && !crate::mips::pooling()
     {
         return;
     }
@@ -127,8 +128,12 @@ fn run(rx: mpsc::Receiver<Option<Hitch>>) {
             tracing::info!(pcie_current = %current, pcie_max = %maximum, "host GPU");
         }
     }
+    let mut last_window = None;
     let mut last_report = None;
     for hitch in rx {
+        // Returning idle pages to Windows can take time. Keep that work
+        // off Present and outside the texture registry.
+        crate::mips::maintain_read_buffers();
         let at = Instant::now();
         let figures = sampler.sample();
         let snapshot = log
@@ -141,10 +146,20 @@ fn run(rx: mpsc::Receiver<Option<Hitch>>) {
         } else {
             0
         };
-        let readings = sensors::sample(counters.as_ref(), mask);
+        let mut readings = sensors::sample(counters.as_ref(), mask);
+        if snapshot || (mask & super::perf::RAM != 0 && super::perf::state() == super::perf::FULL) {
+            readings.commit_mib = commit_mib();
+        }
         if snapshot {
             last_report = Some(at);
-            let line = hardware_sample(figures.as_ref(), &readings, commit_mib());
+            let window = crate::host::window_sample();
+            if window != last_window {
+                if let Some(sample) = &window {
+                    tracing::info!("presentation window: {sample}");
+                }
+                last_window = window;
+            }
+            let line = hardware_sample(figures.as_ref(), &readings);
             tracing::info!(
                 foreground = crate::frame::foreground(),
                 "hardware sample {line}"
@@ -183,7 +198,7 @@ fn commit_mib() -> Option<(usize, usize)> {
 
 // A contemporaneous sample, not the cause of the preceding frame. Keep the
 // existing frame-spike and storage-wait lines compatible with log readers.
-fn hardware_sample(cpu: Option<&Figures>, s: &Readings, commit: Option<(usize, usize)>) -> String {
+fn hardware_sample(cpu: Option<&Figures>, s: &Readings) -> String {
     use std::fmt::Write;
     let mut line = String::new();
     let extra = &s.extra;
@@ -226,10 +241,10 @@ fn hardware_sample(cpu: Option<&Figures>, s: &Readings, commit: Option<(usize, u
             s.total >> 20
         );
     }
-    if let Some(v) = s.resident {
+    if let Some(v) = s.resident.or(s.private_commit) {
         let _ = write!(line, "process_private_mib={} ", v >> 20);
     }
-    if let Some((used, limit)) = commit {
+    if let Some((used, limit)) = s.commit_mib {
         let _ = write!(line, "commit_mib={used} commit_limit_mib={limit} ");
     }
     if let Some(v) = extra.page_reads {
@@ -266,9 +281,9 @@ fn append_drives(line: &mut String, s: &Readings) {
 #[test]
 fn hardware_log_only_includes_a_cpu_temperature_when_available() {
     let mut readings = Readings::default();
-    assert!(!hardware_sample(None, &readings, None).contains("cpu_c="));
+    assert!(!hardware_sample(None, &readings).contains("cpu_c="));
     readings.cpu_temp = Some(68.2);
-    let line = hardware_sample(None, &readings, None);
+    let line = hardware_sample(None, &readings);
     assert!(line.contains("cpu_c=68 "));
     assert!(!line.contains("gpu_c="));
 }
@@ -279,12 +294,12 @@ fn drive_samples_keep_idle_distinct_from_unknown_and_keep_the_measured_interval(
         disk_interval: Some(Duration::from_millis(2337)),
         ..Default::default()
     };
-    assert!(!hardware_sample(None, &s, Some((1, 2))).contains("disk_"));
+    assert!(!hardware_sample(None, &s).contains("disk_"));
     s.drives[0].busy_pct = Some(0.0);
     s.drives[1].busy_pct = Some(98.2);
     s.drives[1].ms = Some(28.0);
     s.drives[1].queue = Some(2.5);
-    let text = hardware_sample(None, &s, None);
+    let text = hardware_sample(None, &s);
     assert!(text.contains("game_disk_busy_pct=0.0 "));
     assert!(!text.contains("game_disk_ms_per_read"));
     assert!(text.contains("cache_disk_busy_pct=98.2 "));
@@ -295,7 +310,10 @@ fn drive_samples_keep_idle_distinct_from_unknown_and_keep_the_measured_interval(
 #[test]
 fn hardware_sample_separates_process_pressure_from_other_activity() {
     let mut s = Readings::default();
-    assert!(hardware_sample(None, &s, None).is_empty());
+    assert!(hardware_sample(None, &s).is_empty());
+    s.commit_mib = Some((24000, 24576));
+    s.private_commit = Some(8192 << 20);
+    assert!(hardware_sample(None, &s).contains("process_private_mib=8192"));
     s.available = Some(512 << 20);
     s.total = 16384 << 20;
     s.resident = Some(4096 << 20);
@@ -305,7 +323,7 @@ fn hardware_sample_separates_process_pressure_from_other_activity() {
         process: 42.0,
         ..Default::default()
     };
-    let text = hardware_sample(Some(&cpu), &s, Some((24000, 24576)));
+    let text = hardware_sample(Some(&cpu), &s);
     assert!(text.contains("process_cpu_pct=42"));
     assert!(text.contains("process_private_mib=4096"));
     assert!(!text.to_ascii_lowercase().contains("jaxe_"));
@@ -598,6 +616,100 @@ pub(crate) fn name_of(thread: u32) -> String {
 }
 
 #[test]
+fn ram_split_tracks_background_use_without_growing_compact() {
+    use super::{Band, Place, SLOTS, perf};
+
+    // Isolate the global HUD mode, language and sensor sample.
+    const CHILD: &str = "JAXE_TEST_RAM_PANEL";
+    if std::env::var_os(CHILD).is_none() {
+        let run = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", std::thread::current().name().unwrap()])
+            .env(CHILD, "1")
+            .env("JAXE_HARDWARE_LOG", "0")
+            .output()
+            .unwrap();
+        let log = String::from_utf8_lossy(&run.stdout);
+        assert!(
+            run.status.success() && log.contains("1 passed"),
+            "{log}{}",
+            String::from_utf8_lossy(&run.stderr)
+        );
+        return;
+    }
+
+    jaxe_core::i18n::set_language(Some("en"));
+    let panel = |mode, mask, available: u64, slot: usize| {
+        let reading = Readings {
+            available: Some(available << 30),
+            total: 32 << 30,
+            resident: Some(8 << 30),
+            commit_mib: Some((34 << 10, 43 << 10)),
+            ..Default::default()
+        };
+        *LAST.lock().unwrap() = Some((Instant::now(), None, reading));
+        perf::set_state(0);
+        perf::set_items(mask);
+        perf::toggle();
+        if mode == perf::COMPACT {
+            perf::toggle();
+        }
+        perf::frame();
+        SLOTS[slot].panel.lock().unwrap().as_ref().unwrap().1.clone()
+    };
+    let corner = Place::Corner as usize;
+    let labels = |p: &super::Panel| {
+        p.rows
+            .iter()
+            .flat_map(|r| r.spans.iter().map(|s| s.text.as_str()))
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    let first = panel(perf::FULL, perf::RAM, 14, corner);
+    let text = labels(&first);
+    assert!(text.contains("Jaxe 8.0 GB") && text.contains("OS + other 10.0 GB"), "{text}");
+    assert!(text.contains("Commit 34.0/43.0 GB") && text.contains("9.0 GB left"));
+    let meter = |p: &super::Panel| {
+        p.rows
+            .iter()
+            .find_map(|r| match &r.band {
+                Band::Meter { parts, .. } => Some(parts.clone()),
+                _ => None,
+            })
+            .unwrap()
+    };
+    let next = panel(perf::FULL, perf::RAM, 4, corner);
+    assert!(labels(&next).contains("OS + other 20.0 GB"));
+    assert_eq!(meter(&first)[0].0, u16::MAX / 4);
+    assert_eq!(meter(&first)[0], meter(&next)[0]);
+    assert!(meter(&first)[1].0 < meter(&next)[1].0);
+    let compact = panel(perf::COMPACT, perf::RAM, 4, corner);
+    assert_eq!(compact.rows.len(), 1);
+    assert!(labels(&compact).contains("Jaxe 8.0 GB") && labels(&compact).contains("4.0 GB"));
+    let off = panel(perf::FULL, perf::FPS, 4, corner);
+    assert!(!labels(&off).contains("Jaxe") && !labels(&off).contains("Commit"));
+    let index = perf::ITEMS
+        .iter()
+        .position(|&(_, bit, _)| bit == perf::RAM)
+        .unwrap();
+    perf::set_placement(index, Some([5, 5, 100]));
+    let detached = panel(perf::FULL, perf::RAM | perf::FPS, 14, index + 3);
+    assert_eq!(labels(&detached), text);
+
+    for (tag, _) in jaxe_core::i18n::languages() {
+        jaxe_core::i18n::set_language(Some(tag));
+        let part = panel(perf::FULL, perf::RAM, 14, index + 3);
+        assert_eq!(part.rows.len(), 4);
+        for row in &part.rows {
+            if let [a, b] = row.spans.as_slice() {
+                let end = |s: &super::Span| s.column as usize + jaxe_core::i18n::display_width(&s.text);
+                assert!(end(a) + 2 <= b.column as usize, "{tag} {row:?}");
+                assert!(end(b) <= part.columns as usize, "{tag} {row:?}");
+            }
+        }
+    }
+}
+
+#[test]
 fn full_panel_avoids_guessing_at_the_cap_or_under_mixed_load() {
     use super::{Place, SLOTS, perf};
     use crate::frame;
@@ -614,7 +726,10 @@ fn full_panel_avoids_guessing_at_the_cap_or_under_mixed_load() {
                 .env("JAXE_LOADING_FPS", "60")
                 .env_remove("JAXE_BACKGROUND_FPS")
                 .env("JAXE_CONSOLE_SHOWN", "SERIES X")
-                .env("JAXE_GPU_PROFILE_SHOWN", "RX 9000")
+                .env(
+                    "JAXE_GPU_PROFILE_SHOWN",
+                    if vsync == "1" { "GTX 16xx" } else { "RX 9000" },
+                )
                 .output()
                 .unwrap();
             let log = String::from_utf8_lossy(&run.stdout);
@@ -658,7 +773,14 @@ fn full_panel_avoids_guessing_at_the_cap_or_under_mixed_load() {
     frame::set_phase(false, false);
     let cpu = panel(0, 70.0, Some(95.0));
     let gpu = panel(0, 99.0, Some(40.0));
-    assert!(gpu.windows(5).any(|s| s == ["PROFILE", "SERIES X", "GPU PROFILE", "RX 9000", "RT"]));
+    let series = if vsync == "1" { "GTX 16xx" } else { "RX 9000" };
+    assert!(
+        gpu.windows(7).any(|s| {
+            s[..5] == ["PROFILE", "SERIES X", "GPU PROFILE", series, "GPU DRIVER"]
+                && matches!(s[5].as_str(), "DX12 (native)" | "RADV (experimental)" | "vkd3d-proton")
+                && s[6] == "RT"
+        })
+    );
     assert!(gpu.iter().any(|s| s == "~16.5 ms"));
     if vsync == "1" {
         no_hint(cpu);
@@ -726,8 +848,24 @@ fn local_hardware_report() {
             pipeline_max_us: 0,
         }))
         .unwrap();
+        if !super::hardware_log() {
+            perf::set_items(perf::RAM);
+            perf::set_state(perf::FULL);
+            tx.send(None).unwrap();
+        }
         drop(tx);
         sampler.join().unwrap();
+        if !super::hardware_log() {
+            let s = readings();
+            assert!(s.available.is_some() && s.total > 0);
+            assert!(s.resident.or(s.private_commit).is_some());
+            assert!(s.commit_mib.is_some_and(|(used, limit)| used > 0 && limit > 0));
+            perf::frame();
+            let held = SLOTS[Place::Corner as usize].panel.lock().unwrap();
+            let rows = &held.as_ref().unwrap().1.rows;
+            let commit = jaxe_core::i18n::text("perf.commit");
+            assert!(rows.iter().flat_map(|r| &r.spans).any(|s| s.text.starts_with(commit)));
+        }
         jaxe_core::logging::flush();
         return;
     }

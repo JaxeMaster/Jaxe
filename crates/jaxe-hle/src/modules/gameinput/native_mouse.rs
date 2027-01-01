@@ -20,8 +20,9 @@ const MIN_WHEEL_SENS: f32 = 0.0005;
 const MAX_WHEEL_SENS: f32 = 0.1;
 /// If `look_pull` has not fired for this long during captured gameplay, the
 /// camera is locked (e.g., carjacking / fishing / lockpicking minigame) and
-/// mouse deltas automatically feed the virtual Right Stick.
-const AUTO_RIGHT_STICK_IDLE_US: u64 = 80_000;
+/// mouse deltas automatically feed the virtual Right Stick. Longer than a slow
+/// frame: its camera asks late, and the movement made meanwhile is its turn.
+const AUTO_RIGHT_STICK_IDLE_US: u64 = 250_000;
 const DEFAULT_MAP_DRAG_SENS: f32 = 2.5;
 const MIN_MAP_DRAG_SENS: f32 = 0.05;
 const MAX_MAP_DRAG_SENS: f32 = 50.0;
@@ -128,6 +129,7 @@ struct WheelStepCtx {
 #[derive(Clone, Copy, Debug, Default)]
 struct RightStickMouseState {
     active: bool,
+    automatic: bool,
     cx: f32,
     cy: f32,
     motion_until_us: u64,
@@ -135,6 +137,7 @@ struct RightStickMouseState {
 
 static RIGHT_STICK_STATE: Mutex<RightStickMouseState> = Mutex::new(RightStickMouseState {
     active: false,
+    automatic: false,
     cx: 0.0,
     cy: 0.0,
     motion_until_us: 0,
@@ -142,6 +145,7 @@ static RIGHT_STICK_STATE: Mutex<RightStickMouseState> = Mutex::new(RightStickMou
 /// The mouse's left stick while the door snap gun's step runs ([`crate::snapgun`]).
 static SNAP_GUN_STICK: Mutex<RightStickMouseState> = Mutex::new(RightStickMouseState {
     active: false,
+    automatic: false,
     cx: 0.0,
     cy: 0.0,
     motion_until_us: 0,
@@ -185,6 +189,7 @@ static MAP_DRAG_DY: AtomicI32 = AtomicI32::new(0);
 static MAP_DRAG_STEP: Mutex<Option<MapDragStep>> = Mutex::new(None);
 static MAP_ZOOM_WHEEL_DELTA: AtomicI32 = AtomicI32::new(0);
 static MAP_MOUSE_CURSOR_ACTIVE: AtomicBool = AtomicBool::new(false);
+static MAP_RETICLE_ACTIVE: AtomicBool = AtomicBool::new(false);
 static UI_CURSOR_NX_BITS: AtomicU32 = AtomicU32::new(HALF_F32_BITS);
 static UI_CURSOR_NY_BITS: AtomicU32 = AtomicU32::new(HALF_F32_BITS);
 static LAST_CLIENT_XY: Mutex<Option<(i32, i32)>> = Mutex::new(None);
@@ -192,6 +197,91 @@ static MENU_HOVER_SEQ: AtomicU64 = AtomicU64::new(0);
 static MENU_HOVER_CONSUMED_SEQ: AtomicU64 = AtomicU64::new(0);
 static MAP_CURSOR_SEQ: AtomicU64 = AtomicU64::new(0);
 static MAP_CURSOR_CONSUMED_SEQ: AtomicU64 = AtomicU64::new(0);
+// Filter before counts enter either the viewport prediction or the look
+// block. Once a gesture starts, pass even one-count corrections unchanged.
+static LOOK_THRESHOLD: AtomicU32 = AtomicU32::new(0);
+static DRIVING_LOOK: Mutex<DrivingLook> = Mutex::new(DrivingLook::idle());
+
+#[derive(Clone, Copy)]
+struct DrivingLook {
+    pending: (i32, i32),
+    since: u64,
+    active: bool,
+}
+
+impl DrivingLook {
+    const fn idle() -> Self {
+        Self { pending: (0, 0), since: 0, active: false }
+    }
+
+    fn motion(&mut self, dx: i32, dy: i32, us: u64, threshold: u32) -> (i32, i32) {
+        // Use a bounded window, so sparse sensor noise cannot accumulate
+        // forever. Opposite counts cancel. Deliver the entire first gesture.
+        if us.saturating_sub(self.since) > 100_000 {
+            *self = Self::idle();
+        }
+        if self.active {
+            // Tiny corrections pass during a gesture but background noise
+            // alone must not extend this grace period indefinitely.
+            if dx.unsigned_abs().max(dy.unsigned_abs()) >= threshold {
+                self.since = us;
+            }
+            return (dx, dy);
+        }
+        if self.pending == (0, 0) {
+            self.since = us;
+        }
+        let x = self.pending.0.saturating_add(dx);
+        let y = self.pending.1.saturating_add(dy);
+        if x.unsigned_abs().max(y.unsigned_abs()) < threshold {
+            self.pending = (x, y);
+            return (0, 0);
+        }
+        self.active = true;
+        self.since = us;
+        (x, y)
+    }
+}
+
+fn look_threshold(driving: bool, pad: bool) -> u32 {
+    match (driving, pad) {
+        (false, _) => 0,
+        (true, false) => 2,
+        (true, true) => 4,
+    }
+}
+
+fn set_look_threshold(threshold: u32) {
+    let previous = LOOK_THRESHOLD.load(Ordering::Relaxed);
+    if previous != threshold {
+        // Do not lose a slow gesture as throttle pressure changes.
+        if threshold == 0 || previous == 0 {
+            *lock(&DRIVING_LOOK) = DrivingLook::idle();
+        }
+        LOOK_THRESHOLD.store(threshold, Ordering::Relaxed);
+    }
+}
+
+fn queue_motion(dx: i32, dy: i32, relative: bool) {
+    if (dx, dy) == (0, 0) {
+        return;
+    }
+    let threshold = LOOK_THRESHOLD.load(Ordering::Relaxed);
+    let (dx, dy) = if threshold != 0 && !right_stick_mouse_active() && !cached_radial_wheel_active() {
+        lock(&DRIVING_LOOK).motion(dx, dy, now(), threshold)
+    } else {
+        (dx, dy)
+    };
+    if (dx, dy) == (0, 0) {
+        return;
+    }
+    if relative {
+        super::prompts::motion(dx, dy);
+    }
+    RAW_DX.fetch_add(dx, Ordering::Relaxed);
+    RAW_DY.fetch_add(dy, Ordering::Relaxed);
+}
+
 static BLEND_LATCH: Mutex<(usize, u64, i32, i32)> = Mutex::new((0, 0, 0, 0));
 
 pub(super) fn note_pad_delivered(ts: u64) {
@@ -825,6 +915,23 @@ pub fn map_mouse_cursor_active() -> bool {
 
 pub fn set_map_mouse_cursor_active(active: bool) {
     MAP_MOUSE_CURSOR_ACTIVE.store(active, Ordering::Relaxed);
+    if !active {
+        set_map_reticle_active(false);
+    }
+}
+
+pub(crate) fn map_reticle_active() -> bool {
+    MAP_RETICLE_ACTIVE.load(Ordering::Relaxed)
+}
+
+pub(crate) fn set_map_reticle_active(active: bool) {
+    // The map can take over or close without another mouse move. Ask the window
+    // thread to choose the cursor again only when that ownership changes.
+    if map_reticle_active() != active
+        && MAP_RETICLE_ACTIVE.swap(active, Ordering::Relaxed) != active
+    {
+        notify_window_cursor(GAME_HWND.load(Ordering::Relaxed) as _);
+    }
 }
 
 fn raw_ui_norm(x: i32, y: i32, client_size: Option<(i32, i32)>) -> [f32; 2] {
@@ -934,22 +1041,25 @@ pub(crate) fn on_foot_held() -> bool {
     ON_FOOT_HELD.load(Ordering::Relaxed)
 }
 
+/// The seat whose keys act now: a driver has the on-foot ones while the on-foot key is held or a
+/// step needs both sticks (`two_sticks`, [`crate::snapgun::two_sticks_active`]).
 fn control_seat(
     seat: VehicleSeat,
     mode: InputMode,
+    two_sticks: bool,
     bindings: &mnk::Bindings,
     keys: &[KeyState],
     mouse_held: impl Fn(u8) -> bool,
 ) -> VehicleSeat {
     if seat == VehicleSeat::Driver
         && matches!(mode, InputMode::Gameplay | InputMode::RadialWheel)
-        && bindings.on_foot_hold.iter().any(|&bound| {
+        && (two_sticks || bindings.on_foot_hold.iter().any(|&bound| {
             if mnk::is_mouse_button(bound.vk) || matches!(bound.vk, mnk::WHEEL_UP | mnk::WHEEL_DOWN) {
                 mouse_held(bound.vk)
             } else {
                 keys.iter().any(|key| binding_held(bound, key))
             }
-        })
+        }))
     {
         VehicleSeat::None
     } else {
@@ -1494,6 +1604,19 @@ pub fn pending_mouse_delta() -> (i32, i32) {
     (RAW_DX.load(Ordering::Relaxed), RAW_DY.load(Ordering::Relaxed))
 }
 
+/// The right stick as frame warp turns the picture by it: at rest while a menu, the map or the weapon wheel has
+/// the stick, as [`pending_mouse_delta`] is then. The camera stands still there, and so must the picture.
+/// (vodka's frame warp locks its turn in menus too: a1070b55, skuza-oss, GPL-3.0-or-later.)
+pub(super) fn warp_stick(pad: Option<PadState>) -> Option<(f32, f32)> {
+    pad.map(|p| {
+        if crate::mousehook::is_menu_or_paused() || crate::mousehook::is_radial_wheel_active() {
+            (0.0, 0.0)
+        } else {
+            (p.right_x, p.right_y)
+        }
+    })
+}
+
 pub fn take_mouse_delta_for_block(block_addr: usize) -> (i32, i32) {
     take_mouse_delta_at(block_addr, now())
 }
@@ -1507,10 +1630,10 @@ fn take_mouse_delta_at(block_addr: usize, now_us: u64) -> (i32, i32) {
     if cached_radial_wheel_active() || right_stick_mouse_active() {
         return (0, 0);
     }
-    LAST_LOOK_PULL_US.store(now_us, Ordering::Relaxed);
     {
         let mut ws = lock(&WHEEL_STATE);
         if ws.active {
+            LAST_LOOK_PULL_US.store(now_us, Ordering::Relaxed);
             *ws = WheelState::default();
             RAW_DX.store(0, Ordering::Relaxed);
             RAW_DY.store(0, Ordering::Relaxed);
@@ -1518,13 +1641,21 @@ fn take_mouse_delta_at(block_addr: usize, now_us: u64) -> (i32, i32) {
             return (0, 0);
         }
     }
-    {
-        let mut rs = lock(&RIGHT_STICK_STATE);
-        if rs.active {
-            *rs = RightStickMouseState::default();
+    // The polling thread decides whether to take the counts under the same lock.
+    let mut rs = lock(&RIGHT_STICK_STATE);
+    if right_stick_mouse_active() || !mouse_captured() || cached_radial_wheel_active() {
+        return (0, 0);
+    }
+    LAST_LOOK_PULL_US.store(now_us, Ordering::Relaxed);
+    if rs.active {
+        let automatic = rs.automatic;
+        *rs = RightStickMouseState::default();
+        *lock(&BLEND_LATCH) = (0, 0, 0, 0);
+        // An automatic poll already took its counts. Motion since that poll
+        // belongs to the returning camera. Explicit stick modes still reset.
+        if !automatic {
             RAW_DX.store(0, Ordering::Relaxed);
             RAW_DY.store(0, Ordering::Relaxed);
-            *lock(&BLEND_LATCH) = (0, 0, 0, 0);
             return (0, 0);
         }
     }
@@ -1775,6 +1906,9 @@ pub fn apply_effective_capture(
     if prev == capture {
         return;
     }
+    set_look_threshold(0);
+    crate::mousehook::clear_vehicle_look();
+    *lock(&BLEND_LATCH) = (0, 0, 0, 0);
     *lock(&SCOPE_SCROLL) = ScopeScroll::default();
     RAW_DX.store(0, Ordering::Relaxed);
     RAW_DY.store(0, Ordering::Relaxed);
@@ -1881,7 +2015,7 @@ pub fn on_window_unfocused(destroyed_hwnd: windows_sys::Win32::Foundation::HWND)
             Ordering::Relaxed,
         );
     }
-    MAP_MOUSE_CURSOR_ACTIVE.store(false, Ordering::Relaxed);
+    set_map_mouse_cursor_active(false);
     clear_map_inputs();
     mnk::clear_wheel();
     *lock(&RADIO) = None;
@@ -1964,9 +2098,7 @@ pub fn on_raw_input(hwnd: windows_sys::Win32::Foundation::HWND, lparam: isize) {
         }
     }
     if (mouse.usFlags & MOUSE_MOVE_ABSOLUTE) == 0 {
-        super::prompts::motion(mouse.lLastX, mouse.lLastY);
-        RAW_DX.fetch_add(mouse.lLastX, Ordering::Relaxed);
-        RAW_DY.fetch_add(mouse.lLastY, Ordering::Relaxed);
+        queue_motion(mouse.lLastX, mouse.lLastY, true);
     } else if !hwnd.is_null() {
         let mut rect = RECT::default();
         let mut cur = POINT::default();
@@ -1978,8 +2110,7 @@ pub fn on_raw_input(hwnd: windows_sys::Win32::Foundation::HWND, lparam: isize) {
                     y: (rect.bottom - rect.top) / 2,
                 };
                 if ClientToScreen(hwnd, &mut center) != 0 {
-                    RAW_DX.fetch_add(cur.x - center.x, Ordering::Relaxed);
-                    RAW_DY.fetch_add(cur.y - center.y, Ordering::Relaxed);
+                    queue_motion(cur.x - center.x, cur.y - center.y, false);
                     SetCursorPos(center.x, center.y);
                 }
             }
@@ -2451,6 +2582,20 @@ pub(super) fn sample_overlay(pads: &[Option<PadState>; PADS], keys: &[KeyState])
         mouse_captured(),
     );
 
+    // Use real host controls before merging the keyboard overlay. A connected
+    // but untouched pad must not change the mouse's starting threshold.
+    let driving = seat == VehicleSeat::Driver
+        && mode == InputMode::Gameplay
+        && !cinematic
+        && crate::mousehook::auto_follow()
+        && !crate::mousehook::is_first_person_aim_camera_active();
+    let pad = driving && pads.iter().flatten().any(PadState::pressed);
+    set_look_threshold(look_threshold(driving, pad));
+    if pad && pads.iter().flatten().any(|p| p.right_x.abs().max(p.right_y.abs()) > 0.25) {
+        // A deliberate stick look takes over from an earlier mouse gesture.
+        crate::mousehook::clear_vehicle_look();
+    }
+
     // Serialize the physical snapshot with button messages so an old "up"
     // sample cannot consume a new press.
     let mut ui = lock(&UI_STATE);
@@ -2574,16 +2719,20 @@ pub(super) fn sample_overlay(pads: &[Option<PadState>; PADS], keys: &[KeyState])
                 _ => mnk::is_mouse_button(vk) && clicks & (1 << vk) != 0,
             };
             let actual_seat = seat;
-            let seat = control_seat(actual_seat, mode, &b, keys, held);
+            let seat = control_seat(
+                actual_seat,
+                mode,
+                crate::snapgun::two_sticks_active(),
+                &b,
+                keys,
+                held,
+            );
             ON_FOOT_HELD.store(seat != actual_seat, Ordering::Relaxed);
             let drone = seat == VehicleSeat::AircraftPilot && crate::mousehook::flying_drone();
             if drone {
                 b = Arc::new(drone_bindings(&b));
             }
             let now_us = now();
-            let last_look = LAST_LOOK_PULL_US.load(Ordering::Relaxed);
-            let auto_rs =
-                last_look != 0 && now_us.saturating_sub(last_look) >= AUTO_RIGHT_STICK_IDLE_US;
             let script_look = !wheel_active
                 && seat == VehicleSeat::None
                 && crate::mousehook::is_script_camera_active();
@@ -2689,6 +2838,10 @@ pub(super) fn sample_overlay(pads: &[Option<PadState>; PADS], keys: &[KeyState])
                     });
                 // The drone turns on the right stick, so its mouse drives that stick as a scripted camera's does.
                 let stick_look = script_look || drone;
+                let mut rs = lock(&RIGHT_STICK_STATE);
+                let last_look = LAST_LOOK_PULL_US.load(Ordering::Relaxed);
+                let auto_rs =
+                    last_look != 0 && now_us.saturating_sub(last_look) >= AUTO_RIGHT_STICK_IDLE_US;
                 RIGHT_STICK_MOUSE_HELD.store(manual_rs || stick_look, Ordering::Relaxed);
                 if manual_rs || stick_look {
                     // Refresh so releasing the modifier returns cleanly to camera aiming
@@ -2696,8 +2849,8 @@ pub(super) fn sample_overlay(pads: &[Option<PadState>; PADS], keys: &[KeyState])
                     LAST_LOOK_PULL_US.store(now_us, Ordering::Relaxed);
                 }
                 let active_rs = !snap_gun && (manual_rs || stick_look || auto_rs);
-                let mut rs = lock(&RIGHT_STICK_STATE);
                 if active_rs {
+                    rs.automatic = auto_rs && !manual_rs && !stick_look;
                     let dx = RAW_DX.swap(0, Ordering::AcqRel);
                     let dy = RAW_DY.swap(0, Ordering::AcqRel);
                     *lock(&BLEND_LATCH) = (0, 0, 0, 0);
@@ -2757,8 +2910,74 @@ pub(super) fn sample_overlay(pads: &[Option<PadState>; PADS], keys: &[KeyState])
 }
 
 #[cfg(test)]
+pub(crate) fn test_map_confirm() -> bool {
+    TEST_FOCUS.store(true, Ordering::Relaxed);
+    sample_overlay(&[None; PADS], &[]).pad.buttons & A != 0
+}
+
+#[cfg(test)]
+pub(crate) fn test_driver_motion(mouse_x: i32, stick_x: f32) {
+    TEST_FOCUS.store(true, Ordering::Relaxed);
+    let mut pads = [None; PADS];
+    pads[0] = Some(PadState { left_x: 0.6, right_x: stick_x, ..Default::default() });
+    assert_eq!(sample_overlay(&pads, &[]).seat, VehicleSeat::Driver);
+    assert!(mouse_captured());
+    queue_motion(mouse_x, 0, true);
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn driving_noise_expires_but_a_slow_pan_delivers_all_counts() {
+        let mut look = DrivingLook::idle();
+        let threshold = look_threshold(true, true);
+        for t in [10, 200_000, 400_000] {
+            assert_eq!(look.motion(1, 0, t, threshold), (0, 0));
+            assert_eq!(look.motion(-1, 0, t + 1, threshold), (0, 0));
+        }
+        // Three small movements in the same direction are retained.
+        for t in [410_000, 420_000, 430_000] {
+            assert_eq!(look.motion(1, 0, t, threshold), (0, 0));
+        }
+        assert_eq!(look.motion(1, -1, 440_000, threshold), (4, -1));
+        assert_eq!(look.motion(0, 1, 500_000, threshold), (0, 1));
+        assert_eq!(look.motion(0, -1, 550_000, threshold), (0, 0));
+        assert_eq!(look.motion(0, -1, 700_000, threshold), (0, 0));
+        assert_eq!(look.motion(0, -1, 710_000, look_threshold(true, false)), (0, -2));
+    }
+
+    #[test]
+    fn idle_mouse_leaves_vehicle_look_neutral_in_prediction_and_both_camera_blocks() {
+        const NAME: &str = concat!(
+            "modules::gameinput::native_mouse::tests::",
+            "idle_mouse_leaves_vehicle_look_neutral_in_prediction_and_both_camera_blocks"
+        );
+        if mnk::alone(NAME, None, &[]).is_none() {
+            return;
+        }
+        CAPTURED.store(true, Ordering::SeqCst);
+        let pad = PadState { right_trigger: 0.8, ..Default::default() };
+        set_look_threshold(look_threshold(true, pad.pressed()));
+        queue_motion(1, 1, true);
+        queue_motion(-1, -1, true);
+        queue_motion(2, 0, false);
+        assert_eq!(pending_mouse_delta(), (0, 0));
+        assert_eq!(take_mouse_delta_at(1, 20_000), (0, 0));
+        assert_eq!(take_mouse_delta_at(2, 20_100), (0, 0));
+
+        queue_motion(6, -2, true);
+        assert_eq!(pending_mouse_delta(), (8, -2));
+        assert_eq!(take_mouse_delta_at(1, 30_000), (8, -2));
+        assert_eq!(take_mouse_delta_at(2, 30_100), (8, -2));
+        assert_eq!(pending_mouse_delta(), (0, 0));
+
+        // On foot, a single count reaches the look block immediately.
+        set_look_threshold(look_threshold(false, true));
+        queue_motion(1, 0, true);
+        assert_eq!(take_mouse_delta_at(1, 40_000), (1, 0));
+    }
 
     #[test]
     fn driver_can_hold_and_trim_revs_without_switching_to_on_foot_controls() {
@@ -2856,6 +3075,24 @@ mod tests {
         mnk::queue_wheel(120);
         poll();
         assert_eq!(mnk::poll_wheel_key(), Some(mnk::WHEEL_UP));
+    }
+
+    #[test]
+    fn the_stick_turns_the_warped_picture_in_play_only() {
+        const NAME: &str = concat!(
+            "modules::gameinput::native_mouse::tests::",
+            "the_stick_turns_the_warped_picture_in_play_only"
+        );
+        if mnk::alone(NAME, None, &[]).is_none() {
+            return;
+        }
+        let pad = Some(PadState { right_x: 0.75, right_y: -0.5, ..Default::default() });
+        crate::mousehook::test_pause(false);
+        assert_eq!(warp_stick(pad), Some((0.75, -0.5)));
+        crate::mousehook::test_pause(true);
+        assert_eq!(warp_stick(pad), Some((0.0, 0.0)));
+        // No pad is not a pad at rest.
+        assert_eq!(warp_stick(None), None);
     }
 
     #[test]
@@ -3048,6 +3285,40 @@ mod tests {
     }
 
     #[test]
+    fn a_two_stick_step_gives_the_driver_wasd_as_the_left_stick_until_it_ends() {
+        let b = mnk::Bindings::default();
+        let sample = |virtual_key, two_sticks| {
+            let keys = [KeyState { virtual_key, ..Default::default() }];
+            let seat = control_seat(
+                VehicleSeat::Driver,
+                InputMode::Gameplay,
+                two_sticks,
+                &b,
+                &keys,
+                |_| false,
+            );
+            let pad = fallback_with_bindings(&b, &keys, seat, false, false, None);
+            [pad.left_x, pad.left_y, pad.left_trigger, pad.right_trigger]
+        };
+        for (key, step, driving) in [
+            (b'W', [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 0.0, 1.0]),
+            (b'S', [0.0, -1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0]),
+            (b'A', [-1.0, 0.0, 0.0, 0.0], [-1.0, 0.0, 0.0, 0.0]),
+            (b'D', [1.0, 0.0, 0.0, 0.0], [1.0, 0.0, 0.0, 0.0]),
+        ] {
+            assert_eq!(sample(key, true), step);
+            assert_eq!(sample(key, false), driving);
+        }
+        // Only a driver's keys change, and only in play.
+        let seat = |seat, mode| control_seat(seat, mode, true, &b, &[], |_| false);
+        assert_eq!(
+            seat(VehicleSeat::AircraftPilot, InputMode::Gameplay),
+            VehicleSeat::AircraftPilot
+        );
+        assert_eq!(seat(VehicleSeat::Driver, InputMode::Menu), VehicleSeat::Driver);
+    }
+
+    #[test]
     fn on_foot_hold_routes_driver_aim_and_fire_to_triggers_until_release() {
         let mut b = mnk::Bindings::default();
         let w = KeyState {
@@ -3063,7 +3334,7 @@ mod tests {
         let sample = |b: &mnk::Bindings, keys: &[KeyState], wheel: bool| {
             let held = |vk| matches!(vk, 1 | 2);
             let mode = resolve_input_mode(false, false, false, wheel, true);
-            let seat = control_seat(VehicleSeat::Driver, mode, b, keys, held);
+            let seat = control_seat(VehicleSeat::Driver, mode, false, b, keys, held);
             let typed = fallback_with_bindings(b, keys, seat, false, false, None);
             let (buttons, left_trigger, right_trigger, _) =
                 overlay_mouse_mapping(b, seat, false, wheel, false, None, held);
@@ -3104,7 +3375,7 @@ mod tests {
     fn on_foot_hold_respects_capture_and_leaves_other_seats_alone() {
         let mut b = mnk::Bindings::default();
         assert!(b.set_keys_for("OnFootHold", vec![6]));
-        let seat = |seat, mode, down| control_seat(seat, mode, &b, &[], |vk| down && vk == 6);
+        let seat = |seat, mode, down| control_seat(seat, mode, false, &b, &[], |vk| down && vk == 6);
         for mode in [
             InputMode::Menu,
             InputMode::SettingsMenu,
@@ -3800,4 +4071,18 @@ mod tests {
             d5.as_nanos() as f64 / n3 as f64
         );
     }
+}
+
+#[cfg(test)]
+pub(super) fn probe_input(x: i32, y: i32) {
+    TEST_FOCUS.store(true, Ordering::Relaxed);
+    if x != 0 || y != 0 {
+        assert!(mouse_captured());
+        queue_motion(x, y, true);
+    }
+}
+#[cfg(test)]
+pub(super) fn probe_elapsed(us: u64) {
+    assert!(now() > us);
+    LAST_LOOK_PULL_US.store(now() - us, Ordering::Relaxed);
 }

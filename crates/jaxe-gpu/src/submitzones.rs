@@ -212,15 +212,20 @@ pub(crate) struct Opened {
     prof_outer: Option<(usize, Instant)>,
 }
 
+fn account(idx: usize, start: Instant, end: Instant) {
+    let us = end.saturating_duration_since(start).as_micros() as u64;
+    PLACE_US[idx].fetch_add(us, Ordering::Relaxed);
+    if us >= 500 {
+        crate::queue_trace::span(NAMES[idx], start, end, 0);
+    }
+}
+
 /// In `place` until the guard goes.
 pub(crate) fn enter(place: Place) -> Opened {
     let now = Instant::now();
     let prof_outer = PROF_ACTIVE.with(|p| p.replace(Some((place_idx(place), now))));
     if let Some((outer_idx, outer_start)) = prof_outer {
-        PLACE_US[outer_idx].fetch_add(
-            now.saturating_duration_since(outer_start).as_micros() as u64,
-            Ordering::Relaxed,
-        );
+        account(outer_idx, outer_start, now);
     }
     if !jaxe_tracy::ON {
         return Opened {
@@ -243,10 +248,7 @@ pub(crate) fn submission() -> Opened {
     let now = Instant::now();
     let prof_outer = PROF_ACTIVE.with(|p| p.replace(Some((place_idx(Place::Lock), now))));
     if let Some((outer_idx, outer_start)) = prof_outer {
-        PLACE_US[outer_idx].fetch_add(
-            now.saturating_duration_since(outer_start).as_micros() as u64,
-            Ordering::Relaxed,
-        );
+        account(outer_idx, outer_start, now);
     }
     if !jaxe_tracy::ON {
         return Opened {
@@ -269,10 +271,7 @@ impl Drop for Opened {
         let now = Instant::now();
         let active = PROF_ACTIVE.with(|p| p.take());
         if let Some((idx, started)) = active {
-            PLACE_US[idx].fetch_add(
-                now.saturating_duration_since(started).as_micros() as u64,
-                Ordering::Relaxed,
-            );
+            account(idx, started, now);
         }
         if let Some((outer_idx, _)) = self.prof_outer.take() {
             PROF_ACTIVE.with(|p| p.set(Some((outer_idx, now))));
@@ -294,10 +293,7 @@ pub(crate) fn to(place: Place) {
     let now = Instant::now();
     let prev = PROF_ACTIVE.with(|p| p.replace(Some((place_idx(place), now))));
     if let Some((idx, started)) = prev {
-        PLACE_US[idx].fetch_add(
-            now.saturating_duration_since(started).as_micros() as u64,
-            Ordering::Relaxed,
-        );
+        account(idx, started, now);
     }
     if !jaxe_tracy::ON {
         return;

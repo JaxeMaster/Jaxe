@@ -14,6 +14,8 @@ Read the relevant guides below even if your agent does not discover skills autom
 | Name a branch or commit, prepare or follow up a PR | [$jaxe-pr](.agents/skills/jaxe-pr/SKILL.md) |
 | Prepare or publish a release or hotfix | [$jaxe-release](.agents/skills/jaxe-release/SKILL.md) · [Scan the final package](docs/release-scans.md). Only submit an archive approved for public distribution. Keep draft-only work local. Keep VirusTotal checks. A reviewed false positive does not block a release. Hold for credible threats or missing evidence. |
 
+**[Release naming](README.md#release-naming)** applies to releases, prereleases and hotfixes. Keep GPU vendor names such as AMD and NVIDIA out of titles, tags, build labels, package filenames and announcement headlines. Use `jaxe {tag}` for stable Windows release titles.
+
 ## Before merging or importing code
 
 Use the [maintainer review](.agents/skills/jaxe-pr/SKILL.md#maintainer-review) even for a clean cherry-pick or files copied directly into `main`. A review request authorizes no approval, merge or push.
@@ -33,6 +35,7 @@ Before handing off a change as ready, opening a PR or updating its code, do a se
 
 ## Shared rules
 
+- When a change uses someone else’s code, assets, research or ideas, add or update their entry in [THANKS.md](THANKS.md) in the same change. Name the original author or team, link the source and say what Jaxe used. Credit earlier authors when porting through a fork. Keep license and copyright notices intact.
 - Check the checkout, base, branch, status and diff first. Preserve existing work and authorship. Isolate your work in a separate worktree when needed. Stage only intended paths or hunks and inspect the staged diff. Never reset someone else's tree or overwrite a running install.
 - When several agents are already working, agree on file ownership, baseline and acceptance checks. Use separate build targets. Keep one owner for hardware, timing and publication. Hand off the tested revision, findings and open risks. Recheck the integrated result.
 - Keep one problem per change. Trace the setting or data from its source to every consumer, including fallbacks and persisted values. Include necessary tests, translations and docs. Avoid unrelated formatting or renames.

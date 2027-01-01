@@ -387,6 +387,12 @@ fn resolution((rx, ry): (u32, u32), (uw, uh): (u32, u32), pool_px: Option<u64>, 
     for c in CAMERA_ASPECT_CALLS {
         p.push((c + 1, rel(BASE_ASPECT_GETTER, c + 5).to_vec(), rel(STUB, c + 5).to_vec()));
     }
+    // The title already has a path that skips its preset-dependent lens
+    // adjustment. Use it for wide output so only the horizontal view grows.
+    // Keep the shared preset lookup and all standard-width views untouched.
+    if u64::from(rx) * 9 > u64::from(ry) * 16 {
+        p.push((0x4163235, hex("7515"), hex("eb15")));
+    }
     p.push((FOV_ASPECT_DISP, rel(0x615A1C0, FOV_ASPECT_DISP + 4).to_vec(), rel(entry, FOV_ASPECT_DISP + 4).to_vec()));
     Some(p)
 }
@@ -1127,6 +1133,21 @@ pub unsafe fn patch_at(o: &Options, base: usize, dir: Option<&Path>, jaxe: JaxeS
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn wide_camera_keeps_vertical_fov_without_changing_standard_output() {
+        let read = |_: usize, n: usize| Some(vec![0; n]);
+        for (size, wide) in [((2560, 1440), false), ((3440, 1440), true), ((5120, 1440), true)] {
+            let patches = super::resolution(size, size, None, Default::default(), &read).unwrap();
+            let branch = patches.iter().find(|p| p.0 == 0x4163235);
+            assert_eq!(branch.is_some(), wide, "{size:?}");
+            if let Some((at, before, after)) = branch {
+                assert_eq!(before, &[0x75, 0x15]);
+                assert_eq!(after[0], 0xeb);
+                assert_eq!(*at + 2 + after[1] as usize, super::FOV_HOOK);
+            }
+        }
+    }
+
     #[test]
     fn game_version_is_read_from_the_header_and_the_config() {
         let mut img = vec![0u8; 0x200];

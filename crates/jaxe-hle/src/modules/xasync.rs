@@ -100,8 +100,6 @@ impl Port {
             ready: Condvar::new(),
         });
         if mode == Mode::Serialized {
-            // The worker ends once it holds the last reference (every queue
-            // using the port is closed) and nothing is left to run.
             let worker = port.clone();
             std::thread::spawn(move || {
                 jaxe_tracy::thread_name("xasync: serialized port");
@@ -109,13 +107,22 @@ impl Port {
                 loop {
                     match worker.take(1000, || false) {
                         Some(task) => task.run(false),
-                        None if Arc::strong_count(&worker) == 1 => break,
+                        None if worker.finished() => break,
                         None => {}
                     }
                 }
             });
         }
         port
+    }
+
+    /// Whether a serialized port's worker, whose `take` found nothing, can
+    /// end: it holds the last reference (every queue using the port is
+    /// closed) and nothing is left to run. A task can come after `take` gave
+    /// up and before the last queue closed, so the tasks are looked at again
+    /// once no more can come.
+    fn finished(self: &Arc<Self>) -> bool {
+        Arc::strong_count(self) == 1 && lock(&self.tasks).is_empty()
     }
 
     fn submit(&self, task: Task, terminated: &AtomicBool) -> bool {
@@ -775,7 +782,18 @@ pub fn finished_with(
     identity: *const c_void,
     result: Result<Vec<u8>, HRESULT>,
 ) -> HRESULT {
-    type Data = Result<Vec<u8>, HRESULT>;
+    finished_with_delivery(block, identity, result, None)
+}
+
+/// The callback belongs to this result. A size probe, cancellation or failed
+/// retrieval cannot acknowledge delivery or outlive a reused block address.
+pub(super) fn finished_with_delivery(
+    block: *mut AsyncBlock,
+    identity: *const c_void,
+    result: Result<Vec<u8>, HRESULT>,
+    delivered: Option<Box<dyn FnOnce() + Send>>,
+) -> HRESULT {
+    type Data = (Result<Vec<u8>, HRESULT>, Option<Box<dyn FnOnce() + Send>>);
     extern "system" fn provider(op: u32, data: *const ProviderData) -> HRESULT {
         // SAFETY: the runtime passes valid provider data; the context is the
         // boxed result until cleanup frees it.
@@ -786,7 +804,7 @@ pub fn finished_with(
             OP_CLEANUP => drop(unsafe { Box::from_raw(result) }),
             OP_BEGIN => {
                 // SAFETY: as above. Copied out: completing may clean up.
-                let (hr, len) = match unsafe { &*result } {
+                let (hr, len) = match unsafe { &(*result).0 } {
                     Ok(bytes) => (S_OK, bytes.len()),
                     Err(hr) => (*hr, 0),
                 };
@@ -794,17 +812,20 @@ pub fn finished_with(
             }
             // SAFETY: as above; the runtime checked the buffer's size.
             OP_GET_RESULT => unsafe {
-                if let Ok(bytes) = &*result {
+                if let Ok(bytes) = &(*result).0 {
                     data.buffer
                         .cast::<u8>()
                         .copy_from(bytes.as_ptr(), bytes.len());
+                    if let Some(done) = (*result).1.take() {
+                        done();
+                    }
                 }
             },
             _ => {}
         }
         S_OK
     }
-    let context = Box::into_raw(Box::new(result));
+    let context = Box::into_raw(Box::new((result, delivered)));
     let hr = XAsyncBegin(
         block,
         context.cast(),
@@ -1135,6 +1156,26 @@ mod tests {
         assert_eq!(XTaskQueueCreate(0, 0, &mut q), S_OK);
         assert!(!q.is_null());
         q
+    }
+
+    #[test]
+    fn a_serialized_worker_stays_for_a_task_that_came_before_its_queue_closed() {
+        extern "system" fn ignore(_: *mut c_void, _: bool) {}
+        // Without the worker of `Port::new`: this test takes its place.
+        let port = Arc::new(Port {
+            mode: Mode::Serialized,
+            tasks: Mutex::default(),
+            ready: Condvar::new(),
+        });
+        let queue = Queue::new([port.clone(), port.clone()]);
+        assert!(port.take(0, || false).is_none());
+        assert!(!port.finished(), "the queue is open");
+        let task = Task::new(std::ptr::null_mut(), ignore);
+        assert_eq!(queue.submit(0, 0, task), S_OK);
+        drop(queue);
+        assert!(!port.finished(), "a task is left");
+        port.take(0, || false).unwrap().run(false);
+        assert!(port.finished());
     }
 
     #[test]

@@ -4,6 +4,20 @@ See [Frame scheduling and streaming experiments](frame-work.md) for the optional
 
 The gameplay HUD stays unchanged. Frame diagnostics use the existing log, capture workers and offline tools. The [runtime switch index](runtime-switches.md) links each literal environment variable to its consumers.
 
+## Check the presentation window
+
+With normal hardware logging, look for `presentation window` after startup and on changes. Compare the client and monitor origins and sizes in physical pixels, DPI and `covers_monitor`. Move the window between screens with different scale settings, then use Alt+Enter to check each screen. Fullscreen and Borderless share the monitor-sized path. The No Signal workaround deliberately leaves one pixel uncovered. The Windows launcher theme follows app colours and keeps the game overlays dark.
+
+The benchmark CSV records `window_foreground` once per second. A visible, non-minimized game window in front records 1, another window records 0 and an unavailable reading is blank. The launcher and unattended runner leave laps with lost or unknown focus unscored. Brief changes between samples can be missed. The offline comparison script also checks this column when present. Older captures require separate focus evidence.
+
+To measure presentation mode, use a separate diagnostic run with the [PresentMon console](https://github.com/GameTechDev/PresentMon/blob/main/README-ConsoleApplication.md). Supply the running game PID and a new CSV path. Keep the game in front during capture. Omit `--presentmon` to read an existing trace.
+
+```powershell
+python -B tools/present_modes.py trace.csv --pid 1234 --presentmon .\PresentMon.exe --seconds 30
+```
+
+The report counts presents by swap chain and the mode Windows reported. Look for Independent Flip or Composed Flip on the game chain. Neither full monitor coverage nor tearing support proves the presentation mode.
+
 ## Reading a slow frame
 
 Automatic tracing also captures the first continuous second of 50 to under 100 ms intervals outside the hitch cooldown. This adds at most one window per trace with up to eight preceding samples and three following samples. It leaves the next hitch and manual mark eligible. The intervals alone cannot identify a bottleneck or rule out an intentional frame cap.
@@ -14,12 +28,27 @@ Search for `hitch attribution` to see the dominant signal, the busiest submissio
 
 The order of `stages_us` is defined by [submitzones.rs](../crates/jaxe-gpu/src/submitzones.rs). Each reader keeps an independent baseline. These figures represent time charged to a stage during the interval and can span a frame boundary. Setting `JAXE_FRAME_TRACE=1` writes every frame and can produce large logs. The default automatic mode retains context around detected events.
 
+## Capture the queue around a hitch
+
+Set `JAXE_QUEUE_TRACE=1` in Advanced switches, leave frame tracing on automatic and restart. This is off by default and works in a normal release. Press **Ctrl+F1** just after a hitch for a manual capture. Remove the switch and restart after recording. `JAXE_FRAME_TRACE=0` or disabling info logging also disables these captures.
+
+Search the normal log for `queue history` and the matching `queue event` rows. The recorder keeps up to 256 recent events and captures them on a presentation interval over 50 ms, including during loading. Automatic captures are at least five seconds apart. A manual mark bypasses the cooldown. Capture stops after 32 snapshots per process. These limits apply only to queue history. No extra trace file is created.
+
+- `before_us` is how long before the meter timestamp the event ended. Add `duration_us` to locate the start. Use timestamps to order events from different threads. Points have zero duration. Spans under 500 µs are omitted.
+- Compare `present_enter`, `host_enter` and the previous `present_exit`. On threads that have submitted work or presented, `title_wait` covers single-object waits and `sleep` covers calls to Sleep. Other sites include submission stages, storage, residency and DXGI. Work can overlap.
+- Match `seq` on `enqueue`, `await_enqueue`, `receive`, `worker_run`, `drain_done` and the corresponding drain. The first wait ends at enqueue. The second covers the remaining receive time, including preparation. A completion marker precedes notification. Graphics and compute registration and wait events use their own fence values for `seq`.
+- `tid` identifies the reporting thread. `evicted` counts older events displaced by new ones. `dropped` counts attempts that could not acquire the history lock. The frame writer can also skip rows when full. A gap alone cannot identify the cause of a hitch. Keep this option off for benchmark scoring.
+
 ## Debugging and recovery
 
 - Watchdog reports include the last recorded graphics operation, thread ID and counts of pipeline workers waiting, translating and creating pipelines. Several recording threads can update the last operation.
 - Controller reports flag long poll gaps or slow phases and show the peaks for device sampling, input processing, publication lock, publishing and callback work. These peaks help identify a suspect phase. Measuring end-to-end latency requires a separate input and display test.
 - Set `JAXE_IMPORT_LEDGER=1` for unresolved API names, import slots, execution counts and a first-call stack. The trap/return policy is unchanged. Stack resolution depends on available unwind data and symbols.
 - Set `JAXE_FLICKER_DIR` to a private folder for a rolling PNG sequence. Readback is taken before the launcher overlay. The worker keeps up to 12 images or 192 MiB, drops work when busy and writes around a detected flash. Longer detector lags and slow disks can cost context. Allow disk space and keep this off during timed comparisons.
+- To investigate a growing green patch (Borg) on Radeon, use the [Borg trace](#borg-trace).
+- For a suspected green or magenta flash on Radeon, use `JAXE_LIGHTING_MONITOR=1` and `JAXE_LIGHTING_COLOR=1`. The log reports sudden increases in tinted samples on the existing picture strips. Check the images since loading screens and vegetation can also trigger a report. With `JAXE_FLICKER_DIR` set, a color trigger also requests the rolling sequence.
+- To compare both sides of FSR, add `JAXE_LIGHTING_PROBES=1` and `JAXE_PROBE_CHAIN=1`. `JAXE_PROBE_WRITERS=1` uses GPU address ranges when known and labels fallback matches by title address. `JAXE_ALIAS_BUFFER_GUARD=audit` reports host buffer overlaps larger than the shared guest page count without changing placement. Tracing adds GPU work and can change timing. Leave these options unset when measuring performance.
+- To test flashes at spawn, keep `JAXE_ALIAS_SHARE=1` and compare the same save with the default byte limit and with `JAXE_ALIAS_OVERLAP_LIMIT=0` to restore the previous layout. Restart between runs. The limit caps how many bytes each pair of placed resources can share, based on the fraction of memory they share in the title. Look for `host overlap limited by shared guest bytes` and the restricted pair count. This can increase memory use. Setting `JAXE_ALIAS_SHARE=0` bypasses placement entirely.
 - Set `JAXE_AUDIO_CAPTURE` to a new WAV path in an existing private directory for Windows process-tree loopback. The format is 48 kHz stereo PCM16. A periodically refreshed header limits the tail lost on forced exit. The recorder refuses an existing file.
 - For recurring draws, use `python tools/gpu_replay.py first.rdc --other second.rdc --more third.rdc --output review.json`. Inspect `recurring_candidates` for draw numbers with matching programs, bindings and counts. Resource IDs and state can differ across captures. Matching signatures alone cannot prove identical pixels.
 - The launcher’s Shaders tools install a trusted extracted folder, check for a release ZIP or restore the previous pack. A published pack needs a `jaxe-shaders-v<number>.zip` asset with size and SHA-256 metadata, a `shader-replace/` root and engine-compatible files. Publishing a pack is separate from installing one.
@@ -55,8 +84,8 @@ Standby, pass pruning, contact lighting and VRR pacing start automatically when 
 - Automatic VRR pacing targets 3 FPS below the current refresh rate on a native tearing-enabled swap chain. Jaxe checks the game window's display at startup and when you switch displays or change modes. It looks for a FreeSync or HDMI Forum variable refresh range advertised by the monitor. This cannot tell whether VRR is enabled in the driver. Unknown ranges and cloned displays get no automatic limit.
 - Set `JAXE_VRR_HZ=0` to disable pacing, or specify the upper rate manually. For example, `JAXE_VRR_HZ=144` requests 141 FPS. Leave it unset or use `auto` for detection. VSync, proxy swap chains, generated frames, drive benchmarks and timed A/B runs bypass this limiter, including a manual value.
 - Pausing rays automatically suspends eligible dynamic updates and top-level builds. Fresh inputs rebuild missing structures on resume. One-shot geometry, mixed batches, compaction and queries keep running. Set `JAXE_RT_STANDBY=0` to keep all builds running during a pause.
-- Starting with `JAXE_RT=off` selects Medium directional contact lighting (8 depth samples). Set `JAXE_NO_RT_LIGHTING` to `low`, `medium` or `high` for 4, 8 or 16 samples, or `0` for the previous fallback. Missing or incompatible variants fall back automatically. Reflections and indirect lighting keep their existing fallback. Look for `replacement lighting dispatches` to confirm actual use. Queue selection follows the existing scheduler.
-- Starting with `JAXE_RT=off` automatically skips selected ray binning, secondary traces and readback. The image and every signature must match before any work is skipped. A temporary RT pause alone leaves these passes intact. Set `JAXE_NO_RT_PRUNE=0` to keep the original passes.
+- Starting with `JAXE_RT=off` selects Medium directional contact lighting (8 depth samples). Set `JAXE_NO_RT_LIGHTING` to `low`, `medium` or `high` for 4, 8 or 16 samples, or `0` for the previous fallback. Missing or incompatible variants fall back automatically. Reflections and indirect lighting keep their existing fallback. Look for `replacement lighting dispatches` to confirm actual use. When `JAXE_LIGHTING_SCHEDULE=0` disables wait folding, Auto can still retain native compute lists for active contact lighting. Manual worker counts, queue restrictions and `JAXE_GPU_WORK_REDUCTION=0` take precedence.
+- Starting with `JAXE_RT=off` skips selected screen probe work and empty material loops. Water reflections keep their post-SSR passes, hit readback and ray binning so that sky and shoreline reflections survive with host RT off. The image and every signature must match before any work is skipped. A temporary RT pause alone leaves these passes intact. Set `JAXE_NO_RT_PRUNE=0` to keep the original passes.
 
 ## Camera stops and unattended runs
 
@@ -83,7 +112,7 @@ PGO needs a clean checkout, the Rust toolchain's matching llvm-profdata (or `--p
 ## Settings and controller audio
 
 - In F10 Quick, depth of field and vignette are separate live choices. A different depth-of-field pipeline may compile on first use. Detached benchmarks keep their fixed focus policy. Both sticks and triggers pass through Quick for movement, camera, acceleration and braking. Digital buttons stay with the menu. Use the d-pad to navigate. The default shortcut is LB+RB+View. Set `JAXE_QUICK_CHORD=View+RB` or combine at least two of LB, RB, View, Menu, A, B, X and Y. View+Menu remains reserved for the main menu.
-- With FSR selected, the launcher automatically applies a matching recommendation on the next ordinary launch. Render scale can change by about five percentage points per step. The default 60 FPS target respects lower base frame caps. Explicit scale overrides, incompatible profiles and benchmarks skip the adjustment. Set `JAXE_ADAPTIVE_FSR=0` to use the ordinary launcher scale. The saved quality preset and frame cap stay unchanged.
+- With FSR selected, the launcher automatically applies a matching recommendation on the next ordinary launch. Render scale can change by about five percentage points per step. The default 60 FPS target respects lower base frame caps. The Native quality, explicit scale overrides, incompatible profiles and benchmarks skip the adjustment. Set `JAXE_ADAPTIVE_FSR=0` to use the ordinary launcher scale. The saved quality preset and frame cap stay unchanged.
 - Two FIFO workers process independent convolution streams by default. `JAXE_DSP_WORKERS=1` through `8` select the worker count. Use `JAXE_DSP_WORKERS=0` for synchronous processing. Without a worker override, an explicit legacy `JAXE_DSP_THREAD` or `DSP_THREAD` still selects zero or one worker.
 - The DualSense speaker automatically mirrors scanner audio and any existing Pad mix on a live four-channel USB haptics endpoint. Actuator channels are preserved. Bluetooth and DualShock controllers retain their previous reports. Set `JAXE_DUALSENSE_SPEAKER=0` to keep just haptics.
 
@@ -97,7 +126,10 @@ Close the game first. Use only your own trusted backups. Shader archives can con
 
 ## Optional runtime diagnostics
 
-- `JAXE_ROTATE=30,empty,barriers` rotates empty grid and draw skipping and grouped transitions independently. The mask and activation columns follow `overlay,present,wc,empty,barriers`. One full cycle takes four phases for this pair.
+- `JAXE_ROTATE=30,empty,barriers` rotates empty grid and draw skipping and grouped transitions independently. The mask and activation columns follow `overlay,present,wc,empty,barriers,worker,queue`. One full cycle takes four phases for this pair.
+- Auto lets the worker retain up to 8 MiB (`JAXE_HOT_RAM_MB=0` disables pinning) of frequently reused BC7 allocations (64 MiB maximum). Every fourth hit can queue an allocation. Lock only whole interior pages, starting with the prefix when the whole range does not fit. Count the full allocation against the retention budget even for a partial lock. Limit total locked pages to the smaller of this budget and half the current process working-set minimum. Leave the working-set quota and privileges unchanged.
+- The worker checks once per second and releases idle or evicted rows. It drops pins at 80% memory load, below 2 GiB free beyond its budget or when the working-set minimum cannot be read. A lock refusal pauses attempts until the next check. A quota error halves the next request down to one page and limits further probes for ten seconds.
+- With `JAXE_LOG=info,jaxe_gpu::texevents::hot_pages=debug`, inspect `hot CPU texture pages`. Compare current `bytes` with `retained_bytes`, `limit_bytes` and `ws_min_bytes`. The counters `acquired`, `partial` and `refused` are cumulative. Check `ws_error` for the working-set query and `last_error` plus `last_refused_bytes` for the latest lock refusal. Windows can still deny a request.
 - `JAXE_REVERB_BYPASS=1` silences the mono convolution return while preserving the dry mixer and completion tickets.
 - `JAXE_PAD_ROUTE=1` adds the controller effects bus while a supported four-channel USB session is active. The main effect mix is the fallback on disconnect. The existing speaker opt-out overrides it.
 - Unset these options and restart to restore normal behavior.
@@ -105,3 +137,27 @@ Close the game first. Use only your own trusted backups. Shader archives can con
 ### Write-watch contention
 
 ReVIctory 33f1823 parks a thread waiting for ownership of an individual block. In Jaxe, `watch::on_write` takes `guards()` before opening the block or accepting a write already handled by another thread. `locked` falls back from `try_lock` to a blocking mutex and records wait time and waits of at least 100 microseconds in `LOCK_WAITS`. There is no equivalent per-block spin loop to park. Check guard and journal wait totals separately under sustained streaming before considering a different lock design.
+
+## Presentation, routes and native replay
+
+- Set `JAXE_PRESENT_CSV` to a new file. Rows report call sequence, frame, base or generated, deferred status, microseconds since the log opened, call duration in microseconds and signed HRESULT. Writes are synchronous and can affect timing. This measures API returns, not scanout.
+- In F10 → Quick pick the full loop → or ←. Both start at the same point. The next benchmark consumes the file once. A street route takes priority. Bookmarks still select a short loop.
+- `JAXE_ROTATE=30,worker,queue` varies the late-read yield and eligibility for dedicated texture copies. Existing capability checks and fences still apply. Counters track yields and dedicated signals. No pools are resized.
+- Point `JAXE_CAPTURE_BC1` at a new private file. The first successful GPU BCPack BC1 dispatch records its inputs and an output digest. Keep captures local because they can contain texture data.
+- Run `jaxe replay-bc1 <file>` on a D3D12 host. The fixed decoder validates the size and both history chains, uploads the records, dispatches and compares the bytes read back. No executable code or handles come from the file. This covers one dispatch type only.
+- Set `JAXE_CAPTURE_PLANES_AT` to a frame number and `JAXE_CAPTURE_PLANES` to a new private file. The synchronous capture stores the inputs, constants and command order for the final presentation planes. It records a digest after each copy, draw, HDR composite or alpha blend, before the debug panel. It bypasses deferred presentation for that frame. Frame warp, unsupported formats, multisampling, more than eight planes and captures over 384 MiB are excluded.
+- Run `jaxe replay-frame <file> --pixel 12,8` to execute the recorded commands on D3D12 and see the raw bytes at that pixel after each command. Omit the pixel for digest comparison only. A mismatch stops the report at the first differing command. This replays final composition from captured textures. Earlier scene draws still require a RenderDoc capture.
+
+Unset the switches to stop recording and rotating. Existing files are never replaced.
+
+## Borg trace
+
+1. On Radeon, enter `JAXE_BORG_TRACE=1` in Advanced switches and restart. Leave the automatic lighting monitor on. The trace works independently of the other probes and filters. It is off by default and adds GPU copies and CPU work.
+2. Play normally. If the green patch appears, keep it in view for a few seconds. Note the time or make a short clip. Use **Tools → Save Logs** before the next launch and share the smaller ZIP with the clip. This diagnostic writes numbers to the play log. It saves no pictures.
+3. Remove the switch or set it to `0` and restart to stop tracing. Values other than `1` leave it off. `JAXE_LIGHTING_MONITOR=0` disables the underlying monitor.
+
+Look for `Borg trace coverage` to check that pictures and strips were read. `Borg trace green candidate` marks a rise in bright green samples in one cell of an 8 × 4 grid, numbered left to right from 0. Real lights and menus can also trigger it. The detector waits at least 40 frames between alerts and 120 for the same cell.
+
+After 25 more presents, look for the matching `middle` frame and `area`. Each stage reports a 15-frame window starting at `max(0, middle - 7)`. In the `sampled` and `green` bit masks, bit 0 represents the oldest frame. Missing stages or unset sample bits mean no coverage. `invalid` counts non-finite samples in the area. The first sampled hit includes its frame, first pixel, brightest green pixel and RGB at that peak, texture dimensions, row phase and DXGI format.
+
+Compare current and previous diffuse, reflection and translucent lighting, the bound outputs after temporal lighting, both sides of FSR when active, and the presented picture. Four rows per lighting surface rotate over 32 positions. Widths above 4096 use a centered strip. Presentation reuses existing fixed rows. History uses its own texture coordinates, without motion correction. A bound output can still contain unwritten pixels. Sampling can miss an onset, and a hit alone cannot prove which stage caused it.

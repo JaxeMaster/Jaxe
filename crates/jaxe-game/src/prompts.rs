@@ -46,6 +46,8 @@ static SNAP_GUN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::
 pub const SNAP_GUN_FRAME: u32 = 4;
 /// The icon frame of the garage door break-in's step: the right stick's directions are the mouse.
 pub const GARAGE_FRAME: u32 = 5;
+/// [`GARAGE_FRAME`] in the driver's seat (starting a car): every other icon has its driving key.
+pub const GARAGE_DRIVING_FRAME: u32 = 7;
 static GARAGE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// Whether the garage door break-in's step is running: its right-stick prompts show the mouse.
@@ -80,7 +82,11 @@ pub fn visible_frame() -> u32 {
     if device == Device::Keyboard as u8 && SNAP_GUN.load(Ordering::Relaxed) {
         SNAP_GUN_FRAME
     } else if device == Device::Keyboard as u8 && GARAGE.load(Ordering::Relaxed) {
-        GARAGE_FRAME
+        if DRIVING.load(Ordering::Relaxed) {
+            GARAGE_DRIVING_FRAME
+        } else {
+            GARAGE_FRAME
+        }
     } else if device == Device::Keyboard as u8 && REV.load(Ordering::Relaxed) {
         REV_FRAME
     } else if device == Device::Keyboard as u8 && DRIVING.load(Ordering::Relaxed) {
@@ -837,7 +843,7 @@ pub(crate) fn key_caps(
     movie.replace_shapes(&bodies).ok_or(Refusal::Unreadable)
 }
 
-/// Builds a 7-frame dynamic icon movie:
+/// Builds an 8-frame dynamic icon movie:
 /// - Frame 0: original Xbox shapes (unchanged)
 /// - Frame 1: PlayStation symbols
 /// - Frame 2: Keyboard and mouse on foot
@@ -845,6 +851,7 @@ pub(crate) fn key_caps(
 /// - Frame 4: Keyboard and mouse on foot with the left stick's directions as the mouse (the door snap gun)
 /// - Frame 5: Keyboard and mouse on foot with the right stick's directions as the mouse (the garage door)
 /// - Frame 6: Keyboard and mouse while driving, the throttle's icon with both keys (the car rev event)
+/// - Frame 7: Keyboard and mouse while driving, the right stick's directions as the mouse (starting a car)
 ///
 /// Paired with the `GFx::Sprite::AdvanceFrame` vtable hook so active prompts
 /// switch live mid-game based on the last active input device.
@@ -869,11 +876,13 @@ pub(crate) fn auto_movie(
     let snap_gun = key_caps_bodies(&icons, glyph, Some(Stick::Left))?;
     let garage = key_caps_bodies(&icons, glyph, Some(Stick::Right))?;
     let rev = rev_bodies(&icons, glyph)?;
+    let garage_driving =
+        drawing_driving(true, || key_caps_bodies(&icons, glyph, Some(Stick::Right)))?;
     let used = movie.used_ids();
     let mut ids = (1..=u16::MAX).filter(|id| !used.contains(id));
     let mut extra_shapes = Vec::new();
     let mut sprite_frames = HashMap::<u16, Vec<_>>::new();
-    for bodies in [ps_bodies, kb_bodies, driving, snap_gun, garage, rev] {
+    for bodies in [ps_bodies, kb_bodies, driving, snap_gun, garage, rev, garage_driving] {
         let mut replacements = HashMap::with_capacity(bodies.len());
         for body in bodies {
             let id = ids.next().ok_or(Refusal::Unreadable)?;
@@ -1182,6 +1191,9 @@ mod tests {
         select_device(Device::Keyboard);
         set_garage(true);
         assert_eq!(visible_frame(), GARAGE_FRAME);
+        super::driving_keys(true);
+        assert_eq!(visible_frame(), super::GARAGE_DRIVING_FRAME);
+        super::driving_keys(false);
         select_device(Device::PlayStation);
         assert_eq!(visible_frame(), Device::PlayStation as u32);
         select_device(Device::Keyboard);
@@ -1335,21 +1347,21 @@ mod tests {
             );
         }
 
-        // Every known icon sprite must now have 7 frames (Xbox/PS/on foot/driving/snap gun/garage/rev);
+        // Every known icon sprite must now have 8 frames (Xbox/PS/on foot/driving/snap gun/garage/rev/garage while driving);
         // the unknown icon stays 1 frame.
-        let mut six_frame_sprites = 0usize;
+        let mut full_sprites = 0usize;
         let mut one_frame_sprites = 0usize;
         for sprite in parsed.sprites().expect("auto movie sprites must parse") {
             let max_frame = sprite.placements.iter().map(|p| p.frame).max().unwrap_or(0);
-            if max_frame == 6 {
-                six_frame_sprites += 1;
+            if max_frame == 7 {
+                full_sprites += 1;
             } else if max_frame == 0 {
                 one_frame_sprites += 1;
             } else {
                 panic!("unexpected max frame {max_frame} for sprite {}", sprite.id);
             }
         }
-        assert_eq!(six_frame_sprites, ICONS.len());
+        assert_eq!(full_sprites, ICONS.len());
         assert_eq!(one_frame_sprites, 1);
     }
 

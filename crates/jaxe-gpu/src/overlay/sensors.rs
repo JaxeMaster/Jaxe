@@ -24,6 +24,8 @@ pub(super) struct Readings {
     pub available: Option<u64>,
     pub total: u64,
     pub resident: Option<u64>,
+    pub private_commit: Option<u64>,
+    pub commit_mib: Option<(usize, usize)>,
     pub vram: Option<[[u64; 4]; 2]>,
     pub disk_read_mbps: Option<f64>,
     pub disk_read_ms: Option<f64>,
@@ -316,7 +318,9 @@ pub(super) fn sample(counters: Option<&Counters>, mask: u32) -> Readings {
             out.total = m.ullTotalPhys;
             out.available = Some(m.ullAvailPhys);
         }
-        out.resident = Some(crate::host::private_resident()).filter(|&n| n > 0);
+        let process = crate::host::process_private_memory();
+        out.resident = process.resident;
+        out.private_commit = process.commit;
     }
     if mask & (VRAM | VRAM_BAR | SYSTEM | POOLS) != 0 {
         out.vram = crate::host::host().and_then(|h| h.video_memory_groups());

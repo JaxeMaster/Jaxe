@@ -101,7 +101,7 @@ impl Fields {
 /// has a level or two less to work with.
 fn upscaler_bias() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var("JAXE_UPSCALER_BIAS").is_ok_and(|v| v.trim() == "1"))
+    *ON.get_or_init(|| std::env::var("JAXE_UPSCALER_BIAS").map_or(true, |v| v.trim() == "1"))
 }
 
 fn level_bias(first: f32, second: f32) -> f32 {
@@ -117,7 +117,12 @@ fn level_bias(first: f32, second: f32) -> f32 {
 /// minimum and maximum LOD, LOD bias, secondary bias, anisotropy, its bias
 /// and threshold, comparison, border color, then tuning words.
 pub(crate) fn console(words: &[u32; 27]) -> D3D12_SAMPLER_DESC {
+    describe(words, upscaler_bias(), false)
+}
+
+fn describe(words: &[u32; 27], secondary: bool, road: bool) -> D3D12_SAMPLER_DESC {
     let f = |i: usize| f32::from_bits(words[i]);
+    let extra = if secondary { f(12) } else { 0.0 };
     Fields {
         mag: words[1],
         min: words[2],
@@ -126,14 +131,40 @@ pub(crate) fn console(words: &[u32; 27]) -> D3D12_SAMPLER_DESC {
         address: [words[6], words[7], words[8]],
         min_lod: f(9),
         max_lod: f(10),
-        // The second word (the upscaler's bias) only with `JAXE_UPSCALER_BIAS=1`: at -1.6 it
-        // left skin and wet materials glossy; the reference build samples without it too.
-        bias: level_bias(f(11), if upscaler_bias() { f(12) } else { 0.0 }),
+        // The protected copy drops sharpening only. Keep the primary word and
+        // positive adjustments. JAXE_UPSCALER_BIAS=0 restores primary bias alone.
+        bias: level_bias(f(11), if road { extra.max(0.0) } else { extra }),
         anisotropy: words[13],
         compare: words[16],
         border: [f(17), f(18), f(19), f(20)],
     }
     .host()
+}
+
+// Road-only sampling follows Prosecco's dedicated sampler approach for
+// the four layers identified by Vodka #4431 and #5267. The neutral host
+// word (0) selects the original sampler in jaxe-shader's opt/road.rs.
+// Keep 2047, the out-of-range clamp target, as the normal fallback.
+pub(crate) const ROAD_SOURCE: u32 = 75;
+pub(crate) const ROAD_SLOT: u32 = 2046;
+pub(crate) const ROAD_WORD: u32 = 0x10a;
+
+pub(crate) fn protect_road() -> bool {
+    static ENABLED: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| {
+        // Match emit::by_hash::protected_road. With no secondary bias the
+        // two descriptors are identical, so leave the selector at zero.
+        upscaler_bias()
+            && std::env::var("JAXE_ROAD_GRADIENTS").map_or(true, |v| v == "protected")
+    });
+    *ENABLED
+}
+
+pub(crate) fn road_slot(count: u32) -> Option<u32> {
+    (count > ROAD_SOURCE && count <= ROAD_SLOT).then_some(ROAD_SLOT)
+}
+
+pub(crate) fn road_normals(words: &[u32; 27]) -> D3D12_SAMPLER_DESC {
+    describe(words, upscaler_bias(), true)
 }
 
 #[cfg(test)]
@@ -149,12 +180,69 @@ mod tests {
     }
 
     #[test]
-    fn the_secondary_bias_stays_off_by_default() {
-        // Without `JAXE_UPSCALER_BIAS=1` the upscaler's word is left out; the first stays.
-        assert_eq!(console(&described(0.0, -2.0)).MipLODBias, 0.0);
-        assert_eq!(console(&described(0.0, 0.0)).MipLODBias, 0.0);
-        assert_eq!(console(&described(0.5, -1.5)).MipLODBias, 0.5);
-        // With it, the sum (`level_bias`, tested below).
+    fn road_normals_keep_the_primary_and_only_remove_extra_sharpening() {
+        for extra in [-2.0, -1.58, -1.0, 0.0, 0.5, f32::NAN] {
+            let words = described(0.25, extra);
+            let mut plain = super::describe(&words, true, false);
+            let protected = super::describe(&words, true, true);
+            assert_eq!(plain.MipLODBias, level_bias(0.25, extra));
+            plain.MipLODBias = 0.25 + extra.max(0.0);
+            assert_eq!(protected, plain);
+            assert_eq!(super::describe(&words, false, true).MipLODBias, 0.25);
+        }
+        for count in [0, 75, 2047, 2048] {
+            assert_eq!(super::road_slot(count), None);
+        }
+        for count in [76, 128, 2046] {
+            assert_eq!(super::road_slot(count), Some(2046));
+        }
+    }
+
+    #[test]
+    fn sharpening_and_road_protection_default_on_and_respect_overrides() {
+        // The production switches are cached once per process.
+        if let Ok(case) = std::env::var("JAXE_TEST_ROAD_CHILD") {
+            let words = described(0.5, -1.5);
+            let (bias, protected) = match case.as_str() {
+                "default" | "explicit" => (-1.0, true),
+                "gradients" | "disabled" => (-1.0, false),
+                "primary" | "rollback" => (0.5, false),
+                _ => panic!("unknown sampler case"),
+            };
+            assert_eq!(console(&words).MipLODBias, bias);
+            assert_eq!(super::protect_road(), protected);
+            assert_eq!(super::road_normals(&words).MipLODBias, 0.5);
+            assert_eq!(console(&described(0.0, 0.0)).MipLODBias, 0.0);
+            return;
+        }
+        for (case, secondary, gradients) in [
+            ("default", None, None),
+            ("explicit", Some("1"), Some("protected")),
+            ("gradients", None, Some("auto")),
+            ("disabled", None, Some("0")),
+            ("primary", Some("0"), None),
+            ("rollback", Some("0"), Some("auto")),
+        ] {
+            let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+            child
+                .args(["--exact", std::thread::current().name().unwrap()])
+                .env("JAXE_TEST_ROAD_CHILD", case)
+                .env_remove("JAXE_UPSCALER_BIAS")
+                .env_remove("JAXE_ROAD_GRADIENTS");
+            if let Some(value) = secondary {
+                child.env("JAXE_UPSCALER_BIAS", value);
+            }
+            if let Some(value) = gradients {
+                child.env("JAXE_ROAD_GRADIENTS", value);
+            }
+            let output = child.output().unwrap();
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            assert!(
+                output.status.success() && stdout.contains("1 passed"),
+                "{case}: {stdout} {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+        }
         assert_eq!(level_bias(0.0, -1.585), -1.585);
         assert_eq!(level_bias(0.5, -1.5), -1.0);
     }

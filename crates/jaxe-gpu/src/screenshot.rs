@@ -1,8 +1,6 @@
-//! Clipboard screenshot capture (Shift+2): copies the swap chain back buffer
-//! after overlay panels are drawn into it so the F3 performance overlay is
-//! included, converts the pixels to 8-bit bottom-up BGRA on a background
-//! thread, places them on the Windows clipboard as `CF_DIB`, and shows a brief
-//! on-screen confirmation in the overlay's top slot.
+//! Capture the swap chain back buffer after drawing overlays. A background
+//! worker converts the pixels and saves a PNG (Print Screen)
+//! or copies a Windows clipboard bitmap (Shift+2).
 
 use std::sync::atomic::Ordering;
 use std::sync::{Mutex, OnceLock};
@@ -27,7 +25,7 @@ use windows::Win32::System::Threading::{CreateEventW, WaitForSingleObject};
 
 use crate::overlay::Texel;
 
-/// Pending screenshot request set by input polling and consumed by the next
+/// Pending screenshot request set by a shortcut and consumed by the next
 /// present that records onto the swap chain back buffer.
 static REQUESTED: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
 
@@ -49,6 +47,7 @@ const SRGB_STEPS: usize = 4096;
 /// Requests a clipboard screenshot of the next presented frame.
 pub fn request() {
     tracing::info!("screenshot: asked (Shift+2)");
+    crate::lamp_trace::request();
     REQUESTED.store(1, Ordering::Release);
 }
 
@@ -72,7 +71,9 @@ pub(crate) fn take() -> Option<bool> {
 /// finish before conversion and clipboard copy. Dropping without arming or
 /// finishing discards the readback without touching the clipboard.
 pub(crate) struct Screenshot {
-    rolling: Option<u64>,
+    rolling: bool,
+    /// The present whose picture this is.
+    frame: u64,
     file: bool,
     buffer: ID3D12Resource,
     footprint: D3D12_PLACED_SUBRESOURCE_FOOTPRINT,
@@ -126,7 +127,7 @@ fn save_recent(frame: u64, w: usize, h: usize, pixels: Vec<u8>) {
     let dir = root.join(format!("event-{}-{trigger}", std::process::id()));
     if std::fs::create_dir_all(&dir).is_ok() {
         for (id, w, h, pixels) in q.drain(..) {
-            if let Ok(p) = save_png(&dir, w, h, &pixels) {
+            if let Ok(p) = save_png(&dir, id, w, h, &pixels) {
                 let _ = std::fs::rename(p, dir.join(format!("frame-{id:09}.png")));
             }
         }
@@ -136,8 +137,8 @@ fn save_recent(frame: u64, w: usize, h: usize, pixels: Vec<u8>) {
 }
 
 impl Screenshot {
-    pub(crate) fn rolling(mut self, frame: u64) -> Self {
-        self.rolling = Some(frame);
+    pub(crate) fn rolling(mut self) -> Self {
+        self.rolling = true;
         self
     }
     /// Arms this screenshot for `crate::host::retire`: when the submission
@@ -167,6 +168,7 @@ pub(crate) fn record(
     device: &ID3D12Device,
     list: &ID3D12GraphicsCommandList,
     back: &ID3D12Resource,
+    frame: u64,
 ) -> Option<Screenshot> {
     // SAFETY: `back` is a live swap chain back buffer.
     let desc = unsafe { back.GetDesc() };
@@ -183,7 +185,8 @@ pub(crate) fn record(
         return None;
     };
     Some(Screenshot {
-        rolling: None,
+        rolling: false,
+        frame,
         file,
         buffer,
         footprint,
@@ -208,7 +211,7 @@ fn texel_for(format: DXGI_FORMAT, hdr_active: bool) -> Option<Texel> {
 }
 
 fn spawn_worker(shot: Screenshot, wait: Option<(ID3D12Fence, u64)>) {
-    if shot.rolling.is_some() {
+    if shot.rolling {
         static TX: OnceLock<Option<std::sync::mpsc::SyncSender<Screenshot>>> = OnceLock::new();
         if let Some(tx) = TX.get_or_init(|| {
             let (tx, rx) = std::sync::mpsc::sync_channel(3);
@@ -347,12 +350,12 @@ fn run_worker(shot: Screenshot, wait: Option<(ID3D12Fence, u64)>) {
             let written = D3D12_RANGE { Begin: 0, End: 0 };
             // SAFETY: this branch owns the mapping and returns immediately.
             unsafe { shot.buffer.Unmap(0, Some(&written)) };
-            if let Some(frame) = shot.rolling {
-                drop(shot);
+            let (rolling, frame) = (shot.rolling, shot.frame);
+            drop(shot);
+            if rolling {
                 save_recent(frame, width, height, pixels);
                 return;
             }
-            drop(shot);
             let dir = std::env::var_os("JAXE_SCREENSHOTS")
                 .map(std::path::PathBuf::from)
                 .unwrap_or_else(|| {
@@ -361,7 +364,7 @@ fn run_worker(shot: Screenshot, wait: Option<(ID3D12Fence, u64)>) {
                     )
                     .join("screenshots")
                 });
-            match save_png(&dir, width, height, &pixels) {
+            match save_png(&dir, frame, width, height, &pixels) {
                 Ok(path) => {
                     tracing::info!(path=%path.display(),"screenshot saved");
                     show_note("Screenshot saved");
@@ -496,6 +499,7 @@ fn set_clipboard_dib(hmem: HGLOBAL) -> bool {
 
 fn save_png(
     dir: &std::path::Path,
+    frame: u64,
     width: usize,
     height: usize,
     bgra: &[u8],
@@ -513,11 +517,7 @@ fn save_png(
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default();
-    let path = dir.join(format!(
-        "Jaxe-{}-{}.png",
-        now.as_nanos(),
-        crate::frame::current()
-    ));
+    let path = dir.join(format!("Jaxe-{}-{frame}.png", now.as_nanos()));
     std::fs::File::create_new(&path)?.write_all(&bytes)?;
     Ok(path)
 }
@@ -525,7 +525,8 @@ fn save_png(
 #[test]
 fn disk_shot_preserves_odd_full_resolution_and_uses_a_new_name() {
     let dir = std::env::temp_dir().join(format!("jaxe-shot-{}", std::process::id()));
-    let file = save_png(&dir, 13, 7, &[127; 13 * 7 * 4]).unwrap();
+    let file = save_png(&dir, 11_520, 13, 7, &[127; 13 * 7 * 4]).unwrap();
+    assert!(file.to_string_lossy().ends_with("-11520.png"));
     let png = std::fs::read(&file).unwrap();
     assert_eq!(&png[16..24], &[0, 0, 0, 13, 0, 0, 0, 7]);
     std::fs::remove_file(file).unwrap();

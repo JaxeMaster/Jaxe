@@ -32,7 +32,7 @@ fn road_gradients_change_only_the_target_and_preserve_bindings() {
         return;
     }
     for mask in ["16716031", "196863", "33493247"] {
-        let run = |off| {
+        let run = |setting: Option<&str>| {
             let mut p = Command::new(std::env::current_exe().unwrap());
             p.args([
                 "--ignored",
@@ -43,8 +43,8 @@ fn road_gradients_change_only_the_target_and_preserve_bindings() {
             .env("JAXE_TEST_ROAD_CHILD", "1")
             .env("JAXE_SHADER_OPT", mask)
             .env_remove("JAXE_ROAD_GRADIENTS");
-            if off {
-                p.env("JAXE_ROAD_GRADIENTS", "0");
+            if let Some(value) = setting {
+                p.env("JAXE_ROAD_GRADIENTS", value);
             }
             let out = p.output().unwrap();
             assert!(
@@ -61,7 +61,15 @@ fn road_gradients_change_only_the_target_and_preserve_bindings() {
             assert_eq!(rows.len(), 2);
             rows
         };
-        let (off, auto) = (run(true), run(false));
+        let (off, auto) = (run(Some("0")), run(Some("auto")));
+        let default = run(None);
+        let protected = run(Some("protected"));
+        assert_eq!(default, protected, "default road sampling, mask {mask}");
+        assert_eq!(auto, run(Some("1")), "legacy gradient mode, mask {mask}");
+        assert_eq!(auto[1], protected[1], "unrelated shader, mask {mask}");
+        assert_eq!(auto[0][2], protected[0][2], "root layout, mask {mask}");
+        assert_ne!(auto[0][3], protected[0][3], "stale protected key, mask {mask}");
+        assert_ne!(auto[0][4], protected[0][4], "no protected reads, mask {mask}");
         assert_eq!(off[1], auto[1], "changed unrelated shader, mask {mask}");
         assert_eq!(off[0][2], auto[0][2], "bindings, mask {mask}");
         assert_ne!(off[0][3], auto[0][3], "stale key, mask {mask}");

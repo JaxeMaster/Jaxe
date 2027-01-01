@@ -10,10 +10,11 @@ Run the [Windows packaging checks](../README.md#building-from-source) for Window
 
 Run the commands from the repository root with Python 3.11+, an authenticated GitHub CLI and PowerShell. PNG generation uses PowerShell 7 on Windows. On other platforms add `--text-only` when generating notes. Set `$tag` to the draft tag and `$package` to the full path of the archive. Use one run per distribution.
 
+Follow the [release naming rules](../README.md#release-naming) for new packages. Use the original tag and filename when verifying an older release.
+
 | Tag | Distribution archive |
 |---|---|
 | `vYYYY.MM.DD.N` | `jaxe-vYYYY.MM.DD.N.zip` |
-| `nvidia-vYYYY.MM.DD.N` | `jaxe-nvidia-4gb-vYYYY.MM.DD.N.zip` |
 | `linux-vYYYY.MM.DD.N` | `jaxe-linux-vYYYY.MM.DD.N.tar.xz` |
 
 A rebuild, signature change or repack invalidates the previous evidence. The report covers only the named archive. GitHub source archives, separate downloads and individual members may have different results.

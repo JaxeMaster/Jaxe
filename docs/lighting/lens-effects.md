@@ -6,11 +6,22 @@ Open **Detail > Lighting & effects > Lens effects** in the launcher. Choose a lo
 
 | Choice | Result |
 | --- | --- |
-| Native | Default. Use the original halos, starbursts, ghosts and bloom. |
+| Native | Use the original halos, starbursts, ghosts and bloom. |
 | Soft | Use 65% light halo strength, 65% strength per starburst pass, 50% lens ghost strength and softer bloom. |
 | Custom | Show separate controls for starbursts, lens ghosts, bloom and the two experimental precision and exposure options. The launcher remembers these values when switching presets. |
+| Focused | Default. Keep softer starbursts near the center, suppress colored ghosts and limit the glow around bright lights. |
 
 Use **F10 > Picture > Lens flare intensity** to fine-tune the master level during play. It stays independent of the selected look. For the original flare intensity, choose **Native** and set the intensity to **100%**. If the launcher says the RX 6000 engine lacks support, select **Graphics > Memory and stability > Engine > Newest** before selecting a look. The fog guard and invalid pre-exposure correction are automatic.
+
+### Focused
+
+Focused is on by default in the launcher and engine. When upgrading, profiles with the old Native defaults switch once. The older launcher saved Native even if you never touched it, so an explicit Native choice with all the old defaults looks identical. Saved Soft, Custom and Native with lens tweaks keep their choices. Select **Detail > Lighting & effects > Lens effects > Native** and restart to opt out. The launcher remembers this choice.
+
+Pan past a lamp at night. The long streaks fade as the lamp moves away from the center. A visible light can still illuminate the road. Use **F10 > Picture > Lens flare intensity** to fine-tune glare during play. Focused also applies this slider to the final glow, including the glow around signs.
+
+Focused weights each bright sample before the streak spreads. Both blur families use 65% strength near the center, with a smooth fade from 4.5% to 18% of the source image height. The radius uses the source texture's aspect ratio. This controls camera aim. A centered lamp still relies on the existing light and visibility calculations for its physical facing. The effect cannot identify a freezer or distinguish a centered headlight seen from the side by itself.
+
+The preset uses 65% additive halo intensity, disables lens ghosts and applies a color-preserving rolloff to the separate bloom addition. Local darkening reduces that addition further. The maximum added channel before tone mapping is 0.14 at full intensity and normal exposure. This does not cap the underlying scene or adjust exposure. Use the matching engine and shader pack. A missing Focused shader produces a warning and leaves final bloom unchanged.
 
 ## Player behavior
 
@@ -21,6 +32,29 @@ Use **F10 > Picture > Lens flare intensity** to fine-tune the master level durin
 * The fog correction checks the native code length and FNV key of the tile classifier before modifying its four instruction ranges. It drops padding coordinates before list reservation. The implementation and decoder tests adapt [LARP aa41b84c](https://git.larpcity.xyz/larpcity/larp/src/commit/aa41b84cf318b7228f52b4afb987dc0d8dfa71b8/crates/larp-shader/tests/fog_tile_bounds.rs) under GPL-3.0-or-later.
 * FSR and DLSS keep finite positive pre-exposure. Zero, negative, infinite and NaN inputs use 1.0. Occurrences are counted by category and logged at powers of two.
 * The Native lens preset keeps the game’s original glare, ghosts and bloom. The AMD lamp workaround and rendering fixes apply independently.
+
+## Experimental night glow filter
+
+The filter is **on by default** for supported FSR sessions from 20:00 through 05:59 on the in-game clock. Keep your current sharpening and lens preset. It requires the weather fix, enhanced barriers, compatible motion vectors and the original visible bloom pass. Look for `motion-tracked headlight glow active` in the engine log.
+
+To disable the filter, enter `JAXE_STEADY_HEADLIGHTS=0` in **System > Advanced switches** and restart. Remove the switch and restart to restore automatic behavior. An existing `JAXE_STEADY_HEADLIGHTS=1` keeps the same nighttime behavior.
+
+The filter looks for pairs of compact lights moving together. It tracks brightness separately for each side and adjusts existing highlights in the first visible glow image. On FSR 4, a bright pair can also be tracked by both screen positions when motion vectors disagree. Each bulb uses its own last two glow readings to smooth brief flashes while preserving sustained differences in brightness. A bright approaching lamp responds faster when both readings confirm the change. Near a screen edge, a single bright white light can be tracked if its motion is consistent. A gap resets the filter. It never writes to the upscaler output, exposure or beam textures. Screen position and color are clues only. Some pairs can escape detection and an unrelated bright pair can qualify.
+
+To compare, drive toward traffic and past overhead signals. Watch the ends of turns, lamps disappearing behind poles, reflected light and the pools on the road. With recording enabled, **Glow before correction** and **Visible glow** show the same frame at the filter input and output. **Displayed frame** shows only the final image.
+
+## Record flickering headlights and traffic signals
+
+The lamp recorder is off by default. It leaves the upscaler, exposure, glow and beams unchanged. To compare the [headlight circles](https://github.com/JaxeMaster/Jaxe/issues/1085) or [traffic signals](https://github.com/JaxeMaster/Jaxe/issues/435) in motion, keep your current upscaler. For a matching display capture use SDR with frame generation off.
+
+1. Create a local folder with at least 300 MiB free per burst. Under **System > Advanced switches**, enter `JAXE_LAMP_TRACE_DIR=D:\LampTraces` using your folder's absolute path. Restart Jaxe.
+2. Keep the lights near the middle of the screen, slightly above center. Press **Shift+2** while the lights pulse. The clipboard screenshot still works. Jaxe saves up to 64 engine frames in a new `lamps-…` folder. Another press during a burst only requests the screenshot.
+3. Open [lamp-trace.html](../../tools/lamp-trace.html) locally and choose that single folder. Scrub to a good view and click both bulbs. Check that the markers follow them. A sign, crossing car or pole can fool the tracker. Click again to start a new pair.
+4. Compare the HDR source peak, the sum of the glow around each light and the displayed halo. If only the glow pulses, examine the bloom reduction. If only the displayed halo pulses, examine later rendering and other lights in the ring. A trace alone cannot establish the cause.
+
+The recorder targets the original visible bloom pass with enhanced barriers. It reads a 1024 × 320 RGB9E5 or RGBA16F source crop, a matching half-size R11G11B10F glow crop and, when available, an RGBA8 screen crop. The source may already include upscaling. The viewer matches engine frame numbers and adjusts for different render and display sizes. Unsupported passes and busy writers can leave missing frames. Captures contain game imagery and may include overlays. The viewer reads them locally.
+
+Capture adds GPU copies and disk writes. Keep it out of performance tests. Remove `JAXE_LAMP_TRACE_DIR` and restart to disable it.
 
 ## Flicker on approaching vehicles with FSR 4
 
@@ -73,6 +107,39 @@ For an isolated hardware check, run `cargo test --locked -p jaxe-gpu --lib folde
 
 ## Fog comparisons
 
+**F10 → Picture → Detail → Fog resolution** defaults to 75% of the render
+width and height on every GPU. Choose 100% for full resolution. Both use
+the same two-pass smoothing filter.
+
+Drag the slider or select it and use Left and Right.
+Confirm the choice and restart the game. With an upscaler, 100% follows its input
+resolution. A lower setting can reduce GPU work and memory use.
+
+| Slider | Saved value | Fog grid |
+|---|---|---|
+| 37.5% | `off` | Original reduced grid |
+| 50% | `on` | Half the render width and height |
+| 75% | `75%` | Three quarters on each axis with smoothing |
+| 100% | `100%` | Full render size with smoothing |
+
+Existing `volumetrics_raymarch_resolution_unclamped` choices under `[untested]`
+still work. New files list the key under `[picture]`. A missing key or
+`default` selects 75%. Explicit values stay in effect across restarts and GPU changes.
+
+At the same render size, 75% has about 2.25 times as many cells as 50% and 100% has
+four times as many. Both add two depth-aware passes on compatible fog buffers.
+They can cost GPU time and memory. The smoother skips unknown shaders, replacements,
+unsupported texture layouts and incomplete reconstruction pairs. On RX 9000 it also
+limits isolated blue spikes. An unsupported executable keeps the original 50% grid.
+For a grid-only comparison set `JAXE_FOG_FILTER=0` and restart. Check the log for
+`fog grid installed` and `fog smoothing recorded` separately. The second message
+includes the actual texture dimensions. Compare lit mist against nearby foliage and
+check motion and exposure over several sweeps. Particle spray may use another pass.
+
+The grid options were inspired by [Joey and Doc's work in Sauce](https://git.gtahub.st/wearefreess/Sauce/releases/tag/1.5.0).
+The depth and display-buffer approach follows [Darner Native and PengVIn](https://git.gtahub.st/TrustNo1/Darner/pulls/1301).
+Jaxe uses its own startup calculation, command-list tracking and filter kernels.
+
 The existing tile guard stays on. It rejects the padded row in an 80 × 45 grid before it can consume a slot in either list. This covers the open-sky case in [LARP #5522](https://github.com/leixner/LXlarp/pull/33) without extending every typed buffer view.
 
 Jaxe applies the fog corrections by default to translated shaders. Custom replacements keep their own code and bindings. To compare modes, use **System → Diagnostics → Advanced switches** and restart after changing the value.
@@ -98,6 +165,7 @@ For diagnostics only, use the existing Advanced switches field (`Extra` in `jaxe
 | --- | --- |
 | `JAXE_OPTICS_TRACE=1000..1120` | Log matching CPU draw and dispatch events for frames 1000 through 1119, upscaler settings, fallback occlusion answers and small floating-point readback completions. A diagnostics build also traces judged reads. `1` logs the whole session and can be expensive. |
 | `JAXE_FOG_TILE_BOUNDS=0` | Disable the classifier correction for comparison. |
+| `JAXE_FOCUSED_FLARES=0` | Disable Focused at startup. Direct launches default to Focused unless a script explicitly sets Soft or a valid glare or ghost strength. Set this switch to 1 to force Focused with manual strengths. Explicit starburst and ghost percentages override its gains. Family overrides still take priority. |
 | `JAXE_MASKED_GLARE=0` | Zero RGB in only the eight masked blur programs. |
 | `JAXE_UNMASKED_GLARE=0` | Zero RGB in only the eight unmasked programs. |
 | `JAXE_STARBURST=65` | Give both families 65% per-pass RGB gain. Individual family values override this common value. |

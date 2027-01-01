@@ -83,6 +83,7 @@ fn disabled_keeps_partial_handles_placed() {
 #[test]
 #[ignore = "isolated D3D12 process with JAXE_MIP_TILES=1"]
 fn exhaustion_falls_back_before_publishing_a_texture() {
+    crate::native_trials::start();
     let h = host().unwrap();
     assert!(enabled());
     let mut held = Vec::new();
@@ -196,6 +197,7 @@ fn finish_and_wait_for_tiles(number: u64, expected_live: u64) {
 #[test]
 #[ignore = "isolated D3D12 host with JAXE_MIP_TILES=1, no other submissions"]
 fn queued_writes_copy_and_retirement_isolate_recycled_tiles() {
+    crate::native_trials::start();
     assert!(enabled());
     let h = host().unwrap();
     let shape = legacy_bc7_tail();
@@ -250,6 +252,9 @@ fn queued_writes_copy_and_retirement_isolate_recycled_tiles() {
     );
     assert_eq!(MAPS.load(Relaxed), 4);
     assert_eq!(arena::stats(), (16 * TILE, 4 * TILE, 1, 1));
+    if crate::native_trials::options().tiles {
+        assert!(crate::native_trials::FIT.load(Relaxed) >= 4);
+    }
     drop((b, c, copy, next));
     finish_and_wait_for_tiles(second, 0);
     assert_eq!(arena::stats(), (16 * TILE, 0, 1, 1));
@@ -466,6 +471,42 @@ fn unrelated_submission_leaves_copy_pending_until_a_reader() {
     bury(sent);
 }
 
+// Use a fresh process for each case. The host, counters and budget are global.
+fn shared_copy_boundary(extra: u64) {
+    use crate::host::{diagnostic_tests, stream_copy};
+    let h = host().unwrap();
+    assert!(crate::stream_work::copy_waits() && stream_copy::enabled());
+    assert!(stream_copy::shared_budget());
+    let graphics = std::env::var("JAXE_COPY_ON_GRAPHICS").as_deref() == Ok("1");
+    diagnostic_tests::overlapping_uploads(graphics);
+    // 592 bytes supplied, 64 fully overwritten. Includes a single write
+    // and an ordered heap batch. Both recorders must charge exactly 528.
+    let (image, bytes) = crate::texevents::queued_bc7_with_size(0x71);
+    stream_copy::account(|| stream_copy::FRAME_BYTES - 528 - bytes + extra);
+    let next = || STARTED.fetch_add(1, Ordering::AcqRel) + 1;
+    h.texture_send(next(), Some(&[]));
+    let fell_back = image.ready();
+    let sent = next();
+    h.texture_send(sent, None);
+    assert!(image.ready());
+    read_mips(h, &[(&image, 0, 0x71), (&image, 11, 0x71)]);
+    FINISHED.store(sent, Ordering::Release);
+    bury(sent);
+    assert_eq!(fell_back, extra > 0, "graphics uploads={graphics}, excess={extra}");
+}
+
+#[test]
+#[ignore = "isolated D3D12 host with shared COPY budget and texture queue"]
+fn retained_uploads_allow_an_exact_fit_on_copy() {
+    shared_copy_boundary(0);
+}
+
+#[test]
+#[ignore = "isolated D3D12 host with shared COPY budget and texture queue"]
+fn one_byte_over_the_shared_budget_falls_back_to_graphics() {
+    shared_copy_boundary(1);
+}
+
 #[test]
 #[ignore = "isolated D3D12 host with JAXE_MIP_TILES=1"]
 fn adds_a_physical_level_on_the_same_resource_and_preserves_tail() {
@@ -587,4 +628,33 @@ fn check_override_restore(grow: bool, painted: bool) {
         assert_eq!(std::sync::Arc::ptr_eq(&t, &active), !painted);
     }
     mips::release(handle);
+}
+
+#[test]
+#[ignore = "isolated D3D12 device with mip tiles and native uploads"]
+fn consecutive_uploads_keep_the_last_mip_and_preserve_intervening_copies() {
+    crate::native_trials::start();
+    let h = host().unwrap();
+    let shape = legacy_bc7_tail();
+    let a = Hosted::for_handle(&shape).unwrap();
+    let b = Hosted::for_handle(&shape).unwrap();
+    let n = STARTED.fetch_add(1, Ordering::AcqRel) + 1;
+    crate::mips::test_queue([
+        upload(h, &a, 10, 0x11),
+        upload(h, &a, 10, 0x22),
+        Op::Copy { from: a.clone(), into: b.clone(), subresources: vec![(10, 10)] },
+        upload(h, &a, 10, 0x33),
+        upload(h, &a, 11, 0x44),
+        upload(h, &b, 11, 0x55),
+    ]);
+    h.texture_send(n, None);
+    read_mips(h, &[(&a, 10, 0x33), (&a, 11, 0x44), (&b, 10, 0x22), (&b, 11, 0x55)]);
+    assert_eq!(crate::native_trials::OVERWRITTEN.load(Relaxed),
+               u64::from(crate::native_trials::options().uploads));
+    if crate::native_trials::options().uploads && crate::native_trials::profile() {
+        assert_eq!(crate::native_trials::UPLOAD_OPS.get(), 5);
+        assert_eq!(crate::native_trials::SAME_TARGET.get(), 2);
+    }
+    drop((a, b));
+    finish_and_wait_for_tiles(n, 0);
 }

@@ -270,7 +270,7 @@ impl Drop for Context {
 fn destroy_effect(mut handle: ffx::Context) {
     let Some(api) = ffx::api() else { return };
     // SAFETY: our lists have finished and the effect is no longer attached.
-    let result = unsafe { (api.destroy)(&mut handle, std::ptr::null()) };
+    let result = unsafe { api.call(|exports| (exports.destroy)(&mut handle, std::ptr::null())) };
     if result != OK {
         tracing::warn!(result, "FSR frame generation: the context could not be destroyed");
     }
@@ -407,8 +407,11 @@ impl Context {
                 || {
                     let mut handle = std::ptr::null_mut();
                     // SAFETY: the descriptions live until the call returns.
-                    let result =
-                        unsafe { (api.create)(&mut handle, &mut desc.header, std::ptr::null()) };
+                    let result = unsafe {
+                        api.call(|exports| {
+                            (exports.create)(&mut handle, &mut desc.header, std::ptr::null())
+                        })
+                    };
                     let context = (result == OK && !handle.is_null()).then(|| Context {
                         handle,
                         next: AtomicU64::new(0),
@@ -440,7 +443,9 @@ impl Context {
             usage: &mut usage,
         };
         // SAFETY: a context the runtime made; it writes the usage.
-        if unsafe { (api.query)(&mut context.handle, &mut query.header) } == OK {
+        if unsafe { api.call(|exports| (exports.query)(&mut context.handle, &mut query.header)) }
+            == OK
+        {
             context.memory = usage.total;
         }
         Ok(context)
@@ -502,7 +507,8 @@ impl Context {
         };
         // SAFETY: a context the runtime made and a description that lives
         // until the call returns.
-        let result = unsafe { (api.configure)(&mut handle, &configure.header) };
+        let result =
+            unsafe { api.call(|exports| (exports.configure)(&mut handle, &configure.header)) };
         if result != OK {
             return Err(format!("configuring returned FidelityFX {result}"));
         }
@@ -541,7 +547,8 @@ impl Context {
             );
         }
         // SAFETY: as above; an open list of ours and live textures.
-        let result = unsafe { (api.dispatch)(&mut handle, &prepare.header) };
+        let result =
+            unsafe { api.call(|exports| (exports.dispatch)(&mut handle, &prepare.header)) };
         if result != OK {
             return Err(format!("the preparation returned FidelityFX {result}"));
         }
@@ -573,7 +580,8 @@ impl Context {
             frame,
         };
         // SAFETY: as above.
-        let result = unsafe { (api.dispatch)(&mut handle, &generate.header) };
+        let result =
+            unsafe { api.call(|exports| (exports.dispatch)(&mut handle, &generate.header)) };
         if result != OK {
             return Err(format!("the generation returned FidelityFX {result}"));
         }
@@ -623,7 +631,7 @@ impl Drop for Proxy {
         debug_assert!(self.configured.is_none());
         if let Some(api) = ffx::api().filter(|_| !self.handle.is_null()) {
             // SAFETY: our swap chain context; its presents were waited for (`off`).
-            unsafe { (api.destroy)(&mut self.handle, std::ptr::null()) };
+            unsafe { api.call(|exports| (exports.destroy)(&mut self.handle, std::ptr::null())) };
         }
     }
 }
@@ -677,11 +685,13 @@ pub(crate) fn make_proxy(
         };
         let mut handle = std::ptr::null_mut();
         // SAFETY: live factory, window, queue and descriptions for the call.
-        let result = unsafe { (api.create)(&mut handle, &mut create.header, std::ptr::null()) };
+        let result = unsafe {
+            api.call(|exports| (exports.create)(&mut handle, &mut create.header, std::ptr::null()))
+        };
         if result != OK || handle.is_null() || raw.is_null() {
             if !handle.is_null() {
                 // SAFETY: the context the call made.
-                unsafe { (api.destroy)(&mut handle, std::ptr::null()) };
+                unsafe { api.call(|exports| (exports.destroy)(&mut handle, std::ptr::null())) };
             }
             return Err(format!("creating AMD's swap chain returned FidelityFX {result}"));
         }
@@ -717,7 +727,9 @@ pub(crate) fn proxy_off() -> bool {
 fn wait_for_presents(p: &mut Proxy) -> bool {
     let Some(api) = ffx::api() else { return false };
     // SAFETY: the live swap chain context; this waits for its outstanding presents.
-    let result = unsafe { (api.dispatch)(&mut p.handle, &Header::new(WAIT_FOR_PRESENTS)) };
+    let result = unsafe {
+        api.call(|exports| (exports.dispatch)(&mut p.handle, &Header::new(WAIT_FOR_PRESENTS)))
+    };
     if result != OK {
         tracing::warn!(result, "FSR frame generation: waiting for AMD's presents failed");
     }
@@ -813,7 +825,7 @@ fn disable(effect: ffx::Context, frame: u64, chain: *mut c_void) -> bool {
     };
     let mut handle = effect;
     // SAFETY: the frame generation context is still live (its drop calls this first).
-    let result = unsafe { (api.configure)(&mut handle, &off.header) };
+    let result = unsafe { api.call(|exports| (exports.configure)(&mut handle, &off.header)) };
     if result != OK {
         tracing::warn!(result, "FSR frame generation: detaching from AMD's swap chain failed");
         return false;
@@ -826,7 +838,7 @@ unsafe extern "C" fn generation_callback(params: *mut Header, effect: *mut c_voi
     let Some(api) = ffx::api() else { return ffx::ERROR };
     let mut effect = effect;
     // SAFETY: the SDK's dispatch description; the effect lives while configured (`off` before its drop).
-    let result = unsafe { (api.dispatch)(&mut effect, params) };
+    let result = unsafe { api.call(|exports| (exports.dispatch)(&mut effect, params)) };
     // AMD's chain presents the generated frame itself: counted with ours (F1 counter, benchmark).
     if result == OK {
         crate::overlay::perf::presented();

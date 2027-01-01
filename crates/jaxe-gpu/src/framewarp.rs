@@ -12,9 +12,8 @@
 //! mouse movement not yet read by the title's look code, as the radians it will turn the camera by (yaw
 //! right, pitch up). The right stick provides a separate estimate even without the mouse hook.
 //!
-//! The field of view is not read from the title here: a wide one is assumed (`JAXE_FRAME_WARP_FOV`,
-//! vertical degrees, 70 by default). A narrower real one (aiming) makes the warp smaller than the turn,
-//! never larger or the wrong way.
+//! The field of view is the one the title gave its upscaler with the latest frame ([`set_fov`]). Until it has
+//! given a usable one, `JAXE_FRAME_WARP_FOV` stands in (vertical degrees, 70 by default).
 
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
@@ -258,6 +257,27 @@ pub(crate) fn with_fg() -> bool {
     *ON.get_or_init(|| std::env::var("JAXE_FRAME_WARP_WITH_FG").is_ok_and(|v| v.trim() == "1"))
 }
 
+/// The title's vertical field of view, radians, f32 bits; 0 until its upscaler has been given one.
+static FOV: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+pub(crate) fn set_fov(vertical: f32) {
+    FOV.store(vertical.to_bits(), std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Half-height tangent of the view and the largest turn in it, from the title's field of view (radians), the
+/// assumed half-height tangent and the largest turn at that one. A narrow view (aiming) moves further on screen
+/// for the same turn, so its limit shrinks with it: the strip a turn uncovers never gets wider than it was.
+/// Using the title's projection and limiting by movement on screen are PengVIn's ideas (`warp/camera.rs`,
+/// ca1766ea, GPL-3.0-or-later).
+fn view(title: f32, assumed: f32, max: f32) -> (f32, f32) {
+    if !(5.0..=120.0).contains(&title.to_degrees()) {
+        return (assumed, max);
+    }
+    let ty = (title * 0.5).tan();
+    (ty, max * (ty / assumed).min(1.0))
+}
+
+/// The assumed field of view's half-height tangent, for when the title has given none.
 fn fov_tan_half() -> f32 {
     static T: OnceLock<f32> = OnceLock::new();
     *T.get_or_init(|| {
@@ -342,7 +362,12 @@ pub(crate) fn sample(enabled: bool, size: [u32; 2]) -> Option<Sample> {
     let sampled = Instant::now();
     let (my, mp) = PENDING.get().map_or((0.0, 0.0), |f| f());
     let (py, pp) = pad_turn();
-    let (yaw, pitch) = (my + py, mp + pp);
+    let title = f32::from_bits(FOV.load(std::sync::atomic::Ordering::Relaxed));
+    let (ty, m) = view(title, fov_tan_half(), max_turn());
+    // The pad's speed is an estimate for the assumed view. A narrower one shrinks it like the limit, so the
+    // picture moves no further for the same stick; the mouse part has the title's zoom in it already.
+    let narrow = m / max_turn();
+    let (yaw, pitch) = (my + py * narrow, mp + pp * narrow);
     let (yaw, pitch) = if yaw.is_finite() && pitch.is_finite() { (yaw, pitch) } else { (0.0, 0.0) };
     static SMOOTHED: [std::sync::atomic::AtomicU32; 2] = [const { std::sync::atomic::AtomicU32::new(0) }; 2];
     let k = smooth();
@@ -353,9 +378,8 @@ pub(crate) fn sample(enabled: bool, size: [u32; 2]) -> Option<Sample> {
     let (yaw, pitch) = (smooth_turn(prev(0), yaw, k), smooth_turn(prev(1), pitch, k));
     SMOOTHED[0].store(yaw.to_bits(), std::sync::atomic::Ordering::Relaxed);
     SMOOTHED[1].store(pitch.to_bits(), std::sync::atomic::Ordering::Relaxed);
-    let (m, k) = (max_turn(), strength());
+    let k = strength();
     let (yaw, pitch) = ((yaw * k).clamp(-m, m), (pitch * k).clamp(-m, m));
-    let ty = fov_tan_half();
     let tx = ty * size[0] as f32 / size[1] as f32;
     // Keep the turn within the margin provided by the zoom when edge fill is disabled.
     let (yaw, pitch) = if no_edges() {
@@ -490,6 +514,28 @@ mod tests {
         assert!(c[1] < 0.5 && (c[0] - 0.5).abs() < 1e-5, "{c:?}");
         let c = lookup(rotation(0.0, 0.0), 1.0, 0.7, [0.3, 0.8]);
         assert!((c[0] - 0.3).abs() < 1e-6 && (c[1] - 0.8).abs() < 1e-6);
+    }
+
+    #[test]
+    fn a_turn_moves_the_picture_by_the_titles_own_field_of_view() {
+        let (assumed, max) = (35.0f32.to_radians().tan(), 6.0f32.to_radians());
+        // None given yet, or no usable one: the assumed view.
+        for title in [0.0, f32::NAN, f32::INFINITY, -1.0, 3.1] {
+            assert_eq!(view(title, assumed, max), (assumed, max));
+        }
+        // Aiming at 20 degrees: a point 1 degree right of the centre is where that view shows it.
+        let (ty, limit) = view(20.0f32.to_radians(), assumed, max);
+        let turn = 1.0f32.to_radians();
+        let c = lookup(rotation(turn, 0.0), ty, ty, [0.5, 0.5]);
+        let shown = 0.5 + 0.5 * turn.tan() / 10.0f32.to_radians().tan();
+        assert!((c[0] - shown).abs() < 1e-5, "{c:?} {shown}");
+        // The largest turn uncovers no wider a strip than in the assumed view, and a wide view keeps its limit.
+        assert!(limit.tan() / ty <= max.tan() / assumed + 1e-6);
+        assert_eq!(view(90.0f32.to_radians(), assumed, max).1, max);
+        // A pad turn shrunk like the limit moves the picture as in the assumed view.
+        let pad = lookup(rotation(turn * limit / max, 0.0), ty, ty, [0.5, 0.5]);
+        let before = lookup(rotation(turn, 0.0), assumed, assumed, [0.5, 0.5]);
+        assert!((pad[0] - before[0]).abs() < 1e-4, "{pad:?} {before:?}");
     }
 
     #[test]

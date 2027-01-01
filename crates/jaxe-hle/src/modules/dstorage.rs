@@ -348,16 +348,16 @@ impl File {
             .get_or_init(|| (1..workers()).map(|_| OnceLock::new()).collect());
         readers
             .get(slot - 1)
-            .and_then(|cell| cell.get_or_init(|| self.reopen()).as_ref())
+            .and_then(|cell| cell.get_or_init(|| self.reopen(0)).as_ref())
             .unwrap_or(&self.file)
     }
 
-    fn reopen(&self) -> Option<std::fs::File> {
+    fn reopen(&self, flags: u32) -> Option<std::fs::File> {
         use windows_sys::Win32::Foundation::{GENERIC_READ, INVALID_HANDLE_VALUE};
         use windows_sys::Win32::Storage::FileSystem::{FILE_SHARE_READ, ReOpenFile};
         // SAFETY: the retained archive owns the original handle for this call.
         let handle =
-            unsafe { ReOpenFile(self.file.as_raw_handle(), GENERIC_READ, FILE_SHARE_READ, 0) };
+            unsafe { ReOpenFile(self.file.as_raw_handle(), GENERIC_READ, FILE_SHARE_READ, flags) };
         if handle == INVALID_HANDLE_VALUE || handle.is_null() {
             tracing::debug!(error = %std::io::Error::last_os_error(), "dstorage: sharing archive handle");
             return None;
@@ -514,6 +514,8 @@ const STAGING: u64 = 32 << 20;
 struct Lanes {
     realtime_fifo: bool,
     poll_skips: u8,
+    urgent_textures: bool,
+    urgent_passes: u8,
     decoding: usize,
     decode_limit: usize,
     lanes: HashMap<u64, Lane>,
@@ -654,6 +656,8 @@ fn scheduler() -> Option<&'static Scheduler> {
                 sequence: sequence.clone(),
                 lanes: Mutex::new(Lanes {
                     realtime_fifo: streaming.fifo,
+                    urgent_textures: jaxe_core::config::driving().reads,
+                    urgent_passes: 0,
                     poll_skips: 0,
                     lanes: HashMap::new(),
                     destinations: Default::default(),
@@ -1113,6 +1117,7 @@ impl Lanes {
         let mut deferred = false;
         let mut oldest = None;
         let mut polled = None;
+        let mut urgent = None;
         let selected = self
             .lanes
             .iter()
@@ -1129,6 +1134,23 @@ impl Lanes {
                 {
                     deferred = true;
                     return None;
+                }
+                // A poll of the status following a texture read is an
+                // observable consumer, unlike distance or queue priority.
+                // Keep realtime FIFO's own ordering and never jump a fence.
+                if self.urgent_textures
+                    && self.urgent_passes < 2
+                    && !l.realtime
+                    && l.class == 2
+                    && r.options & BCPACK != 0
+                    && l.statuses.front().is_some_and(|(end, status)| {
+                        *end > seq && status.entry().demand.load(Ordering::Acquire) == 0
+                    })
+                {
+                    let key = (seq, id);
+                    if urgent.is_none_or(|first| key < first) {
+                        urgent = Some(key);
+                    }
                 }
                 if self.realtime_fifo && l.realtime {
                     let key = (seq, id);
@@ -1163,6 +1185,17 @@ impl Lanes {
             (self.clock[lane.class], lane.class, lane.clock, seq, id)
         });
         let (_, class, _, _, mut id) = selected.into_iter().chain(realtime).min()?;
+        // Preserve the byte-weighted class choice. Only spend a pass if
+        // the preferred head fits now. After two, service the normal turn.
+        let normal = id;
+        if class == 2 && !self.lanes[&id].realtime
+            && let Some((_, preferred)) = urgent
+        {
+            let bytes = staging_bytes(&self.lanes[&preferred].reads.front()?.1);
+            if self.staged == 0 || self.staged + bytes <= self.staging {
+                id = preferred;
+            }
+        }
         let mut staging = staging_bytes(&self.lanes.get(&id)?.reads.front()?.1);
         if self.staged > 0 && self.staged + staging > self.staging {
             self.starved = true;
@@ -1189,6 +1222,13 @@ impl Lanes {
         }
         let lane = self.lanes.get_mut(&id)?;
         let (seq, request, queued, into) = lane.reads.pop_front()?;
+        if class == 2 {
+            self.urgent_passes = if id != normal && urgent == Some((seq, id)) {
+                self.urgent_passes + 1
+            } else {
+                0
+            };
+        }
         if self.realtime_fifo && lane.realtime {
             REALTIME_STARTS.fetch_add(1, Ordering::Relaxed);
             if oldest == Some((seq, id)) {
@@ -1727,6 +1767,8 @@ fn queue(this: QueueRef, command: Command) {
 }
 
 extern "system" fn submit(this: QueueRef) {
+    #[cfg(feature = "bench")]
+    let _producer = jaxe_gpu::producer_trace::time(jaxe_gpu::producer_trace::Kind::StorageSubmit);
     let _zone = jaxe_tracy::zone!("dstorage: the title submits");
     // SAFETY: as above.
     let id = unsafe { &*this }.state.id;
@@ -1774,6 +1816,8 @@ fn fail(request: &Request, hr: HRESULT, why: &str) -> HRESULT {
 /// Reads, inflates and/or unpacks, and writes one request; how it was
 /// served.
 fn execute(request: &Request, into: Option<&Destination>) -> Result<Served, HRESULT> {
+    #[cfg(feature = "bench")]
+    let _producer = jaxe_gpu::producer_trace::time(jaxe_gpu::producer_trace::Kind::StorageRequest);
     let _zone = jaxe_tracy::zone!("dstorage: request", "{} B", request.destination_size);
     let options = request.options;
     let fail = |hr: HRESULT, why: &str| fail(request, hr, why);
@@ -1972,7 +2016,7 @@ fn unpacked_source(request: &Request, bc: u8) -> Result<SourceBuf, HRESULT> {
     let source = read_source(request).map_err(|hr| fail(request, hr, "reading the source"))?;
     if bc != 0 && request.options & ZLIB != 0 {
         let mut packed = ScratchBuf::take(&SCRATCH_B, request.intermediate_size as usize)?;
-        let n = inflate(&source, &mut packed).map_err(|hr| fail(request, hr, "zlib"))?;
+        let n = inflate_source(request, &source, &mut packed)?;
         packed.truncate(n);
         return Ok(SourceBuf::Scratch(packed));
     }
@@ -1988,6 +2032,8 @@ fn unpack(
     source: &[u8],
     out: &mut [u8],
 ) -> Result<usize, HRESULT> {
+    #[cfg(feature = "bench")]
+    let _producer = jaxe_gpu::producer_trace::time(jaxe_gpu::producer_trace::Kind::Decode);
     match tables {
         Some(tables) => stats::timed(Phase::Unpack, || {
             if bc == 1 && jaxe_gpu::gpu_decode::bc1(source, out, tables) {
@@ -1998,8 +2044,65 @@ fn unpack(
         })
             .map(|()| out.len())
             .map_err(|e| fail(request, INVALID_DATA, &e.to_string())),
-        None => inflate(source, out).map_err(|hr| fail(request, hr, "zlib")),
+        None => inflate_source(request, source, out),
     }
+}
+
+/// [`inflate`] of what was read for `request`. A stream that does not inflate
+/// is read once more from the drive: Windows' file cache can hold a damaged
+/// copy of a good file and give it to every read. The title stops at a failed
+/// request. Adapted from larp #803 (gamingwithhomie, mihalij), after
+/// recompdev/tequila #8 (faisalkindi); GPL-3.0-or-later.
+fn inflate_source(request: &Request, source: &[u8], out: &mut [u8]) -> Result<usize, HRESULT> {
+    let hr = match inflate(source, out) {
+        Ok(n) => return Ok(n),
+        Err(hr) => hr,
+    };
+    let why = match read_uncached(request, source.len()) {
+        // A shorter result would leave bytes of the first try behind it.
+        Some(again) if inflate(&again, out) == Ok(out.len()) => {
+            tracing::warn!(
+                offset = request.offset,
+                source_size = request.source_size,
+                bytes_changed = again != source,
+                "dstorage: a compressed read that failed was good at the second try; if this repeats, check the \
+                 PC's memory and drive"
+            );
+            return Ok(out.len());
+        }
+        Some(again) if again == source => "zlib, and the drive holds the same bytes",
+        _ => "zlib",
+    };
+    Err(fail(request, hr, why))
+}
+
+/// The `size` source bytes of a request, read past Windows' file cache; none
+/// for a source in memory and where that read fails.
+#[cold]
+fn read_uncached(request: &Request, size: usize) -> Option<Vec<u8>> {
+    use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_NO_BUFFERING;
+    // Such a read starts, ends and lands on whole sectors, of 4 KiB at most.
+    const SECTOR: usize = 4096;
+    if request.options & MEMORY_SOURCE != 0 {
+        return None;
+    }
+    // SAFETY: as in `read_from`.
+    let archive = &unsafe { &*request.source.cast::<Instance<File>>() }.state;
+    let file = archive.reopen(FILE_FLAG_NO_BUFFERING)?;
+    let skip = (request.offset % SECTOR as u64) as usize;
+    let span = (skip + size).next_multiple_of(SECTOR);
+    let mut bytes = Vec::new();
+    bytes.try_reserve_exact(span + SECTOR).ok()?;
+    bytes.resize(span + SECTOR, 0);
+    let pad = bytes.as_ptr().align_offset(SECTOR);
+    let read = file.seek_read(&mut bytes[pad..pad + span], request.offset - skip as u64);
+    // The file may end inside the last sector, but not inside the source.
+    if read.ok()? < skip + size {
+        return None;
+    }
+    bytes.truncate(pad + skip + size);
+    bytes.drain(..pad + skip);
+    Some(bytes)
 }
 
 /// Inflates a zlib stream into `out`, returning the bytes written. A stream
@@ -2099,6 +2202,8 @@ fn read_into(request: &Request, out: &mut [u8]) -> Result<(), HRESULT> {
 }
 
 fn read_from(request: &Request, out: &mut [u8]) -> Result<(), HRESULT> {
+    #[cfg(feature = "bench")]
+    let _producer = jaxe_gpu::producer_trace::time(jaxe_gpu::producer_trace::Kind::Read);
     if request.options & MEMORY_SOURCE != 0 {
         // SAFETY: the title's source holds `out.len()` bytes until completion.
         out.copy_from_slice(unsafe {
@@ -2118,6 +2223,7 @@ fn read_from(request: &Request, out: &mut [u8]) -> Result<(), HRESULT> {
         request.offset,
         |buf, at| file.seek_read(buf, at),
         reclaim_scratch,
+        std::thread::sleep,
     )
 }
 
@@ -2127,27 +2233,54 @@ fn reclaim_scratch() {
     store::reclaim();
 }
 
-// Recovery adapted from Elijah-J, skuza-oss/vodka #2619. At the Windows
-// commit limit even a small read can fail. Retry only the unread suffix once.
+/// The waits before the later retries of a read Windows had no memory for,
+/// in milliseconds: about 1.5 s for the whole request.
+const RETRY_WAITS_MS: [u64; 8] = [2, 5, 10, 20, 50, 100, 300, 1000];
+
+/// Out of memory, of a system pool, of working set quota or of commit: the
+/// same read can succeed a moment later.
+fn out_of_memory(error: &std::io::Error) -> bool {
+    use windows_sys::Win32::Foundation::*;
+    matches!(
+        error.raw_os_error().map(|code| code as u32),
+        Some(
+            ERROR_NOT_ENOUGH_MEMORY
+                | ERROR_OUTOFMEMORY
+                | ERROR_NO_SYSTEM_RESOURCES
+                | ERROR_NONPAGED_SYSTEM_RESOURCES
+                | ERROR_PAGED_SYSTEM_RESOURCES
+                | ERROR_WORKING_SET_QUOTA
+                | ERROR_COMMITMENT_LIMIT
+        )
+    )
+}
+
+// Recovery adapted from Elijah-J, skuza-oss/vodka #2619, and VGLALALA, #4657.
+// At the Windows commit limit even a small read can fail. Retry only the
+// unread suffix: at once after giving memory back, then after short waits.
 fn read_exact_with(
     out: &mut [u8],
     offset: u64,
     mut read: impl FnMut(&mut [u8], u64) -> std::io::Result<usize>,
     reclaim: impl FnOnce(),
+    mut wait: impl FnMut(Duration),
 ) -> Result<(), HRESULT> {
-    use windows_sys::Win32::Foundation::ERROR_NO_SYSTEM_RESOURCES;
     let mut reclaim = Some(reclaim);
+    let mut waits = RETRY_WAITS_MS.into_iter();
     let mut done = 0;
     while done < out.len() {
         let at = offset.checked_add(done as u64).ok_or(E_INVALIDARG)?;
         match read(&mut out[done..], at) {
             Ok(0) => return Err(END_OF_FILE),
             Ok(n) => done += n,
-            Err(error) if error.raw_os_error() == Some(ERROR_NO_SYSTEM_RESOURCES as i32) => {
-                let Some(release) = reclaim.take() else {
+            Err(error) if out_of_memory(&error) => {
+                if let Some(release) = reclaim.take() {
+                    release();
+                } else if let Some(ms) = waits.next() {
+                    wait(Duration::from_millis(ms));
+                } else {
                     return Err(from_win32(&error));
-                };
-                release();
+                }
             }
             Err(error) => return Err(from_win32(&error)),
         }
@@ -2172,13 +2305,30 @@ fn into_destination(
     let _zone = jaxe_tracy::zone!("dstorage: into the destination");
     match into {
         Some(Destination::Title) => {}
-        Some(Destination::Buffer(_)) => {
-            // SAFETY: the buffer holds the request's `destination_size`
-            // bytes, at least `len`, and the request's hold keeps them until
-            // it has run.
+        Some(Destination::Buffer(hold)) => {
+            #[cfg(feature = "diagnostics")]
+            let _timing = jaxe_gpu::mip_trace::span(
+                jaxe_gpu::mip_trace::Kind::Storage,
+                u64::from(request.destination_size),
+            );
+            // landed() credits the whole held range, even for short sources,
+            // cache hits and decodes. Fresh allocations already have zero tails.
+            let size = request.destination_size as usize;
+            if len > size {
+                return Err(E_INVALIDARG);
+            }
+            // SAFETY: enqueue registered this entire range and the hold keeps
+            // it live. Concurrent requests own disjoint destinations.
             let out =
-                unsafe { std::slice::from_raw_parts_mut(request.destination.cast::<u8>(), len) };
-            return fill(out).map(drop);
+                unsafe { std::slice::from_raw_parts_mut(request.destination.cast::<u8>(), size) };
+            let written = fill(&mut out[..len])?;
+            if written > len {
+                return Err(E_INVALIDARG);
+            }
+            if hold.reused() {
+                out[written..].fill(0);
+            }
+            return Ok(());
         }
         // (None: a page destination, which `execute` fails before.)
         Some(Destination::Refused) | None => return Err(E_INVALIDARG),
@@ -2298,14 +2448,16 @@ mod queue_tests {
                 }
             },
             || reclaimed += 1,
+            |_| panic!("the first retry does not wait"),
         )
         .unwrap();
         assert_eq!(reclaimed, 1);
         assert_eq!(offsets, [42, 44, 44]);
         assert_eq!(&bytes, b"abcd");
 
-        for (error, attempts) in [(1450, 2), (5, 1)] {
+        for (error, attempts) in [(1450, 10), (1455, 10), (8, 10), (5, 1)] {
             let mut calls = 0;
+            let mut waited = Duration::ZERO;
             let mut reclaimed = 0;
             let result = read_exact_with(
                 &mut bytes,
@@ -2315,18 +2467,236 @@ mod queue_tests {
                     Err(std::io::Error::from_raw_os_error(error))
                 },
                 || reclaimed += 1,
+                |time| waited += time,
             );
             assert_eq!(
                 result,
                 Err(from_win32(&std::io::Error::from_raw_os_error(error)))
             );
             assert_eq!(calls, attempts);
-            assert_eq!(reclaimed, attempts - 1);
+            let retried = attempts > 1;
+            assert_eq!(reclaimed, i32::from(retried));
+            assert_eq!(waited.as_millis(), if retried { 1487 } else { 0 });
         }
         assert_eq!(
-            read_exact_with(&mut bytes, 0, |_, _| Ok(0), || panic!()),
+            read_exact_with(&mut bytes, 0, |_, _| Ok(0), || panic!(), |_| panic!()),
             Err(END_OF_FILE)
         );
+    }
+
+    #[test]
+    fn a_reused_mip_zeros_short_storage_destinations_and_keeps_adjacent_parts() {
+        use jaxe_gpu::mips;
+        const SIZE: usize = 256 << 10;
+        if std::env::var_os("JAXE_TEST_SHORT_MIP").is_none() {
+            for (pool, demand) in [
+                ("default", "default"),
+                ("0", "0"),
+                ("0", "1"),
+                ("1", "0"),
+                ("1", "1"),
+                ("off", "off"),
+            ] {
+                let mut cmd = std::process::Command::new(std::env::current_exe().unwrap());
+                cmd.args([
+                    "--exact",
+                    std::thread::current().name().unwrap(),
+                    "--nocapture",
+                ])
+                .env("JAXE_TEST_SHORT_MIP", "1");
+                if pool == "default" {
+                    cmd.env_remove("JAXE_MIP_READ_POOL")
+                        .env_remove("JAXE_MIP_DEMAND_ZERO");
+                } else {
+                    cmd.env("JAXE_MIP_READ_POOL", pool)
+                        .env("JAXE_MIP_DEMAND_ZERO", demand);
+                }
+                let child = cmd.output().unwrap();
+                let output = String::from_utf8_lossy(&child.stdout);
+                assert!(
+                    child.status.success() && output.contains("1 passed"),
+                    "pool={pool} demand={demand} {output} {}",
+                    String::from_utf8_lossy(&child.stderr)
+                );
+            }
+            return;
+        }
+        let open = |size| {
+            let handle = mips::hand_out(&mips::Range {
+                kind: mips::Kind::Whole,
+                texinfo: 0,
+                class: 0,
+                desc: [0; 14],
+                first: 0,
+                size,
+                cpu_read: true,
+                shifted: false,
+                content: None,
+            });
+            let at = mips::read_into(handle, 0, size).unwrap();
+            mips::issued(handle);
+            (handle, at)
+        };
+        let (old, ptr) = open(SIZE as u64);
+        let previous = mips::destination(ptr as usize, SIZE);
+        let delayed = mips::destination(ptr as usize, SIZE);
+        // SAFETY: this test is the sole writer until landing the request.
+        unsafe { ptr.write_bytes(0xa5, SIZE) };
+        mips::landed(previous, true);
+        mips::release(old);
+        // Even after the map retires the read, an outstanding request can
+        // keep its storage alive. A second allocation must be disjoint.
+        let (other, second) = open(SIZE as u64);
+        assert_ne!(ptr, second);
+        let cancelled = mips::destination(second as usize, SIZE);
+        std::thread::spawn(move || drop(delayed)).join().unwrap();
+        let (handle, at) = open((SIZE - 16) as u64);
+        mips::landed(cancelled, false);
+        assert!(!mips::reads_pending(other));
+        mips::release(other);
+        let part = (SIZE - 16) / 2;
+        let a = mips::destination(at as usize, part);
+        let b = mips::destination(at as usize + part, part);
+        let Destination::Buffer(hold) = &a else {
+            panic!("missing transient buffer")
+        };
+        let pooled = !matches!(
+            std::env::var("JAXE_MIP_READ_POOL").as_deref(),
+            Ok("0" | "off")
+        );
+        assert_eq!(hold.reused(), pooled);
+        if pooled {
+            assert_eq!(at, ptr);
+        }
+        let src = [7u8; 17];
+        let mut r = Request {
+            options: MEMORY_SOURCE,
+            destination: at.cast(),
+            _page_offset: 0,
+            destination_size: part as u32,
+            source: src.as_ptr().cast(),
+            offset: 0,
+            source_size: src.len() as u32,
+            intermediate_size: 0,
+            tag: 0,
+            name: std::ptr::null(),
+        };
+        assert!(execute(&r, Some(&a)).is_ok());
+        r.destination = at.wrapping_add(part).cast();
+        // A stored or decoded result can also be shorter than its output slice.
+        into_destination(&r, Some(&b), part, |out| {
+            out[..3].fill(42);
+            Ok(3)
+        })
+        .unwrap();
+        // SAFETY: both synchronous writes ended, both holds are live.
+        let bytes = unsafe { std::slice::from_raw_parts(at, 2 * part) };
+        assert_eq!(&bytes[..17], &src);
+        assert!(bytes[17..part].iter().all(|&b| b == 0));
+        assert_eq!(&bytes[part..part + 3], &[42; 3]);
+        assert!(bytes[part + 3..].iter().all(|&b| b == 0));
+        mips::landed(b, true);
+        assert!(mips::reads_pending(handle));
+        mips::landed(a, true);
+        assert!(!mips::reads_pending(handle));
+        mips::release(handle);
+    }
+
+    /// One bit wrong in what a read brought, as from a damaged page of Windows' file cache: the
+    /// request gets what the drive holds. The stream crosses a sector's end and ends the file.
+    #[test]
+    fn a_stream_damaged_on_its_way_in_is_read_from_the_drive_again() {
+        const OFFSET: usize = 3 * 4096 - 7;
+        let plain = b"hello world ".repeat(20);
+        let mut room = [0; 300];
+        let (good, _) = zlib_rs::compress_slice(&mut room, &plain, Default::default());
+        let mut damaged = good.to_vec();
+        damaged[9] ^= 0x10;
+        let path = std::env::temp_dir().join(format!("jaxe-reread-{}", std::process::id()));
+        // A request of `len` bytes whose read brought `damaged`, with `drive` in the file.
+        let serve = |drive: &[u8], options, len: usize| {
+            std::fs::write(&path, [&[0xEE; OFFSET], drive].concat()).unwrap();
+            let file = Instance::create(
+                Object::new("dstorage file", &FILE_VTABLE),
+                File {
+                    radio_ui: false,
+                    file: std::fs::File::open(&path).unwrap(),
+                    id: None,
+                    readers: OnceLock::new(),
+                },
+            );
+            let mut out = vec![0xAA; len];
+            let r = Request {
+                options,
+                destination: out.as_mut_ptr().cast(),
+                _page_offset: 0,
+                destination_size: len as u32,
+                source: file,
+                offset: OFFSET as u64,
+                source_size: damaged.len() as u32,
+                intermediate_size: 0,
+                tag: 0,
+                name: std::ptr::null(),
+            };
+            let result = unpack(&r, 0, None, &damaged, &mut out);
+            release::<File>(file.cast());
+            result.map(|n| out[..n].to_vec())
+        };
+        assert_eq!(serve(good, ZLIB, plain.len()), Ok(plain.clone()));
+        // Fails as before: the same damage in the file, a file that ends early, a result too
+        // short to cover what the first try wrote, and a source in memory.
+        assert_eq!(serve(&damaged, ZLIB, plain.len()), Err(INVALID_DATA));
+        assert_eq!(serve(&good[1..], ZLIB, plain.len()), Err(INVALID_DATA));
+        assert_eq!(serve(good, ZLIB, plain.len() + 1), Err(INVALID_DATA));
+        assert_eq!(serve(good, ZLIB | MEMORY_SOURCE, plain.len()), Err(INVALID_DATA));
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn a_failed_mip_fill_returns_the_error_and_retires_the_read() {
+        use jaxe_gpu::mips;
+        let handle = mips::hand_out(&mips::Range {
+            kind: mips::Kind::Whole,
+            texinfo: 0,
+            class: 0,
+            desc: [0; 14],
+            first: 0,
+            size: 32,
+            cpu_read: true,
+            shifted: false,
+            content: None,
+        });
+        let at = mips::read_into(handle, 0, 32).unwrap();
+        mips::issued(handle);
+        let hold = mips::destination(at as usize, 32);
+        let r = Request {
+            options: MEMORY_SOURCE,
+            destination: at.cast(),
+            _page_offset: 0,
+            destination_size: 32,
+            source: std::ptr::null(),
+            offset: 0,
+            source_size: 0,
+            intermediate_size: 0,
+            tag: 0,
+            name: std::ptr::null(),
+        };
+        let result = into_destination(&r, Some(&hold), 32, |out| {
+            out[..5].fill(42);
+            Err(E_INVALIDARG)
+        });
+        assert_eq!(result, Err(E_INVALIDARG));
+        assert_eq!(
+            into_destination(&r, Some(&hold), 32, |_| Ok(33)),
+            Err(E_INVALIDARG)
+        );
+        mips::landed(hold, result.is_ok());
+        assert!(!mips::reads_pending(handle));
+        assert!(matches!(
+            mips::destination(at as usize, 32),
+            Destination::Title
+        ));
+        mips::release(handle);
     }
 
     #[test]
@@ -2376,6 +2746,8 @@ mod queue_tests {
     fn test_scheduler() -> Lanes {
         Lanes {
             realtime_fifo: false,
+            urgent_textures: false,
+            urgent_passes: 0,
             poll_skips: 0,
             lanes: HashMap::new(),
             destinations: Default::default(),
@@ -2489,6 +2861,38 @@ mod queue_tests {
         release(array);
         lanes.finish(&first, Ok(()));
         assert!(lanes.start().is_none());
+    }
+
+    #[test]
+    fn polled_high_texture_heads_get_two_passes_without_starving_other_reads() {
+        for (enabled, options, expected) in [
+            (true, 2, [2, 2, 1, 2]),
+            (false, 2, [1, 2, 2, 2]),
+            (true, 0, [1, 2, 2, 2]),
+        ] {
+            let mut lanes = test_scheduler();
+            lanes.urgent_textures = enabled;
+            lanes.staged = 0;
+            add_reads(&mut lanes, 1, 1, vec![0]);
+            add_reads(&mut lanes, 2, 1, vec![options; 3]);
+            let array = Instance::create(
+                Object::new("test status", &STATUS_VTABLE),
+                StatusArray { entries: vec![StatusEntry::new()].into_boxed_slice() },
+            ).cast();
+            let status = Status { array, index: 0, submitted: Stamp::now() };
+            status.entry().enqueue(2);
+            lanes.lanes.get_mut(&2).unwrap().unsubmitted.push(Command::Status(status));
+            lanes.submit(2);
+            add_ref_instance(array);
+            assert!(!is_complete(array, 0));
+            for id in expected {
+                let job = lanes.start().unwrap();
+                assert_eq!(job.lane, id);
+                lanes.finish(&job, Ok(()));
+            }
+            assert_eq!(status_result(array, 0), S_OK);
+            release(array);
+        }
     }
 
     #[test]
@@ -2631,6 +3035,25 @@ mod queue_tests {
         assert!(!destination_in_flight(at, 32));
         release(a);
         release(b);
+    }
+
+    #[test]
+    #[ignore = "isolated 4C/8T process, manual 2 readers or Auto, optional support pack"]
+    fn support_worker_policy_completes_real_batches() {
+        let _guard = QUEUE_TEST.lock().unwrap();
+        assert_eq!(jaxe_gpu::work::visible_processors(), Some(8));
+        assert_eq!(crate::modules::placement::fast_core_count(), Some(4));
+        let policy = scheduler().unwrap().streaming;
+        assert_eq!(workers(), 2);
+        let manual = std::env::var("JAXE_DSTORAGE_WORKERS").ok();
+        let enabled = matches!(manual.as_deref(), None | Some("" | "auto"))
+            || jaxe_core::support::requested("storage");
+        let late = policy.read(0, 2, Duration::from_millis(8));
+        eprintln!("workers=2 manual={manual:?} {policy:?}");
+        assert_eq!((late.boost, late.cooperate), (enabled, enabled));
+        let before = REALTIME_STARTS.load(Ordering::Relaxed);
+        exercise_priority([6, 16].into_iter(), false, 2);
+        assert!(REALTIME_STARTS.load(Ordering::Relaxed) >= before + 22);
     }
 
     #[test]

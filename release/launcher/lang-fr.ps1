@@ -1,4 +1,35 @@
 @'
+advice.title|V\u00e9rifier les r\u00e9glages ({0})
+advice.hide|Masquer
+advice.all|Tout appliquer
+advice.apply|Appliquer
+advice.pool|Avec cette limite, le chargement peut occuper presque toute la m\u00e9moire vid\u00e9o. Gardez une marge pour le rendu.
+advice.manage|La gestion automatique de la m\u00e9moire est d\u00e9sactiv\u00e9e. Le mode Auto peut r\u00e9duire le d\u00e9tail des textures si la m\u00e9moire manque.
+advice.texture|Le chargement de textures en qualit\u00e9 \u00e9lev\u00e9e utilise plus de m\u00e9moire vid\u00e9o. Le profil choisit le niveau bas sur ce PC.
+advice.shared|Le GPU partage la RAM du syst\u00e8me. Le profil choisit le niveau bas pour limiter le chargement de textures.
+advice.size|La 4K demande de plus grandes surfaces de rendu. Essayez le 1080p pour \u00e9conomiser de la m\u00e9moire.
+advice.fg|La g\u00e9n\u00e9ration d\u2019images exige des tampons suppl\u00e9mentaires. La d\u00e9sactiver peut lib\u00e9rer de la m\u00e9moire vid\u00e9o.
+advice.cap|Cette limite active la g\u00e9n\u00e9ration d\u2019images. Choisissez 30 pour garder la cadence du jeu sans images ajout\u00e9es.
+advice.taa|La g\u00e9n\u00e9ration d\u2019images a priorit\u00e9 et maintient le TAA actif. Le r\u00e9glage par d\u00e9faut correspond au lancement.
+advice.over|Plusieurs relev\u00e9s d\u00e9passent le budget de VRAM. Essayez Auto pour la m\u00e9moire de chargement ou r\u00e9duisez le d\u00e9tail des textures.
+advice.sample|Part maximale de VRAM observ\u00e9e sur le GPU de {0} Go   {1} Mio utilis\u00e9s / {2} Mio de budget
+opt.Focused|Centr\u00e9
+lens.focused|Att\u00e9nue les rayons loin du centre, supprime les reflets color\u00e9s et limite le halo. Red\u00e9marre pour appliquer.
+btn.updateFg|Obtenir la derni\u00e8re version de NoExcuse-FG
+help.NoExcuseFg|Exp\u00e9rimental. Hors ligne sur RX 6000/7000/9000. Touche D\u00e9but pour Auto ou 2x\u20136x. Packs de shaders requis sur RX 6000/7000.
+msg.fgDownload|T\u00e9l\u00e9charger NoExcuse-FG {0} ({1} Mo) de versodv sur GitHub ? Ce module tiers fonctionne pendant le jeu hors ligne.
+msg.fgUnavailable|NoExcuse-FG indisponible. V\u00e9rifiez le module, les shaders et les r\u00e9glages manuels d\u2019OptiScaler.
+msg.fgDownloadFailed|\u00c9chec de la mise \u00e0 jour de NoExcuse-FG. V\u00e9rifiez la connexion, les fichiers FSR et les installations manuelles.
+msg.fgShaders|Les RX 6000/7000 n\u00e9cessitent des shaders. Extrayez {0} du dossier Jaxe dans un dossier s\u00e9par\u00e9 et suivez les instructions de l\u2019auteur pour les shaders. Relancez Jaxe.
+lbl.NoExcuseMode|Mode NoExcuse-SR
+btn.getNoExcuse|Obtenir NoExcuse-SR
+help.NoExcuseMode|RX 6000/7000 uniquement. Choisissez le module OptiScaler dans l\u2019installateur officiel. Accueil ouvre ses r\u00e9glages.
+help.Fp8Exact|RX 9000 uniquement. Sans module FP8 Exact v\u00e9rifi\u00e9, FSR 4 standard reste actif.
+msg.noExcuseUnavailable|NoExcuse-SR indisponible. V\u00e9rifiez le module et le cache des shaders.
+lbl.FastSimulation|Simulation rapide
+opt.Work batches|Lots de t\xe2ches
+opt.Background updates|Mises \xe0 jour en arri\xe8re-plan
+help.FastSimulation|Exp\xe9rimental, en solo uniquement. Regroupe les t\xe2ches du processeur, espace les mises \xe0 jour des personnes \xe9loign\xe9es hors champ ou combine les deux. D\xe9sactiver en cas de saccades. Red\xe9marrage requis.
 fix.nvidiaMesh.title|M\u00e9moire faible pendant la pr\u00e9paration des shaders (NVIDIA)
 fix.nvidiaMesh.desc|Exp\u00e9rimental. Quand Windows manque de m\u00e9moire, les mesh shaders facultatifs sont pr\u00e9par\u00e9s \u00e0 la demande. Des saccades ou des apparitions tardives d\u2019objets sont possibles. Red\u00e9marrez le jeu apr\u00e8s toute modification.
 ui.fixAuto|Auto (activ\u00e9)
@@ -66,11 +97,54 @@ play.tuneStopped|Le r\u00e9glage automatique s\u2019est arr\u00eat\u00e9 faute d
 play.tuneNote|L'optimisation lance un benchmark : le jeu red\u00e9marre plusieurs fois tout seul (jusqu'\u00e0 25 min).
 help.SpeckleFilter|Profil filtre les ombres sur les RX 5000 et d\u00e9sactive le filtre sur les autres cartes. Activ\u00e9 filtre aussi les zones en mouvement.
 play.prof.RX 5000|RX 5000\nSeries S, \u00e9mulation de maillage et FSR pour RDNA 1.
+ui.gpuSeries|S\u00e9rie {0}
+ui.gpuDetected|D\u00e9tect\u00e9e
+ui.gpuIdentified|{0} d\u00e9tect\u00e9e. Profil {1} actif.
+ui.genericActive|Profil g\u00e9n\u00e9rique actif. V\u00e9rifiez le syst\u00e8me et les options avanc\u00e9es.
+sec.GPU compatibility|Compatibilit\u00e9 GPU
+sec.Legacy hardware and low memory|Mat\u00e9riel ancien et m\u00e9moire limit\u00e9e
+lbl.SupportPack|Prise en charge du mat\u00e9riel
+opt.Custom|Personnalis\u00e9
+lbl.PackStorage|Lectures en retard
+lbl.PackTextures|Blocs de texture r\u00e9duits
+lbl.PackRam|Lib\u00e9ration de RAM
+lbl.PackApu|D\u00e9codage audio
+lbl.PackDsp|R\u00e9verb\u00e9ration
+help.SupportPack|Auto adapte les options au processeur, \u00e0 la m\u00e9moire vid\u00e9o et \u00e0 la RAM. Personnalis\u00e9 permet de les choisir. D\u00e9sactiv\u00e9 coupe le pack. Red\u00e9marrez le jeu apr\u00e8s une modification.
+help.PackStorage|Prot\u00e8ge les lectures en retard si le nombre de threads choisi correspond au mode Auto sur les petits processeurs. D\u00e9j\u00e0 inclus en mode Auto.
+help.PackTextures|Utilise des blocs de 16 Mio pour les pools compacts sur cartes d\u00e9di\u00e9es de 6 \u00e0 8 Go. Des pauses sont possibles.
+help.PackRam|Lib\u00e8re plus t\u00f4t les tampons de texture inactifs en cas de pression sur les PC avec 16 Go de RAM ou moins.
+help.PackApu|Utilise un thread Opus sur les processeurs ayant jusqu\u2019\u00e0 quatre c\u0153urs rapides.
+help.PackDsp|Utilise un thread de r\u00e9verb\u00e9ration sur les processeurs ayant jusqu\u2019\u00e0 quatre c\u0153urs rapides. Priorit\u00e9 aux r\u00e9glages manuels.
+pack.autoBadge|Prise en charge automatique des anciens PC
+pack.ramBadge|RAM limit\u00e9e ({0} Go)
+pack.requested|Prise en charge du mat\u00e9riel ({0})
+pack.skipped|Ignor\u00e9 selon le mat\u00e9riel, le moteur ou les r\u00e9glages.
+lbl.LegacyGpu|Anciennes cartes graphiques
+opt.Experimental|Exp\u00e9rimental
+help.LegacyGpu|Auto active la prise en charge exp\u00e9rimentale des GTX 10 et Vega 56/64. Exp\u00e9rimental teste aussi la m\u00e9moire, les transferts, l\u2019\u00e9clairage sur GTX 16 et les shaders Polaris. D\u00e9sactiv\u00e9 r\u00e9tablit le comportement pr\u00e9c\u00e9dent. Red\u00e9marrez apr\u00e8s modification. Sur les cartes NVIDIA de 4 Go compatibles, le mode exp\u00e9rimental r\u00e9duit les d\u00e9tails, limite \u00e0 30 FPS et estime la lumi\u00e8re indirecte sans lancer de rayons. Les RTX peuvent utiliser DLSS si disponible.
+lbl.GenericProfile|Profil GPU g\u00e9n\u00e9rique (avanc\u00e9)
+help.GenericProfile|Utilise le profil g\u00e9n\u00e9rique sur ce PC. D\u00e9sactivez-le pour r\u00e9tablir le choix pr\u00e9c\u00e9dent. Les protections mat\u00e9rielles restent actives.
+play.prof.Auto|Auto\nLe niveau de d\u00e9tail d\u00e9pend de la m\u00e9moire vid\u00e9o et syst\u00e8me.
+play.prof.Other|Autre carte graphique\nAucun profil correspondant. Le niveau de d\u00e9tail d\u00e9pend de la m\u00e9moire disponible.
 ui.polarisAuto|Compatibilit\u00e9 Polaris automatique (exp\u00e9rimentale).
 ui.profLowNote|D\u00e9tails r\u00e9duits sous 10 Go de VRAM ou 15 Go de RAM et sur certains GPU mobiles.
 ui.smallCard|M\u00e9moire vid\u00e9o limit\u00e9e. Series S peut r\u00e9duire la consommation.
 ui.seriesSNoFg|Series S sans g\u00e9n\u00e9ration d\u2019images
+ui.tipProfile|Avec \u00ab Profile \u00bb, Jaxe choisit la valeur. Avec \u00ab Par d\u00e9faut du jeu \u00bb, le jeu la choisit.
+ui.gameDefault|Par d\u00e9faut du jeu
+ui.guardReported|Cas signal\u00e9s
+ui.spatialOnly|Spatial seul
+ui.motionOnly|Mouvement seul
+ui.now|ACTUEL
+ui.default|PAR D\u00c9FAUT
 ui.profileReset|Choisir une carte r\u00e9initialise les r\u00e9glages du profil. Les correctifs d\u00e9pendent du GPU d\u00e9tect\u00e9.
+lbl.GraphicsDriver|Pilote graphique
+opt.DX12 (Default)|DX12 (Par d\u00e9faut)
+opt.RADV (Experimental)|RADV (Exp\u00e9rimental)
+help.GraphicsDriver|DX12 utilise le pilote install\u00e9. RADV est exp\u00e9rimental pour AMD sous Windows et peut consommer plus de m\u00e9moire. RADV est inclus et utilise automatiquement le moteur standard le plus r\u00e9cent. F1 affiche le pilote actif sous le profil GPU.
+msg.radvHardware|RADV n\u00e9cessite un GPU AMD et le lanceur standard. S\u00e9lectionnez DX12 pour continuer.
+msg.radvPackage|Fichiers RADV absents ou endommag\u00e9s. Extrayez \u00e0 nouveau le paquet Jaxe complet ou choisissez DX12.
 lbl.ProfileRules|Profils automatiques
 opt.Classic|Classique
 opt.Updated|Actualis\u00e9
@@ -84,9 +158,9 @@ play.prof.Ultra|\u2605 Ultra \u2014 PC au maximum\nSeries X au maximum : 1440p, 
 page.Play.title|Jouer
 page.Play.sub|Votre PC, le dossier du jeu et le profil.
 page.Graphics.title|Graphismes
-page.Graphics.sub|Par-dessus le profil ('Profile' garde le choix du profil).
+page.Graphics.sub|Avec \u00ab Profile \u00bb, Jaxe adapte les r\u00e9glages \u00e0 votre PC. Survolez un r\u00e9glage pour voir sa valeur.
 page.Detail.title|D\u00e9tails
-page.Detail.sub|R\u00e9glages graphiques propres au jeu, par-dessus le profil ('Profile' garde ceux du profil).
+page.Detail.sub|Avec \u00ab Profile \u00bb, Jaxe choisit chaque valeur s\u00e9par\u00e9ment. Survolez un r\u00e9glage pour voir sa valeur.
 page.System.title|Syst\u00e8me
 page.System.sub|Fen\u00eatre, commandes et variables avanc\u00e9es.
 page.Tools.title|Outils
@@ -115,6 +189,7 @@ lbl.D_small_cull_threshold|Petits objets
 lbl.D_directional_shadow_quality|Ombres
 lbl.D_reflection_quality|Reflets
 lbl.D_full_size_glass|Reflets sur verre en pleine r\u00e9solution
+lbl.D_screen_lighting|\u00c9clairage exp\u00e9rimental
 lbl.D_full_size_water|Reflets sur l\u2019eau en pleine r\u00e9solution
 lbl.D_global_illumination_quality|\u00c9clairage global
 lbl.D_volumetrics_quality|Brume et nuages
@@ -148,12 +223,26 @@ lbl.Ultimate|\u00c9dition Ultimate
 lbl.Mods|Mods (dossier mods)
 lbl.CrashData|Donn\u00e9es de plantage
 lbl.Extra|Variables avanc\u00e9es
-help.Console|Le profil utilise Series X. Essayez Series S si la m\u00e9moire vid\u00e9o manque. PS5 Pro active les ombres par lancer de rayons et demande le dernier moteur et plus de m\u00e9moire vid\u00e9o. Relancez le jeu.
+help.Console|\u00ab Profile \u00bb choisit Series X ou Series S selon votre PC. Essayez Series S si la m\u00e9moire vid\u00e9o manque. PS5 Pro active les ombres par lancer de rayons et demande le dernier moteur et plus de m\u00e9moire vid\u00e9o. Relancez le jeu. S\u00e9lectionner PS5 Pro augmente aussi automatiquement le niveau de d\u00e9tail sur les PC de bureau compatibles.
 help.Resolution|Le mode classique suit l\u2019\u00e9cran. Le mode actualis\u00e9 adapte la r\u00e9solution \u00e0 l\u2019\u00e9cran et \u00e0 la m\u00e9moire, jusqu\u2019\u00e0 1440p. Jeu utilise la r\u00e9solution du jeu. Auto conserve la derni\u00e8re limite de hauteur standard.
 lbl.CameraFov|Champ de vision
 help.CameraFov|Red\u00e9marrez pour ajuster avec F10. 1.0 r\u00e9tablit la valeur initiale.
-help.Upscaler|Le profil utilise FSR. Vous pouvez choisir XeSS, la mise \u00e0 l\u2019\u00e9chelle du jeu ou la d\u00e9sactiver. La g\u00e9n\u00e9ration d\u2019images n\u00e9cessite FSR ou XeSS.
+help.Upscaler|Profil et FSR utilisent la version standard de FSR. Vous pouvez choisir XeSS, la mise \u00e0 l\u2019\u00e9chelle du jeu ou la d\u00e9sactiver. La g\u00e9n\u00e9ration d\u2019images n\u00e9cessite FSR ou XeSS. Lite demande un mod\xe8le plus petit via OptiScaler. Perte de d\xe9tails possible. V\xe9rifiez avec la touche D\xe9but. Les autres modes proxy sont prioritaires.
+help.DittoSR|DittoSR n\u00e9cessite la DLL 0.7.1 s\u00e9par\u00e9e et le jeu hors ligne.
+opt.FSR 4.1.2 Lite (Experimental)|FSR 4.1.2 Lite (Exp\xe9rimental)
+opt.DittoSR (Experimental)|DittoSR (Exp\xe9rimental)
+help.NativeAnr|Hors ligne uniquement. Copiez le contenu de bin du SDK Windows 0.2.1 dans bin/anr. SR augmente la r\xe9solution. RR reconstruit aussi les reflets si les donn\xe9es sont disponibles.
+msg.anrUnavailable|ANR natif ignor\xe9. V\xe9rifiez le SDK 0.2.1 dans bin/anr et d\xe9sactivez les proxys.
+opt.ANR 2x (Native)|ANR 2x (Natif)
+opt.ANR 3x (Native)|ANR 3x (Natif)
+opt.ANR 4x (Native)|ANR 4x (Natif)
+opt.ANR 5x (Native)|ANR 5x (Natif)
+opt.ANR 6x (Native)|ANR 6x (Natif)
+opt.ANR SR (Experimental)|ANR SR (Exp\xe9rimental)
+opt.ANR RR (Experimental)|ANR RR (Exp\xe9rimental)
+msg.dittoUnavailable|DittoSR indisponible. V\u00e9rifiez la DLL 0.7.1 et toute installation manuelle d\u2019OptiScaler.
 help.UpscaleQuality|\u00c9chelle de la r\u00e9solution interne avant l'upscaling FSR ou XeSS :\n- Native (1.0x) : r\u00e9solution de sortie compl\u00e8te (anti-aliasing seul \u2014 l'image la plus nette, co\u00fbt GPU maximal)\n- Ultra Quality (0.77x / \u00e9chelle 1.3x) : clart\u00e9 quasi native avec un l\u00e9ger gain de FPS\n- Quality (0.67x / \u00e9chelle 1.5x) : 2/3 par axe (1440p -> 960p, 4K -> 1440p) \u2014 le meilleur compromis\n- Balanced (0.58x / \u00e9chelle 1.72x) : bon compromis pour les sc\u00e8nes exigeantes\n- Performance (0.50x / \u00e9chelle 2.0x) : la moiti\u00e9 de la r\u00e9solution par axe (1080p -> 540p, 4K -> 1080p)\n- Ultra Performance (0.33x / \u00e9chelle 3.0x) : un tiers par axe \u2014 FPS maximaux, image la plus douce\nAvec FSR ou XeSS, le profil adapte l\u2019\u00e9chelle au GPU et \u00e0 l\u2019\u00e9cran.
+help.NativeFsrExact|RX 6000/7000 uniquement. N\u00e9cessite le pack INT8 Exact s\u00e9par\u00e9. Si un fichier manque ou a chang\u00e9, FSR 4 standard est utilis\u00e9. Red\u00e9marrez le jeu.
 help.FsrVersion|Auto demande FSR 4.1 pour la mise \u00e0 l\u2019\u00e9chelle. La version disponible d\u00e9pend du pilote. Hors RX 9000, la g\u00e9n\u00e9ration d\u2019images FSR 2x utilise la version 3.1.
 help.FrameRate|Le profil classique limite \u00e0 60 images par seconde. Le profil actualis\u00e9 limite \u00e0 40 avec moins de 12 processeurs logiques et \u00e0 60 sinon.
 help.FrameGen|Images suppl\u00e9mentaires g\u00e9n\u00e9r\u00e9es entre celles du jeu : mouvement plus fluide, pas de vitesse de jeu ni de r\u00e9activit\u00e9 en plus. \u00c0 utiliser seulement \u00e0 partir d'environ 40 FPS r\u00e9els ; en dessous, l'image bave.\nFSR 2x / XeSS 2x : toute carte. XeSS 3x / 4x : Intel Arc uniquement (les autres obtiennent 2x). XeSS 3x / 4x (OptiScaler) : toute carte via OptiFG -> XeFG avec faible latence XeLL (Home ouvre le menu). ANR 2x / 3x / 4x (OptiScaler) : Apex Neural Rendering FG, t\u00e9l\u00e9charg\u00e9 \u00e0 la demande, toute carte.\nActive FSR si l'upscaler est Game. D\u00e9sactive Anti-Lag 2.
@@ -174,7 +263,7 @@ nr.nativePreset|Balanced intervient avant la mise \u00e0 l\u2019\u00e9chelle et 
 nr.managed|Choisissez {0} pour modifier les r\u00e9glages du pr\u00e9r\u00e9glage. Si Jaxe g\u00e8re AMD-NR, les changements faits en jeu ne durent que le temps de la session.
 nr.skip|Ignorer cette \u00e9tape conserve la mise \u00e0 l\u2019\u00e9chelle et la g\u00e9n\u00e9ration d\u2019images.
 help.Compile|Les deux modes utilisent le m\u00eame cache de shaders. Smooth limite l\u2019attente pour les dessins r\u00e9p\u00e9t\u00e9s. Certains objets peuvent appara\u00eetre en retard. Les effets ponctuels attendent toujours. Complete attend que le pipeline soit pr\u00eat, ce qui peut provoquer des saccades.
-help.Theme|Les couleurs de ce launcher, du menu F10 et du panneau F1 du jeu.\nPurple : nuit n\u00e9on avec silhouettes de palmiers. Red : noir et rouge avec un l\u00e9ger tramage carbone. Midnight : bleu ardoise et cyan \u00e9lectrique avec une grille de micro-points. Santos : graphite et vert \u00e9meraude avec des silhouettes de l'horizon de Los Santos sur les c\u00f4t\u00e9s. Gold : obsidienne et or luxueux avec un motif dor\u00e9 discret. Synth : prune nocturne et rose n\u00e9on avec des lignes de grille r\u00e9tro. Slate : gris studio neutre et net avec des accents argent\u00e9s froids, sans motif. Red, Santos et Gold donnent aux menus du jeu l'aspect sombre (JAXE_THEME red) ; les autres gardent les couleurs du jeu. Le launcher change de couleur aussit\u00f4t, sans red\u00e9marrer.
+help.Theme|Windows suit le mode clair ou sombre des applications pour le lanceur. Les menus du jeu restent sombres.\nLes couleurs de ce launcher, du menu F10 et du panneau F1 du jeu.\nPurple : nuit n\u00e9on avec silhouettes de palmiers. Red : noir et rouge avec un l\u00e9ger tramage carbone. Midnight : bleu ardoise et cyan \u00e9lectrique avec une grille de micro-points. Santos : graphite et vert \u00e9meraude avec des silhouettes de l'horizon de Los Santos sur les c\u00f4t\u00e9s. Gold : obsidienne et or luxueux avec un motif dor\u00e9 discret. Synth : prune nocturne et rose n\u00e9on avec des lignes de grille r\u00e9tro. Slate : gris studio neutre et net avec des accents argent\u00e9s froids, sans motif. Red, Santos et Gold donnent aux menus du jeu l'aspect sombre (JAXE_THEME red) ; les autres gardent les couleurs du jeu. Le launcher change de couleur aussit\u00f4t, sans red\u00e9marrer.
 help.AutoHideHelp|Off (par d\u00e9faut) : garde la barre d'aide du bas visible sur les onglets de r\u00e9glages. On : la masque jusqu'\u00e0 ce que la souris survole directement une option.
 help.Language|La langue des textes du launcher lui-m\u00eame : onglets, titres, libell\u00e9s, aide et boutons. Elle change aussit\u00f4t, sans red\u00e9marrer. Les textes sans traduction restent en anglais.
 help.ModMenu|Menu de mods VISE et extension de scripts (tiers, MIT ; t\u00e9l\u00e9charg\u00e9 une fois). Insert l'ouvre. Vos mods Luau vont dans bin\\scripts (Outils > Ouvrir les scripts VISE). Solo hors ligne uniquement.\nOff : pas charg\u00e9 du tout.
@@ -187,6 +276,7 @@ help.D_small_cull_threshold|Avec des nombres plus \u00e9lev\u00e9s, les petits o
 help.D_directional_shadow_quality|D\u00e9tail des ombres du soleil. Gros co\u00fbt GPU en ultra.
 help.D_reflection_quality|Ultra active l\u2019\u00e9clairage global \u00e9lev\u00e9 et les filtres pour les reflets de carrosserie en pleine r\u00e9solution. Le verre et l\u2019eau se r\u00e8glent s\u00e9par\u00e9ment.
 help.D_full_size_glass|Les ombres manquent dans les reflets du verre et des blocs peuvent appara\u00eetre. Requiert les reflets en Ultra et un \u00e9clairage global \u00e9lev\u00e9. D\u00e9sactiv\u00e9 par d\u00e9faut. Peut r\u00e9duire les FPS. Red\u00e9marrez le jeu. Version 1.0.2.1 uniquement.
+help.D_screen_lighting|D\u00e9sactiv\u00e9 conserve l\u2019\u00e9clairage normal. Les autres niveaux d\u00e9sactivent le ray tracing. Utilisez la mise \u00e0 l\u2019\u00e9chelle et le SDR sans g\u00e9n\u00e9ration d\u2019images. Moyen ajoute les reflets et \u00c9lev\u00e9 la diffusion. Red\u00e9marrez le jeu.
 help.D_full_size_water|Requiert les reflets en Ultra et un \u00e9clairage global \u00e9lev\u00e9. D\u00e9sactiv\u00e9 par d\u00e9faut. Peut r\u00e9duire les FPS. Red\u00e9marrez le jeu. Version 1.0.2.1 uniquement.
 help.D_global_illumination_quality|Les reflets en Ultra imposent un \u00e9clairage global \u00e9lev\u00e9. Qualit\u00e9 de la lumi\u00e8re rebondie. Low est plus rapide mais scintille ; medium (celui du Low end) non. Ultra n'est pas propos\u00e9 : il pars\u00e8me les reflets de points color\u00e9s.
 help.D_volumetrics_quality|Brume, nuages et rayons de lumi\u00e8re. Gros co\u00fbt GPU en high et ultra.
@@ -196,7 +286,7 @@ help.D_rt_directional_shadows|Ombres du soleil en ray tracing (Series X / PS5 Pr
 help.D_rt_dynamic_shadows|Ombres en ray tracing des \u00e9l\u00e9ments mobiles (Series X / PS5 Pro uniquement). Off est plus rapide.
 help.D_motion_blur|Le flou de mouvement du jeu. D\u00e9sactiv\u00e9 par d\u00e9faut sur tout PC (Profile = off) ; on le r\u00e9tablit.
 help.Vignette|Les bords assombris de l'\u00e9cran. D\u00e9sactiv\u00e9 par d\u00e9faut sur tout PC ; On r\u00e9tablit celui du jeu.
-help.D_upscaler_sharpening|FSR et DLSS. XeSS et la mise \u00e0 l\u2019\u00e9chelle du jeu ignorent ce r\u00e9glage. De 0 % (d\u00e9sactiv\u00e9) \u00e0 100 % par pas de 10 %. Profile utilise la valeur du profil.
+help.D_upscaler_sharpening|Pour FSR, DLSS et ANR SR/RR natif. Le profil utilise 20 % pour ANR SR/RR. XeSS et la mise \u00e0 l\u2019\u00e9chelle du jeu ignorent ce r\u00e9glage. De 0 % (d\u00e9sactiv\u00e9) \u00e0 100 % par pas de 10 %.
 help.RayTracing|L'\u00e9clairage, les reflets et les ombres en ray tracing du jeu. Ce n'est pas un choix du launcher : sans lui, l'\u00e9clairage devient noir.\nOn : celui du jeu. Off : lance le profil Series S, le mode du jeu sans ray tracing (le plus rapide, un peu moins de d\u00e9tail).\nProfile : On avec High end (Series X), Off avec Low end (Series S).
 help.CrashData|Seulement quand le jeu plante ('device removed') : le pilote garde ce que faisait la carte, ainsi le journal nomme le shader fautif. Un peu plus lent. Activez-le, jouez jusqu'au plantage, puis Outils > Enregistrer les journaux et envoyez le zip.
 help.Hdr|Image HDR10 sur un \u00e9cran HDR. Activez d'abord le HDR dans Windows (Param\u00e8tres > Syst\u00e8me > Affichage > Utiliser HDR) ; sans cela, l'image reste SDR.\nMenus et HUD \u00e0 200 nits (Advanced : JAXE_HDR_PAPER_WHITE=80..500). La g\u00e9n\u00e9ration d'images fonctionne avec.
@@ -206,7 +296,7 @@ help.Intro|Choisissez Skip pour passer les vid\u00e9os d\u2019introduction. Pour
 help.Ultimate|On : le jeu re\u00e7oit le contenu de l'\u00e9dition Ultimate (la mise \u00e0 niveau Ultimate et son pack additionnel ; les sauvegardes faites avec en ont besoin). Off : \u00e9dition standard uniquement.
 help.StreamBudget|Quelle part de la m\u00e9moire de la carte le jeu utilise pour charger textures et b\u00e2timents. Auto : sur cartes 10 Go+, g\u00e9r\u00e9 en jouant avec 2 Go de marge sur la taille rapide (3600 Mo Series X, 2000 Mo Series S) ; sur cartes de moins de 10 Go (p. ex. 8 Go), garde un pool fixe (2000 Mo Series S / Low end, ou jusqu'\u00e0 un tiers de la carte en Series X). Choisissez un pas de 100 Mo (1600-6000 Mo) pour r\u00e9gler \u00e0 la main. Sol ou murs flous ou tardifs : choisissez plus. FPS divis\u00e9s par deux apr\u00e8s quelques minutes : choisissez moins.
 help.Mods|On : chaque mod .dll et .asi du dossier mods (Outils > Ouvrir le dossier des mods) se charge au d\u00e9marrage du jeu, ainsi les mods se partagent sans build d\u00e9di\u00e9. Off : aucun n'est charg\u00e9 (pour tester si un mod pose probl\u00e8me).\nEn solo avec le mod de sauvegarde rapide, F5 sauvegarde et F6 charge la partie active. Rel\u00e2chez les deux touches pendant 1 s \u00e0 la reprise. Si VISE en utilise une, les deux raccourcis sont d\u00e9sactiv\u00e9s.
-help.D_exposure|Luminosit\u00e9 de l'image finale par pas (EV) : sous 0 plus sombre, au-dessus de 0 plus clair. Faites glisser le curseur par pas de 0.25 EV (-1.00 \u00e0 +1.00). Profile : celui du profil. Aussi en direct en jeu (F10 > Picture).
+help.D_exposure|Luminosit\u00e9 de l'image finale par pas (EV) : sous 0 plus sombre, au-dessus de 0 plus clair. Faites glisser le curseur par pas de 0.25 EV (-1.00 \u00e0 +1.00). \u00ab Profile \u00bb conserve l\u2019exposition r\u00e9gl\u00e9e dans le jeu (F10 > Picture).
 help.Extra|Pour les tests : paires CL\u00c9=valeur s\u00e9par\u00e9es par ';' (noms JAXE_ uniquement), appliqu\u00e9es en dernier par-dessus tout le reste. Laissez vide sauf indication contraire. Taper un nom JAXE_ propose des variables ; le bouton Variables les liste toutes.
 tool.Compile Shaders|Compiler les shaders
 tooldesc.Compile Shaders|Pr\u00e9pare les shaders connus pour r\u00e9duire les saccades. Le jeu charge toujours le cache au d\u00e9marrage et peut compiler de nouveaux shaders en cours de partie.
@@ -275,6 +365,7 @@ tooldesc.Repair Pipelines|Isole les fichiers endommag\u00e9s du cache du pilote 
 msg.repairBusy|Fermez le jeu et le compilateur de shaders.
 msg.repairError|V\u00e9rification impossible. V\u00e9rifiez les fichiers du jeu et le dossier du cache.
 msg.repairDone|{0} pipelines v\u00e9rifi\u00e9s. {1} entr\u00e9es isol\u00e9es pour reconstruction. {2} ignor\u00e9es.
+msg.gpuRetry|Le GPU a cess\u00e9 de r\u00e9pondre. Essayer une fois \u00e0 30 FPS sans g\u00e9n\u00e9ration d\u2019images ni essais de conduite ? Les r\u00e9glages enregistr\u00e9s seront conserv\u00e9s.
 msg.playRecovery|Le dernier d\u00e9marrage a \u00e9chou\u00e9. Utiliser les derniers r\u00e9glages graphiques fonctionnels pour cette session seulement ? Vos r\u00e9glages seront conserv\u00e9s.
 tooldesc.Fix Shaders|En cas de d\u00e9fauts graphiques ou de plantage au chargement, met tout le cache de c\u00f4t\u00e9. Sa reconstruction peut prendre plus de place.
 msg.shaderReady|Cache de shaders pr\u00eat. Le jeu charge les pipelines en cache au d\u00e9marrage et peut en compiler de nouveaux en cours de partie.
@@ -343,6 +434,16 @@ ctl.title|Commandes - clavier, souris et raccourcis
 ctl.note|Disposition par d\u00e9faut (v2026.12.09.2) pour la disposition de manette 1/3. R\u00e9assignez en direct en jeu via F10 -> Controls (F10 -> Controls -> Reset r\u00e9tablit les valeurs par d\u00e9faut) ou modifiez bin\\bindings.ini (touches s\u00e9par\u00e9es par des virgules).
 ctl.open|Ouvrir bindings.ini
 ctl.noBindings|bindings.ini n'a pas encore \u00e9t\u00e9 cr\u00e9\u00e9. Il appara\u00eet dans le dossier bin quand vous changez une touche en jeu (F10 > Controls) ou apr\u00e8s le premier lancement du jeu avec cette version.
+sw.find|Rechercher une option
+sw.copy|Copier Extra
+sw.empty|Aucune option Extra \u00e0 copier.
+sw.copyFailed|Presse-papiers indisponible.
+sw.copied|Copi\u00e9. Collez dans les options avanc\u00e9es pour restaurer.
+sw.manual|Option Extra ajout\u00e9e manuellement.
+sw.JAXE_LEGACY_AVX|Compatibilit\u00e9 AVX automatique sur les anciens processeurs. La valeur 0 peut emp\u00eacher le d\u00e9marrage.
+sw.JAXE_LEGACY_BMI|Prise en charge automatique de BMI en mode de compatibilit\u00e9 AVX. Valeur 0 pour la d\u00e9sactiver.
+sw.JAXE_BORG_TRACE|Diagnostic des taches vertes sur Radeon. Enregistre les positions et les couleurs. D\u00e9sactiv\u00e9 par d\u00e9faut. Peut r\u00e9duire les FPS.
+sw.JAXE_NATIVE_RENDER|Rendu natif. Valeur 0 pour le d\u00e9sactiver pendant les tests. Valeur par d\u00e9faut workers-callbacks.
 sw.title|Variables - r\u00e9f\u00e9rence JAXE_
 sw.note|Les variables avanc\u00e9es sont des paires CL\u00c9=valeur s\u00e9par\u00e9es par ';' (noms JAXE_ uniquement), appliqu\u00e9es en dernier par-dessus tout le reste. Stock = ce que le launcher d\u00e9finit avec chaque option par d\u00e9faut ; Active = ce que le prochain lancement d\u00e9finira avec vos choix (une valeur diff\u00e9rente s'affiche dans la couleur d'accent). Choisissez une ligne, modifiez la valeur, puis cliquez sur Ins\u00e9rer la variable.
 sw.colName|Nom
@@ -457,7 +558,24 @@ sw.JAXE_CABLE_BARRIER|Sur RX 7900 XT/XTX, le profil utilise full8 pour tracer le
 sw.JAXE_OWNED_SLAB|D\u00e9sactive le placement de copies appartenant au GPU dans des heaps partag\u00e9s pour \u00e9viter les blocages du GPU au chargement du monde sur cartes AMD RX 7000 (RDNA 3).
 sw.JAXE_D3D12_DRED|Donn\u00e9es de plantage : enregistre les d\u00e9tails des plantages GPU. Co\u00fbte des FPS (environ 13 % mesur\u00e9 ailleurs) ; \u00e0 utiliser seulement pour capturer un plantage.
 sw.JAXE_PERF_OVERLAY|Panneau de performance F1 activ\u00e9 au d\u00e9marrage.
-sw.JAXE_LOCAL_RADIO|Radio exp\u00e9rimentale en solo. Placez les fichiers dans Music \u00e0 c\u00f4t\u00e9 de bin. Chaque sous-dossier ajoute une station. Red\u00e9marrez pour actualiser.
+nav.Self Radio|Self Radio
+page.Self Radio.title|Self Radio
+page.Self Radio.sub|Une station pour Music et ses sous-dossiers.
+sec.Playback|Lecture
+lbl.LocalRadio|Activer Self Radio
+help.LocalRadio|\u00c9coutez votre musique en solo. VISE est facultatif. D\u00e9sactivez les autres extensions radio. Relancez le jeu apr\u00e8s tout ajout.
+radio.open|Ouvrir Music
+radio.search|Rechercher un titre, dossier ou format
+radio.refresh|Actualiser
+radio.track|Titre
+radio.folder|Dossier
+radio.format|Format
+radio.busy|Lecture de Music...
+radio.error|Lecture de Music impossible. R\u00e9essayez.
+radio.empty|Ajoutez des fichiers dans Music puis actualisez.
+radio.none|Aucun titre trouv\u00e9.
+radio.keys|Alt + Page pr\u00e9c. / suiv. change le titre. Alt + D\u00e9but met en pause.
+sw.JAXE_LOCAL_RADIO|Une station pour Music et ses sous-dossiers. \u00c9coutez votre musique en solo. VISE est facultatif. D\u00e9sactivez les autres extensions radio. Relancez le jeu apr\u00e8s tout ajout.
 sw.JAXE_RADIO_VOLUME|Volume initial de la radio locale (0-100). R\u00e9glage en jeu avec Alt + Haut ou Bas.
 sw.JAXE_NO_MODS|1 ne charge aucun mod du dossier mods.
 sw.JAXE_OWNED_ADDONS|0 = \u00e9dition Standard : sans le contenu de la mise \u00e0 niveau Ultimate ni du pack additionnel.
@@ -470,6 +588,7 @@ tooldesc.Copy Launch Info|Copie dans le presse-papiers votre GPU/VRAM d\u00e9tec
 msg.launchInfoCopied|Infos de lancement copi\u00e9es dans le presse-papiers !
 msg.image32|Jaxe n\u00e9cessite une image de jeu 64 bits compatible. V\u00e9rifiez le dossier de jeu choisi. Le fichier est en 32 bits.
 msg.cacheFull|Le disque du cache est plein (erreur Windows 112). Lib\u00e9rez de l\u2019espace sur le disque contenant le cache de Jaxe et r\u00e9essayez.
+msg.cacheDenied|Jaxe ne peut pas cr\u00e9er le dossier {0} dans le cache (erreur Windows 5, acc\u00e8s refus\u00e9). V\u00e9rifiez les droits d\u2019\u00e9criture sur le dossier du cache ou choisissez-en un autre avec {1}, puis r\u00e9essayez.
 msg.rx6000Package|Le paquet RX 6000 est incomplet. Jaxe utilisera le dernier moteur avec les shaders standard. V\u00e9rifiez la connexion et l\u2019espace libre. Le t\u00e9l\u00e9chargement sera relanc\u00e9 au prochain d\u00e9marrage du jeu.
 lbl.Kerosene|Menu Kerosene
 help.Kerosene|N\xe9cessite les mods. La version Jaxe s\u2019ouvre avec F12 puis se contr\xf4le \xe0 la manette. Les raccourcis de la version originale peuvent diff\xe9rer.

@@ -69,6 +69,7 @@ mod fog_fix;
 pub(super) mod gather_opt;
 pub(super) mod glass_opt;
 pub(super) mod quad_edges;
+mod sun_tiles;
 pub use fog_fix::fog_coordinate;
 
 fn fog_enabled() -> bool {
@@ -169,12 +170,18 @@ const ALL_FADES: &[(u64, Code)] = &[
     ),
 ];
 
+// By DexterZoo: the `wide` mode and its 69 more programs with the same
+// five-instruction fade, first used in VAPOR 18.0.21 B (24 December 2026).
+// Opt-in: a lead for hangs that remain with `all`.
+const WIDE_FADES: &[(u64, Code)] = include!("by_hash/lod_fades.rs");
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum LodFix {
     Off,
     Legacy,
     Rdna3,
     All,
+    Wide,
 }
 
 impl LodFix {
@@ -183,6 +190,7 @@ impl LodFix {
             "1" => Self::Legacy,
             "auto" | "rdna3" => Self::Rdna3,
             "all" => Self::All,
+            "wide" => Self::Wide,
             _ => Self::Off,
         }
     }
@@ -190,18 +198,20 @@ impl LodFix {
     fn for_host(self, amd_windows: bool, rdna3: bool) -> Self {
         match self {
             Self::Legacy if amd_windows => self,
-            Self::Rdna3 | Self::All if amd_windows && rdna3 => self,
+            Self::Rdna3 | Self::All | Self::Wide if amd_windows && rdna3 => self,
             _ => Self::Off,
         }
     }
 
-    fn fades(self) -> &'static [(u64, Code)] {
-        match self {
-            Self::Off => &[],
-            Self::Legacy => LOD_FADES,
-            Self::Rdna3 => RDNA3_FADES,
-            Self::All => ALL_FADES,
-        }
+    fn fades(self) -> impl Iterator<Item = &'static (u64, Code)> {
+        let (fades, wide): (&'static [_], &'static [_]) = match self {
+            Self::Off => (&[], &[]),
+            Self::Legacy => (LOD_FADES, &[]),
+            Self::Rdna3 => (RDNA3_FADES, &[]),
+            Self::All => (ALL_FADES, &[]),
+            Self::Wide => (ALL_FADES, WIDE_FADES),
+        };
+        fades.iter().chain(wide)
     }
 }
 
@@ -225,10 +235,10 @@ fn lod_fix() -> LodFix {
 
 /// The RDNA3 modes keep the cable fade and change only its raster state.
 pub fn rdna3_lod_trial() -> bool {
-    matches!(lod_fix(), LodFix::Rdna3 | LodFix::All)
+    matches!(lod_fix(), LodFix::Rdna3 | LodFix::All | LodFix::Wide)
 }
 
-fn lod_fades() -> &'static [(u64, Code)] {
+fn lod_fades() -> impl Iterator<Item = &'static (u64, Code)> {
     lod_fix().fades()
 }
 
@@ -243,6 +253,7 @@ fn lod_trials_require_amd_windows_and_the_selected_rdna3_adapter() {
         (" 1 ", Legacy, 3),
         ("rdna3", Rdna3, 4),
         ("all", All, 13),
+        (" wide ", Wide, 82),
     ] {
         assert_eq!(LodFix::parse(value), mode);
         assert_eq!(mode.for_host(false, true), Off);
@@ -250,7 +261,7 @@ fn lod_trials_require_amd_windows_and_the_selected_rdna3_adapter() {
             mode.for_host(true, false),
             if mode == Legacy { Legacy } else { Off }
         );
-        assert_eq!(mode.for_host(true, true).fades().len(), count);
+        assert_eq!(mode.for_host(true, true).fades().count(), count);
     }
 }
 
@@ -259,24 +270,109 @@ fn lod_fix_keys_only_exact_programs_on_the_selected_host() {
     let selected = |len, fnv| feed_code(&mut Feed(blake3::Hasher::new()), len, fnv);
     for amd in [false, true] {
         let prior = super::lower::TEST_HOST_AMD.replace(Some(amd));
-        for &(id, ref code) in LOD_FADES.iter().chain(ALL_FADES) {
-            let expected = lod_fades().iter().any(|(hash, _)| *hash == id);
-            assert!(!expected || (amd && !super::on_wine()));
+        for &(id, ref code) in LOD_FADES.iter().chain(ALL_FADES).chain(WIDE_FADES) {
+            let expected = lod_fades().any(|(hash, _)| *hash == id);
+            assert!(!expected || (amd && !super::on_vkd3d()));
             assert_eq!(amd_lod_fix(id), expected);
             assert_eq!(selected(code.len, code.fnv), expected);
             assert!(!selected(code.len + 4, code.fnv));
             assert!(!selected(code.len, code.fnv ^ 1));
         }
-        // Same mesh, alpha-clipped material.
-        assert!(!amd_lod_fix(0x8a53_5182_2b1a_4929));
-        assert!(!selected(5056, 0xb889_2794_add4_ae85));
+        // Same mesh, alpha-clipped material: only `wide` takes its fade.
+        let wide = lod_fix() == LodFix::Wide;
+        assert_eq!(amd_lod_fix(0x8a53_5182_2b1a_4929), wide);
+        assert_eq!(selected(5056, 0xb889_2794_add4_ae85), wide);
         super::lower::TEST_HOST_AMD.set(prior);
+    }
+}
+
+#[test]
+fn wide_lod_fades_extend_all_without_repeating_a_program_or_the_cable_fade() {
+    use std::collections::HashSet;
+    let all: Vec<_> = LodFix::All.fades().map(|(id, _)| *id).collect();
+    let wide: Vec<_> = LodFix::Wide.fades().map(|(id, _)| *id).collect();
+    assert_eq!(wide[..all.len()], all);
+    assert_eq!(wide.iter().collect::<HashSet<_>>().len(), wide.len());
+    let codes: HashSet<_> = LodFix::Wide
+        .fades()
+        .map(|(_, c)| (c.len, c.fnv))
+        .collect();
+    assert_eq!(codes.len(), wide.len());
+    assert!(!wide.contains(&0xd42a_2d8a_9d2c_954a));
+    for (id, code) in LodFix::Wide.fades() {
+        assert_eq!(code.to - code.from, 5 * 4, "{id:016x}");
+        assert!(code.from % 4 == 0 && code.to <= code.len, "{id:016x}");
     }
 }
 
 /// Report the same selection on a translation cache hit as on a miss.
 pub fn amd_lod_fix(hash: u64) -> bool {
-    lod_fades().iter().any(|&(id, _)| id == hash)
+    lod_fades().any(|&(id, _)| id == hash)
+}
+
+/// Mesh programs that `JAXE_MESH_COMPUTE=reported` runs as compute, each its hash, code length and
+/// FNV-1a. An RX 7900 XT stops in the first at Waxman Island (#158) with its arguments checked and
+/// its draws ordered; leaving it out avoided the stop. As compute, the draw keeps its geometry and
+/// never uses the card's mesh stage. By DexterZoo.
+const MESH_COMPUTE: &[(u64, usize, u64)] = &[(0x4e12_d1e7_c112_dfc2, 4544, 0xdfd7_22b1_a244_a339)];
+
+// The combined selector owns the trial when set. Never apply depth rejection
+// to the same draw as the reported-program compute workaround.
+fn mesh_compute_asked(waxman: Option<&str>, legacy: Option<&str>) -> bool {
+    match waxman.map(str::trim) {
+        None | Some("") => match legacy.map(str::trim) {
+            None | Some("") => true,
+            Some(value) => value.eq_ignore_ascii_case("reported"),
+        },
+        Some("auto") => !matches!(legacy.map(str::trim), Some("0")),
+        _ => false,
+    }
+}
+
+/// Default to the reported program on eligible adapters. The pair-only trial uses the same lowering
+/// through a pipeline-local translation and leaves shared native entries alone.
+pub fn mesh_compute_enabled() -> bool {
+    static ASKED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ASKED.get_or_init(|| mesh_compute_asked(
+        std::env::var("JAXE_RDNA3_WAXMAN").ok().as_deref(),
+        std::env::var("JAXE_MESH_COMPUTE").ok().as_deref(),
+    )) && cfg!(windows)
+        && super::live_quads_host()
+        && RDNA3.load(std::sync::atomic::Ordering::Relaxed)
+        && !super::emulate_mesh()
+}
+
+fn mesh_compute_program(len: usize, fnv: u64) -> bool {
+    MESH_COMPUTE.iter().any(|&(_, l, f)| (l, f) == (len, fnv))
+}
+
+/// Whether the mesh program with this code is translated as compute.
+pub(super) fn mesh_as_compute(code: &[u8]) -> bool {
+    super::emulate_mesh()
+        || super::WAXMAN.get() == Some(super::Waxman::Compute)
+        || mesh_compute_enabled() && mesh_compute_program(code.len(), code_key(code))
+}
+
+#[test]
+fn mesh_compute_defaults_to_only_the_reported_program_and_respects_opt_out() {
+    assert!(mesh_compute_asked(None, None));
+    assert!(mesh_compute_asked(Some(" "), Some("")));
+    for value in [Some("0"), Some("1"), Some("all")] {
+        assert!(!mesh_compute_asked(None, value), "{value:?}");
+    }
+    assert!(mesh_compute_asked(None, Some(" Reported ")));
+    assert!(mesh_compute_asked(Some("auto"), None));
+    assert!(!mesh_compute_asked(Some("auto"), Some("0")));
+    for mode in ["depth", "compute", "0", "unknown"] {
+        assert!(!mesh_compute_asked(Some(mode), Some("reported")));
+    }
+    let (_, len, fnv) = MESH_COMPUTE[0];
+    assert!(mesh_compute_program(len, fnv));
+    assert!(!mesh_compute_program(len + 4, fnv));
+    assert!(!mesh_compute_program(len, fnv ^ 1));
+    // The cable and crop field meshes keep the mesh stage.
+    assert!(!mesh_compute_program(2880, 0x1ad5_558d_f03f_1eee));
+    assert!(!mesh_compute_program(3584, 0xb406_eab6_5537_7f60));
 }
 
 fn reflection_enabled() -> bool {
@@ -306,11 +402,42 @@ fn reflection_rule_enabled(len: usize, fnv: u64) -> bool {
     })
 }
 
+// Only active on the adapter confirmed by DXGI. feed_code keys the exact edited words.
+const NVIDIA_TILES: &[Code] = include!("by_hash/nvidia_tiles.rs");
+// The cable pixel program (PS_Cable_Deferred) draws a wire thinner than a pixel as a line one
+// pixel wide and kills its pixels where screen noise is above the wire's share of that pixel.
+// At a low render size and frame rate the upscaler does not average that noise: wires look
+// dashed. v_fract_f32 (the noise) and v_cmpx_gt_f32 noise, share become
+// v_cmpx_gt_f32 0.25, share: a wire is whole, or gone where it covers under a quarter.
+const SOLID_CABLES: &[Code] = &[Code {
+    len: 2240,
+    fnv: 0x9843_5f7c_a605_b139,
+    from: 0x98,
+    to: 0xa0,
+    words: &[0x7C28_0EFF, 0x3E80_0000],
+    every_host: true,
+}];
+
+fn solid_cables() -> &'static [Code] {
+    static ASKED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    if crate::native::nvidia_4gb()
+        && *ASKED.get_or_init(|| std::env::var("JAXE_SOLID_CABLES").as_deref() == Ok("1"))
+        && !amd_lod_fix(0xd42a_2d8a_9d2c_954a)
+    {
+        SOLID_CABLES
+    } else {
+        &[]
+    }
+}
+
 fn code_rules_for(len: usize, fnv: u64) -> impl Iterator<Item = &'static Code> {
     CODE.iter()
-        .chain(lod_fades().iter().map(|(_, code)| code))
+        .chain(lod_fades().map(|(_, code)| code))
+        .chain(solid_cables())
+        .chain(if crate::native::nvidia_4gb() { NVIDIA_TILES } else { &[] })
         .chain(if fog_enabled() { FOG_CODE } else { &[] })
         .chain(fog_fix::history(len, fnv))
+        .chain(sun_tiles::rules(len, fnv))
         .chain(if reflection_rule_enabled(len, fnv) {
             REFLECTION_CODE
         } else {
@@ -370,6 +497,16 @@ fn feed_code(f: &mut Feed, len: usize, fnv: u64) -> bool {
     if let Some(bytes) = lds_rule(len, fnv) {
         f.u64(10);
         f.u32(bytes);
+        any = true;
+    }
+    // Its two makers are not among the native translator's keyed sources as they are now
+    // ([`crate::key_sources`]): this program alone keys their text.
+    if mesh_compute_program(len, fnv) && mesh_compute_enabled() {
+        f.u64(22);
+        for text in [include_str!("lower.rs"), include_str!("mesh_emu.rs")] {
+            f.usize(text.len());
+            f.0.update(text.as_bytes());
+        }
         any = true;
     }
     any
@@ -871,7 +1008,7 @@ pub(super) fn stripped_gone(c: &Container) -> bool {
 }
 
 fn stripped_gone_of(h: u64) -> bool {
-    STRIPPED_GONE.contains(&h)
+    STRIPPED_GONE.contains(&h) || (crate::native::nvidia_4gb() && NVIDIA_SHADOW_HALVES.contains(&h))
 }
 
 /// The hash `c` is known by, as a number (its 16 hex digits).
@@ -891,13 +1028,17 @@ pub(super) fn rule(c: &Container) -> Option<Rule> {
     rule_of(hash(c))
 }
 
+const NVIDIA_SHADOW_PAIRS: &[u64] = include!("by_hash/nvidia_shadow_pairs.rs");
+const NVIDIA_SHADOW_HALVES: &[u64] = include!("by_hash/nvidia_shadow_halves.rs");
+
 fn rule_of(h: u64) -> Option<Rule> {
-    // Larp #4059 via VGLALALA/vodka-rdna 0a516e6 (GPL-3.0). Both SSR ray
-    // prepasses need the console wave's full mask to avoid 4x4 blocks.
-    if matches!(h, 0x7168_dd78_1ca7_efb9 | 0xd2b1_69b8_2f67_ec5b)
-        && crate::native::full_size_reflections_enabled()
-    {
-        return Some(Rule::WaveWide);
+    if crate::native::nvidia_4gb() {
+        if NVIDIA_SHADOW_PAIRS.contains(&h) {
+            return Some(Rule::LanePairs);
+        }
+        if NVIDIA_SHADOW_HALVES.contains(&h) {
+            return None;
+        }
     }
     WHOLE.iter().find(|e| e.0 == h).map(|e| e.1)
 }
@@ -1011,6 +1152,9 @@ pub fn rules_for(container: &[u8]) -> [u8; 32] {
             f.u8(optics.gain.unwrap_or(100));
             f.bool(optics.jitter);
             f.bool(optics.bloom);
+            if optics.focus {
+                f.0.update(b"focused-streak-samples-v1");
+            }
         }
         any = true;
     }
@@ -1059,6 +1203,9 @@ pub fn rules_for(container: &[u8]) -> [u8; 32] {
         any = true;
     }
     if road_gradients(h) {
+        if protected_road() {
+            f.0.update(b"road-protected-sampler-v1");
+        }
         f.0.update(b"road-normal-gradients-v1");
         f.0.update(include_bytes!("bitcode/opt/road.rs"));
         any = true;
@@ -1249,9 +1396,51 @@ mod tests {
     }
 }
 
+pub(super) fn protected_road() -> bool {
+    static PROTECTED: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| {
+        // Unset selects the protected sampler. Explicit legacy values keep
+        // their old gradient behaviour, including AMD-only "auto" and "1".
+        std::env::var("JAXE_ROAD_GRADIENTS").map_or(true, |v| v == "protected")
+    });
+    *PROTECTED
+}
+
 pub(super) fn road_gradients(hash: u64) -> bool {
     static ENABLED: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| {
         std::env::var("JAXE_ROAD_GRADIENTS").as_deref() != Ok("0")
     });
-    hash == 0xd4f7_cbbb_f181_e452 && super::lower::host_is_amd_vendor() && *ENABLED
+    hash == 0xd4f7_cbbb_f181_e452
+        && (protected_road() || (super::lower::host_is_amd_vendor() && *ENABLED))
+}
+
+#[test]
+fn nvidia_4gb_changes_only_named_shadow_and_cable_programs() {
+    // Translation settings are process-wide. Keep other tests on the default host.
+    if std::env::var_os("TEST_NV4_CHILD").is_none() {
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", std::thread::current().name().unwrap()])
+            .env("TEST_NV4_CHILD", "1")
+            .env("JAXE_SOLID_CABLES", "1")
+            .status().unwrap();
+        assert!(status.success());
+        return;
+    }
+    let keyed = |len, fnv| feed_code(&mut Feed(blake3::Hasher::new()), len, fnv);
+    super::set_host_max_wave(32);
+    for active in [false, true, false] {
+        crate::native::set_nvidia_4gb(active);
+        for &hash in NVIDIA_SHADOW_PAIRS {
+            assert_eq!(rule_of(hash), active.then_some(Rule::LanePairs));
+        }
+        for &hash in NVIDIA_SHADOW_HALVES {
+            assert_eq!(rule_of(hash), (!active).then_some(Rule::LanePairs));
+            assert_eq!(stripped_gone_of(hash), active);
+        }
+        for rule in NVIDIA_TILES.iter().chain(SOLID_CABLES) {
+            assert_eq!(rule.to - rule.from, rule.words.len() * 4);
+            assert!(rule.to <= rule.len);
+            assert_eq!(keyed(rule.len, rule.fnv), active);
+            assert!(!keyed(rule.len + 4, rule.fnv));
+        }
+    }
 }

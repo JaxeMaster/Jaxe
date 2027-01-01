@@ -36,14 +36,30 @@ fn test_pixel() -> Vec<u8> {
 #[test]
 #[ignore = "isolated D3D12 device and dxc on PATH"]
 fn rx5000_triangle_weights_match_at_pixel_centers() {
-    use windows::Win32::Foundation::RECT;
-    use windows::Win32::Graphics::Direct3D::D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST;
-    let h = host().unwrap();
+    host().unwrap();
     emit::set_rdna1(false, true, true, false);
     crate::mesh_emu::set_rdna1(6144, true);
     let s = Scratch::get().unwrap();
     assert_eq!(s.compact_commands, std::env::var("JAXE_RDNA1_MESH_COMMANDS").as_deref() == Ok("1"));
-    let idx = s.indexed.as_ref().unwrap();
+    assert!(s.indexed.is_some());
+    check_triangle_weights(s);
+}
+
+#[test]
+#[ignore = "isolated non-Intel D3D12 device, ray queries enabled and dxc on PATH"]
+fn intel_triangle_weights_match_at_pixel_centers_with_native_rays() {
+    crate::host::intel::simulate(0x56a0, false, false, true);
+    assert!(emit::emulate_mesh() && emit::triangle_weights() && !emit::ray_misses());
+    let s = Scratch::get().unwrap();
+    assert!(s.indexed.is_none());
+    check_triangle_weights(s);
+}
+
+fn check_triangle_weights(s: &Scratch) {
+    use windows::Win32::Foundation::RECT;
+    use windows::Win32::Graphics::Direct3D::D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST;
+    let h = host().unwrap();
+    let idx = s.indexed.as_ref();
     let info = MeshEmu {
         threads: 64,
         max_vertices: 3,
@@ -184,9 +200,11 @@ fn rx5000_triangle_weights_match_at_pixel_centers() {
             desc.RasterizerState.CullMode = D3D12_CULL_MODE_NONE;
             let pso: ID3D12PipelineState = device.CreateGraphicsPipelineState(&desc).unwrap();
             let mut index_state = common;
-            for slot in 0..if first { 1 } else { 4 } {
+            // The serial compatibility path uses ordinary vertex IDs 0, 1, 2
+            // for the GS control. The indexed path also checks empty slots.
+            for slot in 0..if first || idx.is_none() { 1 } else { 4 } {
                 let at = slot * crate::mesh_emu::ARG_BYTES;
-                if !first {
+                if !first && let Some(idx) = idx {
                     list.ResourceBarrier(&[transition(&idx.buffer, index_state, uav)]);
                     idx.record(&list, s, &info, 1, Some(at), !s.compact_commands || slot == 0);
                     index_state = D3D12_RESOURCE_STATE_INDEX_BUFFER;
@@ -200,16 +218,16 @@ fn rx5000_triangle_weights_match_at_pixel_centers() {
                 let dest = if first { 0 } else { 256 + (slot / 2) * 256 };
                 list.SetGraphicsRootUnorderedAccessView(1, result.GetGPUVirtualAddress() + dest);
                 list.SetPipelineState(&pso);
-                if first {
-                    list.DrawInstanced(3, 1, 0, 0);
-                } else {
+                if !first && let Some(idx) = idx {
                     s.execute(&list, &idx.draw, at + 12);
                     if !s.compact_commands || slot == 3 {
                         list.IASetIndexBuffer(None);
                     }
+                } else {
+                    list.DrawInstanced(3, 1, 0, 0);
                 }
             }
-            if !first {
+            if !first && let Some(idx) = idx {
                 list.ResourceBarrier(&[transition(&idx.buffer, index_state, common)]);
             }
             psos.push(pso);
@@ -235,7 +253,7 @@ fn rx5000_triangle_weights_match_at_pixel_centers() {
         let mut mapped = std::ptr::null_mut();
         back.Map(0, None, Some(&mut mapped)).unwrap();
         let values = std::slice::from_raw_parts(mapped.cast::<f32>(), 192);
-        for offset in [0, 64, 128] {
+        for offset in [0, 64, 128].into_iter().take(if idx.is_some() { 3 } else { 2 }) {
             for i in 0..16 {
                 let x = ((i % 4) as f32 + 0.5) / 8.;
                 let y = ((i / 4) as f32 + 0.5) / 8.;
@@ -287,6 +305,21 @@ fn rx5000_cached_mesh_retains_layout_and_separates_compatibility_modes() {
     emit::set_rdna1(false, true, true, false);
     assert_eq!(host_shader(input).unwrap().dxil, first.dxil);
     assert_eq!(counts(), (2, 3));
+    // Keep shader input and host width unchanged so the compatibility
+    // bits alone must separate the maps, including the high bit.
+    for (i, (mesh, native_bary, wave64)) in [
+        (true, false, false), (true, true, false), (true, false, true), (false, true, false),
+    ].into_iter().enumerate() {
+        emit::set_legacy_gpu(mesh, native_bary, wave64, false);
+        let cold = host_shader(input).unwrap();
+        assert_eq!(cold.mesh_emu.is_some(), mesh);
+        assert_eq!(counts(), (2 + i as u64, 4 + i as u64));
+        assert_eq!(host_shader(input).unwrap().dxil, cold.dxil);
+        assert_eq!(counts(), (3 + i as u64, 4 + i as u64));
+    }
+    emit::set_rdna1(false, true, true, false);
+    assert_eq!(host_shader(input).unwrap().dxil, first.dxil);
+    assert_eq!(counts(), (7, 7));
     crate::shader_cache::audit_result().unwrap();
     std::fs::remove_dir_all(dir).unwrap();
 }

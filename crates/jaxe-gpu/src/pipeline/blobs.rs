@@ -69,6 +69,11 @@ pub(crate) fn dir() -> Option<&'static PathBuf> {
 fn entries() -> Option<PathBuf> {
     static ENTRIES: OnceLock<PathBuf> = OnceLock::new();
     let dir = DIR.get()?;
+    if jaxe_shader::emit::legacy_gpu() {
+        let mode = jaxe_shader::emit::compatibility();
+        let barriers = if crate::barriers::legacy::enabled() { "legacy" } else { "enhanced" };
+        return Some(dir.join(format!("blobs-compat-v1-{mode}-{barriers}")));
+    }
     if jaxe_shader::emit::rdna1() {
         return Some(dir.join(format!("blobs-rdna1-v1-{}", jaxe_shader::emit::compatibility())));
     }
@@ -110,7 +115,7 @@ fn entries() -> Option<PathBuf> {
 fn vkd3d_host() -> Option<&'static str> {
     static HOST: OnceLock<Option<String>> = OnceLock::new();
     HOST.get_or_init(|| {
-        if !crate::host::on_wine() {
+        if !jaxe_shader::emit::on_vkd3d() {
             return None;
         }
         let Some(pso) = crate::indirect::own_pipeline() else {
@@ -190,7 +195,7 @@ const APP_CACHE: &str = "pipeline_library_app_cache";
 /// vkd3d-proton reads `VKD3D_CONFIG` once, when the first
 /// device is made, from this process's environment.
 pub(crate) fn prepare_host() {
-    if DIR.get().is_none() || !crate::host::on_wine() {
+    if DIR.get().is_none() || !jaxe_shader::emit::on_vkd3d() {
         return;
     }
     let config = std::env::var("VKD3D_CONFIG").unwrap_or_default();

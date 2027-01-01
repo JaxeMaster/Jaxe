@@ -1,3 +1,13 @@
+#ifdef RDNA4_PROBE_FINITE
+// Use integer tests even in the relaxed Radeon lighting variant.
+// Preserve axis-aligned rays and reject both signs of zero.
+bool validProbeRay(float3 origin, float3 direction)
+{
+    uint3 d = asuint(direction) & 0x7fffffffu;
+    return all((asuint(origin) & 0x7fffffffu) < 0x7f800000u)
+        && all(d < 0x7f800000u) && any(d != 0u);
+}
+#endif
 #ifdef JAXE_LIGHTING_STATS
 #include "lighting-counters.hlsli"
 #else
@@ -627,6 +637,9 @@ void comp_main()
                 precise float _929 = _658 * _658;
                 // The walks' iteration cap s32 = T5 +0x1c0 byte 0x78 (`s_buffer_load_dword` at 0x608), which the title sets to 0xFFFF.
                 uint _cap = asuint(asfloat(uint3(_587, _587, heap_ByteAddressBuffer(view_T5_1c0).Load<uint>(((min((base_T5_1c0 + 112u), 2147483584u) >> 2u) + 2u) * 4 + 0))).z);
+#ifdef RDNA4_RAY_LIMIT
+                _cap = min(_cap, 4095u);
+#endif
                 uint _979 = 1992u + shift_T4_380;
                 float _987 = asfloat(heap_ByteAddressBuffer(view_T4_380).Load<uint>(_979));
                 uint _993 = (_659 >> 23u) & 255u;
@@ -832,6 +845,9 @@ void comp_main()
                                     _48[(countbits((WaveGetLaneIndex() >= 32u) ? 4294967295u : ((1u << (WaveGetLaneIndex() & 31u)) - 1u)) << 2u) >> 2u] = 4294967295u;
                                     float _1180 = asfloat(_1066);
                                     bool _1214 = ((((((0.0f <= _1180) && (!(isnan(_1174) || isnan(_1174)))) && (!(isnan(_1175) || isnan(_1175)))) && (!(isnan(_1172) || isnan(_1172)))) && (!(isnan(_460) || isnan(_460)))) && (!(isnan(_471) || isnan(_471)))) && (!(isnan(_476) || isnan(_476)));
+#ifdef RDNA4_PROBE_FINITE
+                                    _1214 = _1214 && validProbeRay(float3(_1174, _1175, _1172), float3(_460, _471, _476));
+#endif
 #ifdef JAXE_PROBE_ORDERED
                                     RayDesc _10ident = {float3(_1174, _1175, _1172), 0.0f, float3(_460, _471, _476), _1180};
                                         // Site 1 (console entry 0x8b0): structure view 0, flags RAY_FLAG_CULL_BACK_FACING_TRIANGLES, mask 0xda; its candidate body runs in the Proceed() loop;
@@ -1529,6 +1545,9 @@ void comp_main()
                                         bool _1517 = !(isnan(_471) || isnan(_471));
                                         bool _1522 = !(isnan(_476) || isnan(_476));
                                         bool _1523 = ((((((0.0f <= _1491) && (!(isnan(_1485) || isnan(_1485)))) && (!(isnan(_1486) || isnan(_1486)))) && (!(isnan(_1487) || isnan(_1487)))) && _1512) && _1517) && _1522;
+#ifdef RDNA4_PROBE_FINITE
+                                        _1523 = _1523 && validProbeRay(float3(_1485, _1486, _1487), float3(_460, _471, _476));
+#endif
 #ifdef JAXE_PROBE_ORDERED
                                         RayDesc _11ident = {float3(_1485, _1486, _1487), 0.0f, float3(_460, _471, _476), _1491};
                                             // Site 2 (console entry 0x1738): structure view 1, flags RAY_FLAG_CULL_BACK_FACING_TRIANGLES, mask 0xda;
@@ -1972,6 +1991,9 @@ void comp_main()
                                                     float _1617 = mad(_1609, _476, _1487);
                                                     _48[_1489] = 4294967295u;
                                                     bool _1637 = ((((((0.0f <= _1610) && (!(isnan(_1615) || isnan(_1615)))) && (!(isnan(_1616) || isnan(_1616)))) && (!(isnan(_1617) || isnan(_1617)))) && _1512) && _1517) && _1522;
+#ifdef RDNA4_PROBE_FINITE
+                                                    _1637 = _1637 && validProbeRay(float3(_1615, _1616, _1617), float3(_460, _471, _476));
+#endif
 #ifdef JAXE_PROBE_ORDERED
                                                     RayDesc _12ident = {float3(_1615, _1616, _1617), 0.0f, float3(_460, _471, _476), _1610};
                                                         // Site 3 (console entry 0x22e8): structure view 0, flags RAY_FLAG_CULL_BACK_FACING_TRIANGLES, mask 0xda; its candidate body runs in the Proceed() loop;
@@ -2712,6 +2734,9 @@ void comp_main()
                             {
                                 _48[(countbits((WaveGetLaneIndex() >= 32u) ? 4294967295u : ((1u << (WaveGetLaneIndex() & 31u)) - 1u)) << 2u) >> 2u] = 4294967295u;
                                 bool _2013 = (((((!(isnan(_658) || isnan(_658))) && (!(isnan(_661) || isnan(_661)))) && (!(isnan(_664) || isnan(_664)))) && (!(isnan(_460) || isnan(_460)))) && (!(isnan(_471) || isnan(_471)))) && (!(isnan(_476) || isnan(_476)));
+#ifdef RDNA4_PROBE_FINITE
+                                _2013 = _2013 && validProbeRay(float3(_658, _661, _664), float3(_460, _471, _476));
+#endif
                                 if (_2013)
                                 {
                                     RayDesc _13ident = {float3(_658, _661, _664), 0.0f, float3(_460, _471, _476), 10000.0f};
@@ -2896,6 +2921,9 @@ void comp_main()
                                 {
                                     _48[(countbits((WaveGetLaneIndex() >= 32u) ? 4294967295u : ((1u << (WaveGetLaneIndex() & 31u)) - 1u)) << 2u) >> 2u] = 4294967295u;
                                     bool _2203 = (((((!(isnan(_658) || isnan(_658))) && (!(isnan(_661) || isnan(_661)))) && (!(isnan(_664) || isnan(_664)))) && (!(isnan(_460) || isnan(_460)))) && (!(isnan(_471) || isnan(_471)))) && (!(isnan(_476) || isnan(_476)));
+#ifdef RDNA4_PROBE_FINITE
+                                    _2203 = _2203 && validProbeRay(float3(_658, _661, _664), float3(_460, _471, _476));
+#endif
                                     if (_2203)
                                     {
                                         RayDesc _14ident = {float3(_658, _661, _664), 0.0f, float3(_460, _471, _476), 10000.0f};

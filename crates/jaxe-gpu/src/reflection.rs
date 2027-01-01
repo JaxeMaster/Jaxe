@@ -490,12 +490,12 @@ impl Pair {
     }
 }
 
-struct Pass {
-    root: ID3D12RootSignature,
-    pso: ID3D12PipelineState,
+pub(crate) struct Pass {
+    pub(crate) root: ID3D12RootSignature,
+    pub(crate) pso: ID3D12PipelineState,
 }
 
-fn build(device: &ID3D12Device, source: &str) -> Result<Pass, String> {
+pub(crate) fn build(device: &ID3D12Device, source: &str) -> Result<Pass, String> {
     let code = crate::host::compile(
         source,
         windows::core::s!("main"),

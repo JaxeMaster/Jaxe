@@ -40,22 +40,25 @@ pub(crate) fn clear() {
 
 #[derive(Default)]
 pub(super) struct Preview {
-    original: Option<Option<f64>>,
+    original: Option<(Target, Option<f64>)>,
 }
 
 pub(super) fn cancel(s: &mut State) {
     clear();
-    if let Some(original) = s.menu.camera.original.take() {
-        crate::fov::ask(original);
+    if let Some((target, original)) = s.menu.camera.original.take() {
+        super::super::ours(target, original);
     }
 }
 
 fn preview(s: &mut State, o: usize, next: usize) {
     let opt = &s.opts[o];
     s.menu.edit = Some(next);
-    if crate::fov::available() {
-        s.menu.camera.original.get_or_insert(opt.written());
-        crate::fov::ask(pick(next).map(|i| opt.def.choices[i].value));
+    if opt.def.target.is_lens() && crate::fov::available() {
+        s.menu
+            .camera
+            .original
+            .get_or_insert((opt.def.target, opt.written()));
+        super::super::ours(opt.def.target, pick(next).map(|i| opt.def.choices[i].value));
     }
 }
 
@@ -69,14 +72,17 @@ pub(super) fn edit(s: &mut State, o: usize, current: usize, act: u32) {
         s.menu.edit = None;
         change(s, o, pick(current));
     } else if act & DIRECTIONS != 0 {
-        // From Default step relative to the stock multiplier, not the minimum.
-        let current = if current == 0 {
+        // Start editing Default at the effective fog resolution.
+        let fog = s.opts[o].def.target == Target::FOG_RESOLUTION;
+        let current = if current == 0 && fog {
             index(default_choice(s.opts[o].def))
+        } else if current == 0 {
+            index(default_lens(s.opts[o].def))
         } else {
             current
         };
         let next = if act & (UP | LEFT) != 0 {
-            current.saturating_sub(1)
+            current.saturating_sub(1).max(usize::from(fog))
         } else {
             (current + 1).min(s.opts[o].def.choices.len())
         };
@@ -84,24 +90,29 @@ pub(super) fn edit(s: &mut State, o: usize, current: usize, act: u32) {
     }
 }
 
-pub(super) fn track(s: &State, size: (i32, i32)) -> Option<(usize, usize, [i32; 4])> {
+pub(super) fn track(
+    s: &State,
+    size: (i32, i32),
+    hit: impl Fn(Target, [i32; 4]) -> bool,
+) -> Option<(usize, usize, [i32; 4])> {
     let list = on_page(s, TAB_PICTURE);
-    let at = list
-        .iter()
-        .position(|&i| s.opts[i].def.target == Target::FovScale)?;
-    let o = list[at];
-    if s.opts[o].env.is_some() || (s.menu.edit.is_some() && s.menu.cursor[TAB_PICTURE] != at) {
-        return None;
-    }
-    let line = list_lines(s, &list, s.menu.top[TAB_PICTURE])
-        .iter()
-        .position(|(slot, _)| *slot == Some(at))?;
-    // The title and first rule precede the list, including its group headings.
-    Some((
-        at,
-        o,
-        overlay::menu_slider_rect(2 + line, FIELD_AT + 1, size)?,
-    ))
+    list_lines(s, &list, s.menu.top[TAB_PICTURE])
+        .into_iter()
+        .enumerate()
+        .find_map(|(line, (slot, _))| {
+            let at = slot?;
+            let o = list[at];
+            let opt = &s.opts[o];
+            if (!opt.def.target.is_lens() && opt.def.target != Target::FOG_RESOLUTION)
+                || opt.env.is_some()
+                || (s.menu.edit.is_some() && s.menu.cursor[TAB_PICTURE] != at)
+            {
+                return None;
+            }
+            // The title and first rule precede the list, including its group headings.
+            let rect = overlay::menu_slider_rect(2 + line, FIELD_AT + 1, size)?;
+            hit(opt.def.target, rect).then_some((at, o, rect))
+        })
 }
 
 pub(super) fn poll(s: &mut State) -> bool {
@@ -122,14 +133,12 @@ pub(super) fn poll(s: &mut State) -> bool {
         clear();
         return false;
     }
-    let Some((at, o, [left, top, right, bottom])) = track(s, size) else {
+    let Some((at, o, [left, _, right, _])) = track(s, size, |_, [l, t, r, b]| {
+        r > l && (l..=r).contains(&origin.0) && (t..b).contains(&origin.1)
+    }) else {
         clear();
         return false;
     };
-    if right <= left || !(left..=right).contains(&origin.0) || !(top..bottom).contains(&origin.1) {
-        clear();
-        return false;
-    }
     let share = f64::from(x.clamp(left, right) - left) / f64::from(right - left);
     let next = 1 + (share * (s.opts[o].def.choices.len() - 1) as f64).round() as usize;
     if s.menu.edit == Some(next) {

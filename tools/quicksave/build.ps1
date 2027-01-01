@@ -4,7 +4,7 @@ param(
     [string]$Repository = 'https://github.com/SavageCore/larp-quicksave.git'
 )
 $ErrorActionPreference = 'Stop'
-$revision = '206a8778272f4009e3b634ab2e6b232111833f04' # SavageCore v0.2.0
+$revision = '060db202b3c075bfaa29736169e29849717a7f9a' # SavageCore v0.2.2
 $destination = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($OutputDirectory)
 if (Test-Path -LiteralPath $destination) { throw 'Choose a new, empty staging location.' }
 if (!(Get-Command cl.exe -ErrorAction SilentlyContinue)) { throw 'Use an x64 Visual Studio developer shell.' }
@@ -33,7 +33,7 @@ try {
     Invoke-Checked cl.exe @flags /Fe:hotkeys.exe "$source\tests\Hotkeys.cpp"
     Invoke-Checked .\hotkeys.exe
     # A forced include keeps string quoting identical on both PowerShell editions.
-    [IO.File]::WriteAllText("$work\version.h", '#define QUICKSAVE_VERSION "0.2.0-jaxe-story"')
+    [IO.File]::WriteAllText("$work\version.h", '#define QUICKSAVE_VERSION "0.2.2-jaxe-story"')
     Invoke-Checked cl.exe @flags "/FI$work\version.h" /LD @cpp /Fe:quicksave.dll user32.lib
     Invoke-Checked cl.exe @flags /Fe:smoke.exe "$source\tests\Smoke.cpp"
     Invoke-Checked .\smoke.exe .\quicksave.dll --disabled

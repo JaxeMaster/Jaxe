@@ -10,6 +10,7 @@ struct Session {
     started: Instant,
     previous: u64,
     bench: bool,
+    routes: Vec<(String, String)>,
 }
 static SESSION: OnceLock<Session> = OnceLock::new();
 static WRITE: Mutex<()> = Mutex::new(());
@@ -28,6 +29,37 @@ fn load(root: &Path, name: &str) -> String {
         String::new()
     }
 }
+// Snapshot only validated waypoint data. Never follow a filename from the
+// queue or let directory edits move a live menu selection to another file.
+fn saved_routes(root: &Path) -> Vec<(String, String)> {
+    use std::{fs, io::Read};
+    let Ok(entries) = fs::read_dir(root.join("routes")) else { return vec![] };
+    let mut files: Vec<_> = entries.take(256).flatten().filter_map(|entry| {
+        let path = entry.path();
+        if path.extension()?.to_str()? != "txt" || !entry.file_type().ok()?.is_file() {
+            return None;
+        }
+        let name = path.file_stem()?.to_str()?.to_owned();
+        if name.chars().count() > 26 || name.chars().any(char::is_control) {
+            return None;
+        }
+        Some((name, path))
+    }).collect();
+    files.sort();
+    files.into_iter().filter_map(|(name, path)| {
+        let mut bytes = String::new();
+        fs::File::open(path).ok()?.take(65537).read_to_string(&mut bytes).ok()?;
+        if bytes.len() > 65536 { return None; }
+        let points = crate::benchfly::street_points(bytes.trim_start_matches('\u{feff}'))?;
+        let mut value = String::from("street\n");
+        for [x, y, z] in points {
+            value.push_str(&format!("{x} {y} {z}\n"));
+        }
+        crate::benchfly::queued_route(&value)?;
+        Some((name, value))
+    }).take(16).collect()
+}
+
 pub(crate) fn start(path: &Path) {
     let Some(parent) = path.parent() else { return };
     let root =
@@ -40,6 +72,7 @@ pub(crate) fn start(path: &Path) {
     if std::fs::create_dir_all(&root).is_err()
         || SESSION
             .set(Session {
+                routes: if bench { vec![] } else { saved_routes(&root) },
                 root,
                 started: Instant::now(),
                 previous,
@@ -180,6 +213,27 @@ pub(crate) fn replay(index: usize) -> bool {
     };
     super::save(&s.root.join("next-route.txt"), xyz).is_ok()
 }
+pub(super) fn can_pick(index: usize) -> bool {
+    SESSION.get().is_some_and(|s| !s.bench && index < scene_count() + 2 + s.routes.len())
+}
+
+pub(super) fn pick(index: usize) -> bool {
+    let count = scene_count();
+    if index < count {
+        return replay(index);
+    }
+    let Some(s) = SESSION.get().filter(|s| !s.bench) else { return false };
+    let value = match index - count {
+        0 => "loop-forward",
+        1 => "loop-reverse",
+        i => match s.routes.get(i - 2) {
+            Some((_, points)) => points.as_str(),
+            None => return false,
+        },
+    };
+    let _lock = WRITE.lock().unwrap_or_else(|e| e.into_inner());
+    super::save(&s.root.join("next-route.txt"), value).is_ok()
+}
 fn duration(t: u64) -> String {
     format!("{}h {:02}m", t / 3600, t / 60 % 60)
 }
@@ -197,16 +251,19 @@ pub(super) fn rows() -> Vec<(String, String)> {
             duration(s.previous.saturating_add(elapsed))
         ),
     )];
-    let mut add_row = |key, epoch, value| {
+    let row = |key: &str, epoch: u64, value: String| {
         let age = now().saturating_sub(epoch);
-        rows.push((
-            format!("{} · {}d {}h", text(key), age / 86400, age / 3600 % 24),
-            value,
-        ));
+        (format!("{} · {}d {}h", text(key), age / 86400, age / 3600 % 24), value)
     };
     for (stamp, _, [x, y, z]) in scenes(&load(&s.root, "scenes.txt")) {
-        add_row("quick.replay", stamp, format!("{x:.0}, {y:.0}, {z:.0}"));
+        rows.push(row("quick.replay", stamp, format!("{x:.0}, {y:.0}, {z:.0}")));
     }
+    if !s.bench {
+        rows.push((text("quick.full_route").into(), "→".into()));
+        rows.push((text("quick.full_route").into(), "←".into()));
+        rows.extend(s.routes.iter().map(|(name, _)| (text("quick.custom_route").into(), name.clone())));
+    }
+    let mut add_row = |key, epoch, value| rows.push(row(key, epoch, value));
     for (name, key) in [("runs", "quick.run"), ("unlocks", "quick.unlock")] {
         let contents = load(&s.root, &format!("{name}.txt"));
         let mut add = |line: &str| {
@@ -263,12 +320,18 @@ fn persisted_activity_is_per_directory_and_ignores_duplicate_updates() {
     }
     let root = std::env::temp_dir().join(format!("jaxe-activity-{}", std::process::id()));
     std::fs::create_dir(&root).unwrap();
+    let routes = root.join("routes");
+    std::fs::create_dir(&routes).unwrap();
+    std::fs::write(routes.join("Lake.txt"), "\u{feff}#route\n1 2 3\n4 5 6\n7 8 9").unwrap();
+    std::fs::write(routes.join("Invalid.txt"), "NaN 2 3\n4 5 6\n7 8 9").unwrap();
+    std::fs::write(routes.join("Large.txt"), "#".repeat(65537)).unwrap();
     assert!(
         SESSION
             .set(Session {
                 root: root.clone(),
                 started: Instant::now(),
                 previous: 3600,
+                routes: saved_routes(&root),
                 bench: false
             })
             .is_ok()
@@ -298,7 +361,20 @@ fn persisted_activity_is_per_directory_and_ignores_duplicate_updates() {
     assert_eq!(scene_count(), 16);
     assert!(replay(15));
     assert!(!replay(16));
-    assert!(rows()[17].1.contains("60.0 FPS"));
+    let read = || crate::benchfly::queued_route(&load(&root, "next-route.txt")).unwrap();
+    assert!(pick(16));
+    let forward = read();
+    assert!(pick(17));
+    let reverse = read();
+    assert_eq!(reverse[0], forward[0]);
+    assert_eq!(reverse[1], *forward.last().unwrap());
+    assert_eq!(reverse.len(), forward.len());
+    assert_eq!(rows()[19].1, "Lake");
+    std::fs::remove_file(routes.join("Lake.txt")).unwrap();
+    assert!(can_pick(18) && pick(18));
+    assert_eq!(read(), vec![[1., 2., 3.], [4., 5., 6.], [7., 8., 9.]]);
+    assert!(!can_pick(19) && !pick(19));
+    assert!(rows()[20].1.contains("60.0 FPS"));
     flush();
     assert!(load(&root, "playtime.txt").parse::<u64>().unwrap() >= 3600);
     std::fs::remove_dir_all(root).unwrap();

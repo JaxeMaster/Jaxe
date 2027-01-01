@@ -6,7 +6,7 @@ $ast = [Management.Automation.Language.Parser]::ParseFile((Resolve-Path $Launche
 if ($errors) { throw $errors[0] }
 foreach ($node in $ast.FindAll({param($n)
     $n -is [Management.Automation.Language.FunctionDefinitionAst] -and
-    $n.Name -in 'Get-LauncherPackage','Get-LauncherReleases','Get-LauncherReleasePage','Install-LauncherFiles','Install-Update','Assert-LauncherIdle','Check-Update','ConvertTo-Version'
+    $n.Name -in 'Get-LauncherPackage','Get-LauncherReleases','Get-LauncherReleasePage','Install-LauncherFiles','Install-Update','Assert-LauncherIdle','Check-Update','ConvertTo-Version','Show-ReleaseSelector'
 }, $true)) { . ([scriptblock]::Create($node.Extent.Text)) }
 
 $MirrorRepo = 'JaxeMaster/Jaxe'
@@ -144,6 +144,25 @@ ${function:Check-Update} = [scriptblock]::Create(${function:Check-Update}.ToStri
     }
 }
 
+# GitHub refuses the list of versions, then sends it.
+& {
+    $Version = '2026.12.17.10'
+    $state = @{ opened = @(); installs = 0 }
+    function Show-Msg($text) { $state.last = $text; $reply }
+    function Start-Process($FilePath) { $state.opened += $FilePath }
+    function Install-Update { $state.installs++ }
+    function New-UiDialog { $state.offered = $items.Number -join ','; throw 'List shown' }
+    function Invoke-RestMethod { if ($refused) { throw '(403) Forbidden.' }; New-Release '2026.12.17.2' }
+    $refused = $true
+    foreach ($reply in 'No','Yes') { Show-ReleaseSelector }
+    if ($state.last -notlike '*(403) Forbidden.*releases page*') { throw "A refused list explains no way on. $($state.last)" }
+    if (($state.opened -join ' ') -cne "https://github.com/$MirrorRepo/releases") { throw "Opened '$($state.opened)'" }
+    if ($state.installs -or $state.offered) { throw 'A refused list went on' }
+    $refused = $false
+    try { Show-ReleaseSelector } catch { if ("$_" -ne 'List shown') { throw } }
+    if ($state.offered -ne '2026.12.17.2') { throw 'The next try offered no older version' }
+}
+
 function Invoke-RestMethod($url, $Headers, $TimeoutSec) {
     if ($url -ne "https://api.github.com/repos/$MirrorRepo/releases?per_page=100&page=2") { throw "Wrong page $url" }
     $script:rows
@@ -213,6 +232,14 @@ try {
         Write-Fixture "$Root\$name" 'current'
         Write-Fixture "$source\$name" 'older'
     }
+    foreach ($dir in $Root,$source) {
+        Write-Fixture "$dir\bin\radv\vulkan_radeon.dll" 'unchanged'
+    }
+    $driver = "$Root\bin\radv\vulkan_radeon.dll"
+    $stamp = [datetime]::UtcNow.AddDays(-3)
+    [IO.File]::SetLastWriteTimeUtc($driver, $stamp)
+    Write-Fixture "$Root\bin\radv\dxgi.dll" 'old'
+    Write-Fixture "$source\bin\radv\dxgi.dll" 'new'
     Write-Fixture "$Root\bin\shader-replace\only-new" 'new shader'
     Write-Fixture "$source\bin\shader-replace\only-old" 'old shader'
     Write-Fixture "$Root\bin\scripts\mod" 'custom'
@@ -264,6 +291,7 @@ try {
     try { Install-Update $old } finally { $handle.Dispose() }
     if ($message -notlike '*previous version was restored*' -or $restarts) { throw "Recovery failed. $message" }
     foreach ($name in 'version.txt','bin\jaxe.exe','jaxe.ps1','jaxe Launcher.cmd') { Assert-Text $name 'current' }
+    Assert-Text 'bin\radv\dxgi.dll' 'old'
     Assert-Text 'bin\shader-replace\only-new' 'new shader'
     if (Test-Path "$Root\bin\shader-replace\only-old") { throw 'Mixed shaders after failure' }
     $script:failRestart = $true
@@ -289,6 +317,8 @@ try {
     Install-Update $old
     if ($restarts -ne 1) { throw "Expected one restart. $message" }
     Assert-Text 'version.txt' '2026.12.06.13'
+    Assert-Text 'bin\radv\dxgi.dll' 'new'
+    if ([IO.File]::GetLastWriteTimeUtc($driver) -ne $stamp) { throw 'Unchanged RADV driver was rewritten' }
     Assert-Text 'bin\jaxe.exe' 'older'
     Assert-Text 'jaxe.ps1' 'older'
     Assert-Text 'bin\shader-replace\only-old' 'old shader'

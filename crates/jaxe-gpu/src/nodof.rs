@@ -58,6 +58,10 @@ pub fn toggle_depth_of_field() {
     }
 }
 
+pub(crate) fn reset_depth_of_field() {
+    REVERSED.store(false, std::sync::atomic::Ordering::Relaxed);
+}
+
 fn off() -> bool {
     static OFF: OnceLock<bool> = OnceLock::new();
     *OFF.get_or_init(|| {

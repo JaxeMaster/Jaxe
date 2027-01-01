@@ -11,6 +11,77 @@ struct Layer {
 }
 
 impl Module {
+    // The title shares sampler 75 with colour and detail. For this shader only,
+    // the host supplies a spare sampler index in the unused last lane of row 2.
+    // A full heap or a host that leaves the padding zero keeps the original.
+    fn road_sampler(&mut self, join: usize, layers: &[Layer]) -> Option<V> {
+        let mut properties = None;
+        let mut first_lane = false;
+        for layer in layers {
+            let Op::Call(_, args) = &self.insts[layer.read as usize].op else {
+                return None;
+            };
+            let [_, h, props] = self.call_args(args[2], "dx.op.annotateHandle")? else {
+                return None;
+            };
+            let [_, slot, sampler, _] = self.call_args(*h, "dx.op.createHandleFromHeap")? else {
+                return None;
+            };
+            // The RX 6000 profile keeps UMin(WaveReadLaneFirst(75), 2047).
+            // Preserve its uniform heap-index workaround on the new handle.
+            let mut source = *slot;
+            if let Some([op, value, limit]) = self.call_args(source, "dx.op.binary.i32")
+                && self.int_k(*op) == Some((32, 40))
+                && self.int_k(*limit) == Some((32, 2047))
+            {
+                source = *value;
+            }
+            if let Some([_, value]) = self.call_args(source, "dx.op.waveReadLaneFirst.i32") {
+                source = *value;
+                first_lane = true;
+            }
+            if self.int_k(source) != Some((32, 75)) || self.int_k(*sampler) != Some((1, 1)) {
+                return None;
+            }
+            if properties.replace(*props).is_some_and(|p| p != *props) {
+                return None;
+            }
+        }
+        let row = self.blocks[0].body.iter().find_map(|&id| {
+            let v = V::Inst(id);
+            let [_, cb, row] = self.call_args(v, "dx.op.cbufferLoadLegacy.i32")? else {
+                return None;
+            };
+            (self.int_k(*row) == Some((32, 2)) && self.singleton_binding(*cb) == Some((0, 0, 2)))
+                .then_some(v)
+        })?;
+        let props = properties?;
+        let Op::Call(_, args) = &self.insts[layers[0].read as usize].op else {
+            return None;
+        };
+        let ty = self.type_of(args[2]);
+        let index = self.extract(join, row, 3);
+        let spare = self.i32(2046);
+        let original = self.i32(75);
+        let ready = self.cmp(join, pred::EQ, index, spare);
+        let mut slot = self.select(join, ready, spare, original);
+        if first_lane {
+            let t = self.type_of(slot);
+            slot = self.emit_dx_op(join, "waveReadLaneFirst.i32", Attr::NoUnwind, t, 118, &[slot]);
+        }
+        let sampler = self.bool(true);
+        let uniform = self.bool(false);
+        let h = self.emit_dx_op(
+            join,
+            "createHandleFromHeap",
+            Attr::ReadNone,
+            ty,
+            218,
+            &[slot, sampler, uniform],
+        );
+        Some(self.emit_dx_op(join, "annotateHandle", Attr::ReadNone, ty, 216, &[h, props]))
+    }
+
     pub(super) fn explicit_road_normals(&mut self) -> bool {
         let Some(&sample) = self.func_ids.get("dx.op.sample.f32") else {
             return false;
@@ -68,6 +139,9 @@ impl Module {
             return false;
         }
 
+        let sampler = crate::emit::by_hash::protected_road()
+            .then(|| self.road_sampler(join, &reads))
+            .flatten();
         let float = self.float();
         let pad = self.undef(float);
         let coords = coords.map(|v| {
@@ -97,6 +171,9 @@ impl Module {
                 unreachable!()
             };
             // Keep the original result ID so all its consumers stay intact.
+            if let Some(sampler) = sampler {
+                args[2] = sampler;
+            }
             let clamp = args.pop().unwrap();
             let start = self.blocks[b].body.len();
             for [x, y, u, v] in axes {

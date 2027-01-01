@@ -52,6 +52,7 @@ fn missing_clock_cannot_report_full_load_or_trigger_auto_vrs() {
         );
         assert_eq!(get("submit_stood_ms"), "2.00");
         assert_eq!(get("present_us"), "33000 33000");
+        assert_eq!(get("window_foreground"), "");
         for field in [
             "card_busy_pct",
             "card_idle_ms",

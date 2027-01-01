@@ -76,11 +76,26 @@ def main():
     if not variants:
         raise SystemExit("missing guarded ray binning shader")
     files.extend(path.relative_to(args.folder).as_posix() for path in variants)
+    probe = "f22a76fcb967ee59.compute.dxil"
+    for folder in ("ray-binning-limit", "ray-limit", "probe-finite", "probe-limit", "probe-finite-limit"):
+        packs = ("", "radeon-lighting") if folder.startswith("probe-") else ("",)
+        for pack in packs:
+            root = args.folder / pack / folder
+            found = sorted(root.glob("*/" + (probe if pack or folder.startswith("probe-") else BINNING)))
+            if not found:
+                raise SystemExit(f"missing {pack}/{folder} replacement")
+            files.extend(path.relative_to(args.folder).as_posix() for path in found)
     failures = []
     for name in files:
         asm = subprocess.check_output([args.dxc, "-dumpbin", args.folder / name], text=True)
         if name.endswith(BINNING):
-            check_binning(asm, guarded=name != BINNING)
+            check_binning(asm, guarded=name.startswith("ray-binning-"))
+        folder = name.split("/")[-3] if name.count("/") >= 2 else ""
+        if folder.endswith("-limit") and not re.search(r"i32 4095\)\s*; UMin\(", asm):
+            raise ValueError(f"{name} missing the candidate cap")
+        if folder.startswith("probe-finite"):
+            if len(re.findall(r"icmp ult i32 %\d+, 2139095040", asm)) < 30:
+                raise ValueError(f"{name} missing finite guards on the five probe rays")
         total, bad = check(asm)
         print(f"{name}  {bad} of {total} reads in the status block")
         if bad:

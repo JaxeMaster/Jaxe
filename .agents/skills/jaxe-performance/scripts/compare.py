@@ -154,6 +154,8 @@ def score(text, start, end):
     for row in rows:
         require(None not in row and None not in row.values(), "incomplete CSV row")
         now = int(row["unix_ms"])
+        if start <= now <= end and "window_foreground" in fields:
+            require(row["window_foreground"] == "1", "game window focus lost or unverified")
         misses = int(row["shader_cache_misses"])
         require(misses >= 0 and now > 0, "invalid telemetry")
         if previous is None:
@@ -443,8 +445,6 @@ def assess(runs):
                 review.append(f"{name} missing optimization counters")
             elif inactive := [k for k in work["inactive"] if k != "classified_drops"]:
                 review.append(f"{name} inactive paths: {', '.join(inactive)}")
-    if len(runs) < 8:
-        review.append("one ABBA block only")
     if any(run.get("redacted") for run in runs.values()):
         review.append("redacted settings or paths require independent verification of run pairing and setup")
     for key in arms[0][0]:

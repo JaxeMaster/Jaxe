@@ -52,6 +52,13 @@ pub fn enabled() -> bool {
 
 /// Includes work on cache hits, decoding and uploading a finished mip.
 pub fn storage(elapsed: Duration, bytes: u32) {
+    if let Some(end) = crate::queue_trace::begin() {
+        crate::queue_trace::span("storage", end - elapsed, end, 0);
+        #[cfg(feature = "bench")]
+        if crate::producer_trace::detailed() && bytes > 0 {
+            crate::producer_trace::emit("storage_done", end, 0, u64::from(bytes), false);
+        }
+    }
     STORAGE_US.fetch_add(elapsed.as_micros() as u64, Relaxed);
     STORAGE_BYTES.fetch_add(u64::from(bytes), Relaxed);
 }
@@ -102,14 +109,17 @@ fn overlapping_and_cross_frame_work_is_counted_once() {
 
 pub(crate) fn residency(elapsed: Duration) {
     let end = Instant::now();
+    crate::queue_trace::span("residency", end - elapsed, end, 0);
     span(end - elapsed, end);
     RESIDENCY_US.fetch_add(elapsed.as_micros() as u64, Relaxed);
 }
 
-pub(crate) fn present(elapsed: Duration, result: i32) {
+/// A deferred Present is collected long after it returned, so its own times are given.
+pub(crate) fn present(start: Instant, end: Instant, result: i32) {
+    crate::queue_trace::span("dxgi", start, end, 0);
     if matches!(MODE.get(), Some(Mode::All | Mode::Auto)) {
-        let end = Instant::now();
-        span(end - elapsed, end);
+        span(start, end);
+        let elapsed = end.saturating_duration_since(start);
         PRESENT_US.fetch_add(elapsed.as_micros() as u64, Relaxed);
         PRESENT_CALLS.fetch_add(1, Relaxed);
         if result != 0 {
@@ -139,6 +149,7 @@ impl Counter {
 
 #[derive(Default)]
 struct Sample {
+    queue: Option<Box<crate::queue_trace::Snapshot>>,
     stages: [u64; 26],
     spike: bool,
     frame: u64,
@@ -176,6 +187,9 @@ impl Sample {
     }
 
     fn log(&self) {
+        if let Some(queue) = &self.queue {
+            queue.log(self.frame, self.interval);
+        }
         if self.interval >= 100_000 || self.spike {
             let (signal, strongest_us) = self.attribution();
             let slowest = self
@@ -308,7 +322,7 @@ impl Window {
                 self.slow_us = 0;
             }
         }
-        if event || slow {
+        if event || slow || sample.queue.is_some() {
             if event {
                 self.cooldown_us = 5_000_000;
             }
@@ -330,6 +344,7 @@ impl Window {
 }
 
 pub(crate) struct Trace {
+    last_mark: u32,
     window: Option<Window>,
     tx: SyncSender<Sample>,
     #[cfg(test)]
@@ -357,8 +372,11 @@ impl Trace {
             })
             .map_err(|e| tracing::warn!(error = %e, "frame trace: worker unavailable"))
             .ok()?;
+        crate::queue_trace::start();
+        let last_mark = crate::perflog::marks();
         Some(Box::new(Self {
-            window: (mode() == Mode::Auto).then(|| Window::new(crate::perflog::marks())),
+            last_mark,
+            window: (mode() == Mode::Auto).then(|| Window::new(last_mark)),
             #[cfg(test)]
             writer: Some(_writer),
             tx,
@@ -436,12 +454,15 @@ impl Trace {
         let covered = SPANS
             .try_lock()
             .map_or(0, |mut spans| coverage(&mut spans, begin, end));
+        let mark = crate::perflog::marks();
+        let marked = mark != std::mem::replace(&mut self.last_mark, mark);
         let sample = Sample {
+            queue: crate::queue_trace::capture(end, interval, marked),
             covered,
             stages: elapsed,
             spike,
             frame: crate::frame::current(),
-            mark: crate::perflog::marks(),
+            mark,
             interval,
             preparing: self.preparing.delta(preparing),
             gpu,
@@ -558,6 +579,7 @@ mod tests {
     fn full_channel_skips_without_combining_frames_or_losing_reset_carry() {
         let (tx, rx) = sync_channel(1);
         let mut trace = Trace {
+            last_mark: 0,
             stages: [0; 26],
             window: None,
             tx,

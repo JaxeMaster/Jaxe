@@ -50,11 +50,12 @@ pub(super) fn split(hash: u64, manual: Option<u8>) -> u8 {
 }
 
 pub(super) fn place(hash: u64) -> bool {
-    hash == ACTIVATE_RAYS && selected().place
+    (hash == ACTIVATE_RAYS && selected().place)
+        || (super::rdna4::enabled(super::rdna4::PLACE) && super::rdna4::placement(hash))
 }
 
 pub(super) fn feed(hash: u64, f: &mut super::by_hash::Feed) -> bool {
-    if hash != ACTIVATE_RAYS {
+    if hash != ACTIVATE_RAYS && !place(hash) {
         return false;
     }
     let place = place(hash);

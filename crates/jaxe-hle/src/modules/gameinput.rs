@@ -232,9 +232,6 @@ pub(super) fn camera_key_down(vk: u8, lparam: isize) {
     }
 }
 
-pub(crate) use native_mouse::on_foot_held;
-#[cfg(test)]
-pub(crate) use native_mouse::user_wants_capture_for_tests;
 pub use native_mouse::{
     MapDragStep, adjust_mouse_sensitivity, apply_effective_capture, cached_radial_wheel_active,
     has_pending_menu_hover, is_map_dragging, is_ui_map_button_held, map_drag_invert,
@@ -248,6 +245,9 @@ pub use native_mouse::{
     pending_mouse_delta, take_menu_hover_cursor_if_moved, take_mouse_delta_for_block, toggle_user_mouse_capture,
     ui_cursor_norm,
 };
+pub(crate) use native_mouse::{map_reticle_active, on_foot_held, set_map_reticle_active};
+#[cfg(test)]
+pub(crate) use native_mouse::{test_driver_motion, test_map_confirm, user_wants_capture_for_tests};
 
 pub fn monotonic_us() -> u64 {
     now()
@@ -642,13 +642,14 @@ fn perf_key(mut keys: Vec<KeyState>) -> Vec<KeyState> {
     static HELD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
     static TWO_HELD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
     static SWALLOW_TWO: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    // Check generic, left and right Ctrl only on a shortcut press.
+    let ctrl = || {
+        keys.iter()
+            .any(|k| matches!(k.virtual_key, 0x11 | 0xA2 | 0xA3))
+    };
     let held = keys.iter().any(|k| k.virtual_key == key);
     if HELD.swap(held, Ordering::Relaxed) != held && held {
-        // Ctrl: either one, or the generic code (0x11, 0xA2, 0xA3).
-        if keys
-            .iter()
-            .any(|k| matches!(k.virtual_key, 0x11 | 0xA2 | 0xA3))
-        {
+        if ctrl() {
             jaxe_gpu::perflog::mark();
         } else {
             jaxe_gpu::overlay::perf::toggle();
@@ -661,15 +662,8 @@ fn perf_key(mut keys: Vec<KeyState>) -> Vec<KeyState> {
     let was_two = TWO_HELD.swap(two, Ordering::Relaxed);
     if !two {
         SWALLOW_TWO.store(false, Ordering::Relaxed);
-    } else if shift && !was_two && !mnk::capturing_rebind() {
-        if keys
-            .iter()
-            .any(|k| matches!(k.virtual_key, 0x11 | 0xA2 | 0xA3))
-        {
-            jaxe_gpu::screenshot::request_file();
-        } else {
-            jaxe_gpu::screenshot::request();
-        }
+    } else if shift && !was_two && !ctrl() && !mnk::capturing_rebind() {
+        jaxe_gpu::screenshot::request();
         SWALLOW_TWO.store(true, Ordering::Relaxed);
     }
     let swallow_two = SWALLOW_TWO.load(Ordering::Relaxed);
@@ -681,6 +675,51 @@ fn perf_key(mut keys: Vec<KeyState>) -> Vec<KeyState> {
 fn perf_vk(name: Option<&str>) -> u8 {
     const F1: u8 = 0x70;
     name.and_then(mouse::parse_vk).unwrap_or(F1)
+}
+
+#[cfg(test)]
+#[test]
+fn ctrl_shift_two_passes_through_and_only_shift_two_requests_a_copy() {
+    // Isolate the key edges and the pending capture from other input tests.
+    const CHILD: &str = "JAXE_TEST_SCREENSHOT_KEYS";
+    if std::env::var_os(CHILD).is_some() {
+        jaxe_core::logging::init();
+        let key = |virtual_key| KeyState {
+            virtual_key,
+            ..KeyState::default()
+        };
+        let two = key(b'2');
+        for (ctrl, shift) in [(0x11, 0x10), (0xa2, 0xa0), (0xa3, 0xa1)] {
+            let chord = [key(ctrl), key(shift), two];
+            assert_eq!(perf_key(chord.to_vec()), chord);
+            // Releasing Ctrl with 2 still down isn't a new press.
+            assert_eq!(perf_key(chord[1..].to_vec()), chord[1..]);
+            perf_key(Vec::new());
+        }
+        let shift = key(0xa0);
+        assert_eq!(perf_key(vec![shift, two]), [shift]);
+        assert_eq!(perf_key(vec![shift, two]), [shift]);
+        jaxe_core::logging::flush();
+        return;
+    }
+    let child = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--nocapture",
+            "--exact",
+            "modules::gameinput::ctrl_shift_two_passes_through_and_only_shift_two_requests_a_copy",
+        ])
+        .env(CHILD, "1")
+        .env_remove("JAXE_PERF_KEY")
+        .env("JAXE_LOG", "info")
+        .output()
+        .unwrap();
+    let log = String::from_utf8_lossy(&child.stderr);
+    assert!(child.status.success(), "{log}");
+    assert_eq!(
+        log.matches("screenshot: asked (Shift+2)").count(),
+        1,
+        "{log}"
+    );
 }
 
 #[cfg(test)]
@@ -1719,7 +1758,9 @@ impl Hub {
         // a wheel or a remapper's virtual pad no longer leaves the real one unseen).
         let pads = joined(pads);
         // Frame warp turns the shown picture by the right stick too (a controller turn a frame sooner).
-        jaxe_gpu::framewarp::set_pad_right(pads[0].map(|p| (p.right_x, p.right_y)));
+        if jaxe_gpu::framewarp::on() {
+            jaxe_gpu::framewarp::set_pad_right(native_mouse::warp_stick(pads[0]));
+        }
         let mut overlay = native_mouse::sample_overlay(&pads, &keys);
         if auto_prompts() {
             jaxe_game::prompts::driving_keys(overlay.seat == crate::mousehook::VehicleSeat::Driver);
@@ -3098,5 +3139,247 @@ mod perf_key_tests {
         assert_eq!(super::perf_vk(None), 0x70);
         assert_eq!(super::perf_vk(Some("F9")), 0x78);
         assert_eq!(super::perf_vk(Some("not a key")), 0x70);
+    }
+}
+
+#[cfg(test)]
+mod response_diagnostic {
+    use super::native_mouse::{probe_elapsed as elapsed, probe_input as motion};
+    use super::*;
+    use crate::mousehook::probe_camera_turn as turn;
+    use std::sync::{Arc, Barrier, atomic::AtomicBool};
+    struct Probe {
+        pad: Arc<Mutex<PadState>>,
+        block: Arc<AtomicBool>,
+        gate: Arc<Barrier>,
+    }
+    impl Source for Probe {
+        fn playstation(&self, _: usize) -> bool {
+            false
+        }
+        fn pad(&mut self, slot: usize) -> Option<PadState> {
+            (slot == 0).then(|| *lock(&self.pad))
+        }
+        fn keys(&mut self) -> Vec<KeyState> {
+            if self.block.load(Ordering::Acquire) {
+                self.gate.wait();
+                self.gate.wait();
+            }
+            Vec::new()
+        }
+        fn rumbler(&self) -> Rumbler {
+            Box::new(|_, _, _, _| {})
+        }
+    }
+    fn probe() -> (
+        &'static Hub,
+        Arc<Mutex<PadState>>,
+        Arc<AtomicBool>,
+        Arc<Barrier>,
+    ) {
+        let pad = Arc::new(Mutex::new(PadState::default()));
+        let block = Arc::new(AtomicBool::new(false));
+        let gate = Arc::new(Barrier::new(2));
+        let hub = Hub::new(Box::new(Probe {
+            pad: pad.clone(),
+            block: block.clone(),
+            gate: gate.clone(),
+        }));
+        motion(0, 0);
+        hub.poll();
+        assert_eq!(
+            native_mouse::mouse_captured(),
+            native_mouse::native_mouse_enabled()
+        );
+        (hub, pad, block, gate)
+    }
+    fn observe(h: &Hub) -> PadState {
+        let mut ptr = std::ptr::null();
+        assert_eq!(
+            current_reading(&h.object, GAMEPAD_KIND, std::ptr::null(), &mut ptr),
+            S_OK
+        );
+        let mut out = PadState::default();
+        assert!(gamepad_state(ptr.cast(), &mut out));
+        reading_release(ptr.cast());
+        out
+    }
+    #[test]
+    fn response_probe_fresh_counts_reach_resumed_camera() {
+        if mnk::alone("modules::gameinput::response_diagnostic::response_probe_fresh_counts_reach_resumed_camera",None,&[]).is_none(){return;}
+        let (hub, source, _, _) = probe();
+        let _ = turn();
+        std::thread::sleep(Duration::from_millis(400));
+        let sense = native_mouse::mouse_sensitivity();
+        let expected = [-12.0 * sense, 4.0 * sense];
+        let mut observed = Vec::new();
+        for us in [25_000, 75_000, 255_000, 365_000] {
+            elapsed(us);
+            hub.poll();
+            assert_eq!(observe(hub).right_x, 0.0);
+            motion(12, -4);
+            assert_eq!(native_mouse::pending_mouse_delta(), (12, -4));
+            let out = turn();
+            let pending = native_mouse::pending_mouse_delta();
+            hub.poll();
+            let pad = observe(hub);
+            let next = turn();
+            eprintln!(
+                "camera gap {us} us, first {out:?}, pending {pending:?}, pad ({}, {}), second {next:?}",
+                pad.right_x, pad.right_y
+            );
+            assert_eq!((pad.right_x, pad.right_y), (0.0, 0.0));
+            assert_eq!(next, [0.0; 2]);
+            observed.push(out);
+        }
+        lock(&source).right_x = 0.625;
+        elapsed(365_000);
+        hub.poll();
+        assert_eq!(observe(hub).right_x, 0.625);
+        assert_eq!(turn(), [0.0; 2]);
+        assert_eq!(observed, vec![expected; 4]);
+    }
+    /// The mouse moves while one frame takes this long. The input poll that
+    /// runs in the meantime leaves the movement to the camera.
+    #[test]
+    fn response_probe_slow_frame_keeps_its_mouse_turn() {
+        if mnk::alone("modules::gameinput::response_diagnostic::response_probe_slow_frame_keeps_its_mouse_turn",None,&[]).is_none(){return;}
+        let (hub, _, _, _) = probe();
+        let _ = turn();
+        std::thread::sleep(Duration::from_millis(400));
+        let sense = native_mouse::mouse_sensitivity();
+        let mut observed = Vec::new();
+        for us in [20_000, 70_000, 90_000, 150_000, 240_000, 300_000] {
+            elapsed(us);
+            motion(12, -4);
+            hub.poll();
+            let pad = observe(hub);
+            observed.push((us, pad.right_x != 0.0, turn()));
+            hub.poll();
+        }
+        eprintln!("frame time us, moved the stick, camera turn: {observed:?}");
+        let camera = [-12.0 * sense, 4.0 * sense];
+        assert_eq!(
+            observed,
+            [
+                (20_000, false, camera),
+                (70_000, false, camera),
+                (90_000, false, camera),
+                (150_000, false, camera),
+                (240_000, false, camera),
+                // A camera that has not asked for this long is locked.
+                (300_000, true, [0.0; 2]),
+            ]
+        );
+    }
+    #[test]
+    fn response_probe_stick_fallback_does_not_repeat_motion() {
+        if mnk::alone("modules::gameinput::response_diagnostic::response_probe_stick_fallback_does_not_repeat_motion",None,&[]).is_none(){return;}
+        let (hub, _, _, _) = probe();
+        let _ = turn();
+        std::thread::sleep(Duration::from_millis(270));
+        motion(18, 0);
+        hub.poll();
+        let pad = observe(hub);
+        assert!(pad.right_x > 0.0);
+        assert_eq!(native_mouse::pending_mouse_delta(), (0, 0));
+        assert_eq!(turn(), [0.0; 2]);
+        hub.poll();
+        assert_eq!(observe(hub).right_x, 0.0);
+        motion(18, 0);
+        assert_eq!(turn(), [-18.0 * native_mouse::mouse_sensitivity(), 0.0]);
+    }
+    #[test]
+    fn response_probe_pad_waits_for_keyboard_then_publishes_newest() {
+        if mnk::alone("modules::gameinput::response_diagnostic::response_probe_pad_waits_for_keyboard_then_publishes_newest",None,&[]).is_none(){return;}
+        let (hub, source, block, gate) = probe();
+        let before = observe(hub);
+        assert_eq!(before.right_x, 0.0);
+        *lock(&source) = PadState {
+            right_x: 0.75,
+            buttons: A,
+            ..Default::default()
+        };
+        block.store(true, Ordering::Release);
+        let poller = std::thread::spawn(move || hub.poll());
+        gate.wait();
+        let during = observe(hub);
+        gate.wait();
+        poller.join().unwrap();
+        let after = observe(hub);
+        assert_eq!(during, before);
+        assert_eq!((after.right_x, after.buttons), (0.75, A));
+        block.store(false, Ordering::Release);
+        for x in [0.5, -0.75, 0.25] {
+            lock(&source).right_x = x;
+            hub.poll();
+        }
+        assert_eq!(observe(hub).right_x, 0.25);
+    }
+    #[test]
+    fn response_probe_real_pause_delivers_only_new_motion() {
+        if mnk::alone("modules::gameinput::response_diagnostic::response_probe_real_pause_delivers_only_new_motion",None,&[]).is_none(){return;}
+        let (hub, _, _, _) = probe();
+        let _ = turn();
+        std::thread::sleep(Duration::from_millis(270));
+        motion(18, 0);
+        hub.poll();
+        assert!(observe(hub).right_x > 0.0);
+        assert_eq!(native_mouse::pending_mouse_delta(), (0, 0));
+        motion(-9, 3);
+        let heading = turn();
+        hub.poll();
+        assert_eq!(observe(hub).right_x, 0.0);
+        assert_eq!(turn(), [0.0; 2]);
+        assert_eq!(
+            heading,
+            [
+                9.0 * native_mouse::mouse_sensitivity(),
+                -3.0 * native_mouse::mouse_sensitivity()
+            ]
+        );
+    }
+    #[test]
+    fn response_probe_explicit_stick_exit_stays_neutral() {
+        if mnk::alone("modules::gameinput::response_diagnostic::response_probe_explicit_stick_exit_stays_neutral",Some(b"RightStickMouse = C\n"),&[]).is_none(){return;}
+        let (hub, _, _, _) = probe();
+        let _ = turn();
+        let keys = [KeyState {
+            virtual_key: b'C',
+            ..Default::default()
+        }];
+        native_mouse::sample_overlay(&[None; PADS], &keys);
+        motion(22, 0);
+        let virtual_pad = native_mouse::sample_overlay(&[None; PADS], &keys).pad;
+        assert!(virtual_pad.right_x > 0.0);
+        assert_eq!(turn(), [0.0; 2]);
+        motion(13, -6);
+        hub.poll();
+        assert_eq!(observe(hub).right_x, 0.0);
+        assert_eq!(turn(), [0.0; 2]);
+        motion(3, 0);
+        assert_eq!(turn(), [-3.0 * native_mouse::mouse_sensitivity(), 0.0]);
+    }
+    #[test]
+    fn response_probe_controller_only_waits_for_keyboard_too() {
+        if mnk::alone("modules::gameinput::response_diagnostic::response_probe_controller_only_waits_for_keyboard_too",None,&[("JAXE_MNK","0"),("JAXE_CONTROLS","pad")]).is_none(){return;}
+        let (hub, source, block, gate) = probe();
+        assert!(!native_mouse::mouse_captured());
+        assert!(matches!(mouse::controls_mode(), mouse::ControlsMode::Pad));
+        let before = observe(hub);
+        *lock(&source) = PadState {
+            right_x: -0.75,
+            buttons: B,
+            ..Default::default()
+        };
+        block.store(true, Ordering::Release);
+        let poller = std::thread::spawn(move || hub.poll());
+        gate.wait();
+        let during = observe(hub);
+        gate.wait();
+        poller.join().unwrap();
+        let after = observe(hub);
+        assert_eq!(during, before);
+        assert_eq!((after.right_x, after.buttons), (-0.75, B));
     }
 }

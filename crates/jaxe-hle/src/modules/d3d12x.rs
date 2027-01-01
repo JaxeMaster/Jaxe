@@ -34,10 +34,14 @@ fn host_gpu_hung(what: &str) {
 
 /// A host GPU failure ends the run like a crash: reported to the crash log,
 /// then the process ends as the console ends a title.
-fn host_gpu_failed(what: &str) -> ! {
+pub(super) fn host_gpu_failed(what: &str) -> ! {
     use windows_sys::Win32::System::Threading::{GetCurrentProcess, TerminateProcess};
     super::gameinput::shutdown();
     jaxe_loader::log_crash(&format!("jaxe: host GPU failure: {what}"));
+    // A save handed over needs no card.
+    if !super::xgamesave::written_within(std::time::Duration::from_secs(2)) {
+        tracing::warn!("game save: still being written after 2 s, the one before it stays");
+    }
     const DXGI_ERROR_DEVICE_REMOVED: u32 = 0x887A_0005;
     // SAFETY: ends our own process.
     unsafe { TerminateProcess(GetCurrentProcess(), DXGI_ERROR_DEVICE_REMOVED) };

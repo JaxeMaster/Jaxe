@@ -26,6 +26,20 @@ class Regression(unittest.TestCase):
             self.assertEqual([a["status"] for a in steps["retry"]], ["failed", "passed"])
             self.assertIn("retry-2.log", (directory / "report.md").read_text())
 
+    def test_timeout_keeps_completed_steps_and_retries_with_a_longer_deadline(self):
+        with tempfile.TemporaryDirectory() as root:
+            directory = Path(root)
+            plan = {"first": [sys.executable, "-c", "pass"],
+                    "slow": [sys.executable, "-c", "import time; time.sleep(1.5)"]}
+            with self.assertRaises(ValueError):
+                run(directory, plan, "build", False, 0)
+            self.assertEqual(run(directory, plan, "build", False, 1), 1)
+            self.assertIn("timeout", (directory / "report.md").read_text())
+            self.assertEqual(run(directory, plan, "build", True, 10), 0)
+            steps = json.loads((directory / "results.json").read_text())["steps"]
+            self.assertEqual(len(steps["first"]), 1)
+            self.assertEqual([a["status"] for a in steps["slow"]], ["timeout", "passed"])
+
     def test_shader_report_rejects_empty_changed_and_missing_outputs(self):
         with tempfile.TemporaryDirectory() as root:
             a, b = Path(root) / "a", Path(root) / "b"

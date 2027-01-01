@@ -1056,7 +1056,9 @@ impl Wheel {
                 return Some(key);
             }
             self.now = None;
-            self.free_at = until + WHEEL_GAP_MS;
+            // A late poll sees the release itself: the next notch waits for
+            // a later poll, or it would merge into this press.
+            self.free_at = (until + WHEEL_GAP_MS).max(ms + 1);
         }
         if ms >= self.free_at
             && let Some(key) = self.queue.pop_front()
@@ -1210,7 +1212,7 @@ pub(super) fn mouse_or_wheel_held(
 /// Vehicle camera auto-center behavior while driving.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum AutoCenterMode {
-    /// Hold camera steady for 1.5s after mouse movement, then auto-center
+    /// Hold camera steady for the selected delay after mouse movement, then auto-center
     /// smoothly (PC behavior).
     #[default]
     Auto,
@@ -1231,7 +1233,7 @@ impl AutoCenterMode {
 
     pub(crate) fn display_label(self) -> &'static str {
         match self {
-            Self::Auto => "auto (1.5s)",
+            Self::Auto => "auto",
             Self::On => "on",
             Self::Off => "off",
         }
@@ -3103,6 +3105,20 @@ mod tests {
         assert!(m.stick[0] > 0.0);
         m.update_look([0, 0], start + dt * 17, dt, 0.135);
         assert_eq!(m.stick, [0.0; 2]);
+    }
+
+    #[test]
+    fn a_late_poll_keeps_two_wheel_notches_apart() {
+        let mut w = Wheel::default();
+        w.scroll(2 * WHEEL_DELTA);
+        assert_eq!(w.poll(0), Some(WHEEL_UP));
+        // The poll thread stalls past both the press and its gap.
+        let late = WHEEL_PULSE_MS + WHEEL_GAP_MS;
+        assert_eq!(w.poll(late), None);
+        assert_eq!(w.poll(late), None);
+        assert_eq!(w.poll(late + 1), Some(WHEEL_UP));
+        assert_eq!(w.poll(late + 1 + WHEEL_PULSE_MS), None);
+        assert!(!w.pending());
     }
 
     #[test]

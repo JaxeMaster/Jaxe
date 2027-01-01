@@ -80,6 +80,8 @@ pub fn pass(hash: u64) -> Option<&'static str> {
 pub(super) struct Rule {
     /// Scale RGB of the first render target only. None leaves the original instructions.
     pub gain: Option<u8>,
+    /// Weight the source samples of a streak, before they spread across the view.
+    pub focus: bool,
     pub jitter: bool,
     pub bloom: bool,
 }
@@ -87,12 +89,31 @@ pub(super) struct Rule {
 impl Rule {
     pub const NATIVE: Self = Self {
         gain: None,
+        focus: false,
         jitter: false,
         bloom: false,
     };
 }
 
+/// One selection for shader keys, translation and the final picture replacement.
+pub fn focused() -> bool {
+    static FOCUSED: OnceLock<bool> = OnceLock::new();
+    *FOCUSED.get_or_init(|| match std::env::var("JAXE_FOCUSED_FLARES").as_deref() {
+        Ok("0") => false,
+        Ok("1") => true,
+        // A direct launch defaults to Focused. Keep earlier scripts which
+        // explicitly select Soft or tune the individual glare passes working.
+        _ => {
+            std::env::var("JAXE_SOFT_BLOOM").as_deref() != Ok("1")
+                && ["JAXE_STARBURST", "JAXE_LENS_GHOSTS", "JAXE_MASKED_GLARE", "JAXE_UNMASKED_GLARE"]
+                    .iter()
+                    .all(|key| std::env::var(key).ok().and_then(|v| percent(&v)).is_none())
+        }
+    })
+}
+
 struct Options {
+    focused: bool,
     masked: u8,
     unmasked: u8,
     ghosts: u8,
@@ -108,11 +129,13 @@ impl Options {
     fn read() -> Self {
         let gain = |key| std::env::var(key).ok().and_then(|v| percent(&v));
         let on = |key| std::env::var(key).as_deref() == Ok("1");
-        let stars = gain("JAXE_STARBURST").unwrap_or(100);
+        let focused = focused();
+        let stars = gain("JAXE_STARBURST").unwrap_or(if focused { 65 } else { 100 });
         Self {
+            focused,
             masked: gain("JAXE_MASKED_GLARE").unwrap_or(stars),
             unmasked: gain("JAXE_UNMASKED_GLARE").unwrap_or(stars),
-            ghosts: gain("JAXE_LENS_GHOSTS").unwrap_or(100),
+            ghosts: gain("JAXE_LENS_GHOSTS").unwrap_or(if focused { 0 } else { 100 }),
             jitter: on("JAXE_GLARE_PRECISION"),
             bloom: on("JAXE_BLOOM_PRECISION"),
         }
@@ -126,8 +149,12 @@ impl Options {
                 rule.bloom = self.bloom;
                 100
             }
-            n if n.starts_with("PS_MaskedGlareBlurPass_") => self.masked,
+            n if n.starts_with("PS_MaskedGlareBlurPass_") => {
+                rule.focus = self.focused && self.masked != 0;
+                self.masked
+            }
             n if n.starts_with("PS_GlareBlurPass_") => {
+                rule.focus = self.focused && self.unmasked != 0;
                 rule.jitter = self.jitter;
                 self.unmasked
             }
@@ -148,6 +175,7 @@ pub(super) fn rule(hash: u64) -> Rule {
 #[test]
 fn separates_optical_families() {
     let opts = Options {
+        focused: false,
         masked: 60,
         unmasked: 80,
         ghosts: 0,
@@ -166,6 +194,7 @@ fn separates_optical_families() {
         get(0x691ab0d539b9f51e),
         Rule {
             gain: Some(80),
+            focus: false,
             jitter: true,
             bloom: false
         }
@@ -186,6 +215,13 @@ fn separates_optical_families() {
     );
     for hash in [0x4273011b11446435, 0x84cab312955c0693, 0xaa234683ca380edb] {
         assert_eq!(get(hash), Rule::NATIVE);
+    }
+    let focused = Options { focused: true, ..opts };
+    for name in ["PS_MaskedGlareBlurPass_0", "PS_GlareBlurPass_7"] {
+        assert!(focused.rule(name).focus);
+    }
+    for name in ["PS_FlareMask", "PS_corona", "PS_Composite", "PS_CalculateGhosts"] {
+        assert!(!focused.rule(name).focus);
     }
     assert_eq!(percent("100"), Some(100));
     assert_eq!(percent("101"), None);

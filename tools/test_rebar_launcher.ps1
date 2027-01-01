@@ -26,6 +26,8 @@ foreach ($mode in 'Auto','Staged','Off') {
 $map = @{}
 Set-UploadPolicy @{ DirectObjects='On'; DirectPieces='On'; UploadReserve='1024 MB' } $map
 if ($map.JAXE_OBJECT_DIRECT -ne 1 -or $map.JAXE_PIECES_DIRECT -ne 1 -or $map.JAXE_UPLOAD_RESERVE_MB -ne 1024) { throw 'Overrides' }
+Set-UploadPolicy @{ DirectPieces='Off' } $map
+if (!$map.ContainsKey('JAXE_PIECES_DIRECT') -or $map.JAXE_PIECES_DIRECT -ne 0) { throw 'Saved direct geometry opt-out' }
 foreach ($mode in 'Auto','Off','On') {
     $map = @{ JAXE_OBJECT_DIRECT=1 }
     Set-UploadPolicy @{ DirectObjects=$mode } $map

@@ -6,6 +6,16 @@
 
 use std::sync::OnceLock;
 
+/// Performance paths default to Auto. Keep invalid explicit values disabled.
+pub(crate) fn automatic(cell: &OnceLock<bool>, var: &str) -> bool {
+    *cell.get_or_init(|| {
+        let on = jaxe_core::config::frame_feature(var)
+            || std::env::var(var).is_ok_and(|s| s.trim().eq_ignore_ascii_case("auto"));
+        tracing::info!(on, "automatic GPU feature ({var})");
+        on
+    })
+}
+
 /// Independent experiments require an explicit opt-in. Read once per process.
 #[inline]
 pub(crate) fn trial(cell: &OnceLock<bool>, var: &str) -> bool {

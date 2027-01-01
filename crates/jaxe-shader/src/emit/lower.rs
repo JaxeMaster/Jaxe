@@ -71,6 +71,12 @@ pub(crate) struct Lowered {
     pub slot_views: Vec<(u8, u32)>,
     /// See [`super::HostShader::lds_meetings`].
     pub lds_meetings: [u32; 2],
+    /// For tests: cube samples whose `v_cube*` coordinates bypassed [`Lower::cube_direction`].
+    #[cfg(test)]
+    pub(super) direct_cube_coords_used: u32,
+    /// For tests: cube samples that emitted [`Lower::cube_direction`].
+    #[cfg(test)]
+    pub(super) cube_directions_emitted: u32,
     pub user_data: Vec<UserData>,
     pub samplers: Vec<[u32; 4]>,
     /// The wave size the shader requires of the host, if any.
@@ -91,6 +97,8 @@ pub(crate) struct Parts<'a> {
     /// Mesh: what the group id arrives multiplied by.
     pub mesh_stride: u32,
     pub unused_texcoords: &'static [u32],
+    /// Sorted registers of the textures to sample as arrays of cubes ([`Lower::array_kind`]).
+    pub cube_arrays: Vec<u32>,
 }
 
 enum Stop {
@@ -971,6 +979,30 @@ struct Lower<'a> {
     /// The queries of the sites with a candidate body, by site ordinal
     /// ([`rayquery::OpenQuery`]).
     ray_queries: HashMap<u32, rayquery::OpenQuery>,
+    /// Results of unguarded, unmodified `v_cube{id,sc,tc,ma}_f32` instructions
+    /// mapped to their source direction `(x, y, z)`.
+    cube_origins: HashMap<V, CubeOrigin>,
+    #[cfg(test)]
+    direct_cube_coords_used: u32,
+    #[cfg(test)]
+    cube_directions_emitted: u32,
+}
+
+#[derive(Clone, Copy)]
+enum CubeOrigin {
+    Id([V; 3]),
+    Sc([V; 3]),
+    Tc([V; 3]),
+    Ma([V; 3]),
+}
+
+fn parse_cube_bypass(raw: Option<&str>) -> bool {
+    !matches!(raw.map(str::trim), Some("0"))
+}
+
+fn cube_bypass_enabled() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| parse_cube_bypass(std::env::var("JAXE_CUBE_BYPASS").ok().as_deref()))
 }
 
 /// The round mode of 16-bit float results (MODE bits 3:2: 0 nearest even, 3 toward zero)
@@ -3917,13 +3949,14 @@ impl<'a> Lower<'a> {
         let (mut mesh_counts, mut alloc_region) = (None, HashSet::new());
         let mut mesh_emu = None;
         if let StageIo::Ms(ms) = &x.native.io {
-            if !super::emulate_mesh() && mesh_wave32() && !x.native.wave64 {
+            let as_compute = super::by_hash::mesh_as_compute(&x.native.code);
+            if !as_compute && mesh_wave32() && !x.native.wave64 {
                 s.wave_size = Some(32);
             }
             s.prims = x.prims.clone();
             // RET-B emits its own compute producer. It needs the original mesh
             // interface until mesh_prologue installs the relay, even on RDNA1.
-            if super::emulate_mesh() && !relay_b {
+            if as_compute && !relay_b {
                 // The group in whole console waves: the emulated compute
                 // program's threads are the host wave size's multiple.
                 let wave = if x.native.wave64 { 64 } else { 32 };
@@ -4248,6 +4281,11 @@ impl<'a> Lower<'a> {
             mode16: Some(0),
             mesh_emu,
             ray_queries: HashMap::new(),
+            cube_origins: HashMap::new(),
+            #[cfg(test)]
+            direct_cube_coords_used: 0,
+            #[cfg(test)]
+            cube_directions_emitted: 0,
         }
     }
 
@@ -5100,6 +5138,10 @@ impl<'a> Lower<'a> {
             half_views: std::mem::take(&mut self.half_views).into_iter().collect(),
             half_accesses: self.half_accesses,
             lds_meetings: self.lds_counts,
+            #[cfg(test)]
+            direct_cube_coords_used: self.direct_cube_coords_used,
+            #[cfg(test)]
+            cube_directions_emitted: self.cube_directions_emitted,
             constant_reads: self
                 .constant_reads
                 .iter()
@@ -6812,6 +6854,44 @@ impl<'a> Lower<'a> {
         let size = self.unary(6, part);
         let exact = self.s.m.cmp(c, pred::OEQ, size, at);
         self.s.m.select(c, exact, zero, r)
+    }
+
+    /// Weight the bright texel at the origin of a streak. Using the output
+    /// pixel instead would let an off-axis source shine through the center.
+    /// Radius is in image heights, including on ultrawide render targets.
+    fn streak_weight(&mut self, texture: V, u: V, v: V) -> V {
+        let c = self.cur;
+        let dims = self.s.m.named_struct("dx.types.Dimensions", vec![self.s.t.i32; 4]);
+        let level = self.s.m.i32(0);
+        let size = self.s.op(c, "getDimensions", Attr::ReadOnly, dims, 72, &[texture, level]);
+        let [w, h] = [0, 1].map(|i| {
+            let n = self.s.m.extract(c, size, i);
+            self.s.m.cast(c, Cast::UiToFp, n, self.s.t.f32)
+        });
+        let one = self.s.m.f32(1.0f32.to_bits());
+        let h = self.binary(35, h, one);
+        let aspect = self.s.m.bin(c, Bin::SDiv, w, h);
+        let half = self.s.m.f32(0.5f32.to_bits());
+        let x = self.s.m.bin(c, Bin::Sub, u, half);
+        let x = self.s.m.bin(c, Bin::Mul, x, aspect);
+        let y = self.s.m.bin(c, Bin::Sub, v, half);
+        let yy = self.s.m.bin(c, Bin::Mul, y, y);
+        let r2 = self.fmad(x, x, yy);
+
+        // Inverse smoothstep in squared radius. Keep a small central plateau
+        // and fade to exactly zero without a hard edge or a square root.
+        const INNER: f32 = 0.045 * 0.045;
+        const OUTER: f32 = 0.18 * 0.18;
+        let outer = self.s.m.f32(OUTER.to_bits());
+        let scale = self.s.m.f32((1.0 / (OUTER - INNER)).to_bits());
+        let t = self.s.m.bin(c, Bin::Sub, outer, r2);
+        let t = self.s.m.bin(c, Bin::Mul, t, scale);
+        let t = self.unary(7, t);
+        let tt = self.s.m.bin(c, Bin::Mul, t, t);
+        let minus_two = self.s.m.f32((-2.0f32).to_bits());
+        let three = self.s.m.f32(3.0f32.to_bits());
+        let slope = self.fmad(minus_two, t, three);
+        self.s.m.bin(c, Bin::Mul, tt, slope)
     }
 
     /// The three unmasked glare jitter sites identified by Delphinium 4076722e.
@@ -10892,7 +10972,7 @@ impl<'a> Lower<'a> {
                         1 => 2,
                         2 => 4,
                         4 => 6,
-                        5 => 7,
+                        5 if self.array_kind(&src) == 7 => 7,
                         _ => return Err("an image dimension (cube or MSAA)"),
                     };
                     ((kind | u, 0x409), Some(kind))
@@ -11398,6 +11478,18 @@ impl<'a> Lower<'a> {
                     && u.table_offset_dwords <= dword
             })
             .max_by_key(|u| u.table_offset_dwords)
+    }
+
+    /// The host's kind for the console's 2D array dimension: a 2D array (7), or an array of
+    /// cubes (9) where [`Parts::cube_arrays`] names the view's register.
+    fn array_kind(&self, src: &Source) -> u32 {
+        if self.x.cube_arrays.is_empty() {
+            return 7;
+        }
+        let cubes = self.used_kind(src).is_some_and(|u| {
+            u.kind == ResourceType::Srv && self.x.cube_arrays.binary_search(&u.lower_bound).is_ok()
+        });
+        if cubes { 9 } else { 7 }
     }
 
     /// AMD `amdxc64` (RX 9060 XT / 9070 / 9070 XT) crash fix (ported from GPL-3.0 code):
@@ -12606,6 +12698,20 @@ impl<'a> Lower<'a> {
                         self.s.m.bin(c, Bin::Mul, t, two)
                     }
                 };
+                if !v.clamp
+                    && v.omod == 0
+                    && guard.is_none()
+                    && v.dpp.is_none()
+                    && v.sdwa.is_none()
+                {
+                    let origin = match name {
+                        "v_cubeid_f32" => CubeOrigin::Id([x, y, z]),
+                        "v_cubesc_f32" => CubeOrigin::Sc([x, y, z]),
+                        "v_cubetc_f32" => CubeOrigin::Tc([x, y, z]),
+                        _ => CubeOrigin::Ma([x, y, z]),
+                    };
+                    self.cube_origins.insert(r, origin);
+                }
                 float(self, r)
             }
             "v_movrels_b32" | "v_movreld_b32" | "v_movrelsd_b32" => {
@@ -15272,9 +15378,14 @@ impl<'a> Lower<'a> {
                 (5, 3)
             }
             4 => (6, 2),
-            5 => (7, 3),
+            5 => {
+                let src = self.descriptors.get(&(site, false));
+                (src.map_or(7, |src| self.array_kind(src)), 3)
+            }
             _ => return Err("an image dimension (cube loads or MSAA)"),
         };
+        // Sampled by a direction: a cube, or one of an array.
+        let cube = matches!(kind, 5 | 9);
         // Address VGPRs in order.
         let mut regs = Vec::new();
         for a in addr {
@@ -15540,6 +15651,8 @@ impl<'a> Lower<'a> {
         // The results to take the channels from: one, or one per sampler a branch chooses
         // between, with the number of the chosen one (`chosen_samplers`).
         let mut chosen = None;
+        let mut feedback=None;
+        let mut streak_weight = None;
         let rs = if sample {
             let ss = self
                 .descriptors
@@ -15571,7 +15684,7 @@ impl<'a> Lower<'a> {
             // gradients (x then y) come before the coordinates.
             let spatial = coords - usize::from(kind == 6 || kind == 7);
             // A cube's gradients are the two of its face coordinates.
-            let grads = if kind == 5 { 2 } else { spatial };
+            let grads = if cube { 2 } else { spatial };
             let deriv_regs = if op == 63 {
                 if *a16 { grads.div_ceil(2) } else { grads }
             } else {
@@ -15587,12 +15700,14 @@ impl<'a> Lower<'a> {
                     l.as_float(x)
                 }
             };
-            if kind == 5 && (*unorm || op == 81) {
+            if cube && (*unorm || op == 81) {
                 return Err("a cube sample with texel coordinates or a level query");
             }
             // The coordinates the host's sampler takes, of the coordinate VGPRs' values `raw`
             // (from `coord_base`): the f16 halves under a16, a cube's direction, texel
             // coordinates divided by the size of level 0.
+            let compute_quad_sample =
+                matches!(op, 60 | 61) && self.s.threads.is_some() && self.s.mesh.is_none();
             let make_coords = |l: &mut Self, raw: &[V]| -> Vec<V> {
                 let mut cs = vec![fu; 4];
                 for (k, slot) in cs.iter_mut().enumerate().take(coords) {
@@ -15605,7 +15720,21 @@ impl<'a> Lower<'a> {
                     }
                     *slot = to_float(l, x);
                 }
-                if kind == 5 {
+                if kind == 9 {
+                    // The layer is the face plus 8 times the cube.
+                    let (i32t, f32t) = (l.s.t.i32, l.s.t.f32);
+                    let (three, seven) = (l.s.m.i32(3), l.s.m.i32(7));
+                    let layer = l.s.m.cast(c, Cast::FpToUi, cs[2], i32t);
+                    let face = l.s.m.bin(c, Bin::And, layer, seven);
+                    let nth = l.s.m.bin(c, Bin::LShr, layer, three);
+                    cs[2] = l.s.m.cast(c, Cast::UiToFp, face, f32t);
+                    cs[3] = l.s.m.cast(c, Cast::UiToFp, nth, f32t);
+                }
+                if cube
+                    && (compute_quad_sample
+                        || !cube_bypass_enabled()
+                        || !l.try_direct_cube_coords(&mut cs))
+                {
                     let dir = l.cube_direction(cs[0], cs[1], cs[2]);
                     cs[..3].copy_from_slice(&dir);
                 }
@@ -15658,7 +15787,7 @@ impl<'a> Lower<'a> {
                 }
                 return Ok(());
             }
-            let offsets = if kind == 5 {
+            let offsets = if cube {
                 0
             } else {
                 (coords - usize::from(kind == 6 || kind == 7)).min(3)
@@ -15753,7 +15882,7 @@ impl<'a> Lower<'a> {
                     let [c0, c1, c2] = lanes.map(|raw| make_coords(self, &raw));
                     let scale = bias.map(|b| self.unary(21, b)); // 2^bias (Exp is base 2)
                     let mut g = vec![fu; 6];
-                    for k in 0..if kind == 5 { 3 } else { spatial } {
+                    for k in 0..if cube { 3 } else { spatial } {
                         let mut dx = self.s.m.bin(c, Bin::Sub, c1[k], c0[k]);
                         let mut dy = self.s.m.bin(c, Bin::Sub, c2[k], c0[k]);
                         if let Some(s) = scale {
@@ -15792,7 +15921,7 @@ impl<'a> Lower<'a> {
                         Some(("sampleLevel.f32", 62))
                     }
                 }
-                63 if kind == 5 => {
+                63 if cube => {
                     // A cube with explicit gradients: the host wants them
                     // as changes of the direction, the console gives the
                     // changes of the face coordinates (the face is one
@@ -15967,6 +16096,24 @@ impl<'a> Lower<'a> {
                             &args,
                         ));
                     }
+                    // A mask is an integer texture load. Only the streak
+                    // programs' 2D color samples carry source radiance.
+                    if kind == 2 && matches!(opcode, 60..=63)
+                        && super::by_hash::current_lowering().optics.focus
+                    {
+                        streak_weight = Some(self.streak_weight(h, cs[0], cs[1]));
+                    }
+                    if opcode==62 && self.s.pixel && kind==2 && !uav && guard.is_none()
+                        && !offset_word && chosen.is_none() && op==62
+                        && let Some(&(_,index))=self.s.feedback_indices.as_ref()
+                            .and_then(|v|v.iter().find(|(handle,_)|*handle==h))
+                    {
+                        let lod = *args.last().unwrap();
+                        super::sampler_feedback::count(&mut self.s, c, index, lod);
+                        if let Some(target) = super::sampler_feedback::at(inst.machine.offset) {
+                            feedback = Some((target, index, sh, [cs[0], cs[1], fu, fu], lod));
+                        }
+                    }
                     rs
                 }
                 None => Vec::new(),
@@ -16034,6 +16181,10 @@ impl<'a> Lower<'a> {
                     x
                 }
             };
+            let x = match streak_weight {
+                Some(weight) if ch < 3 => self.s.m.bin(c, Bin::Mul, x, weight),
+                _ => x,
+            };
             xs.push(if *d16 {
                 // shortcut: d16 results are taken as floats, rounded to nearest even by
                 // the memory unit (not by MODE, untested); integer formats would keep 16 bits.
@@ -16060,6 +16211,9 @@ impl<'a> Lower<'a> {
         }
         for (k, x) in xs.into_iter().enumerate() {
             self.write(inst, Reg::V(reg + k as u8), x, guard);
+        }
+        if let Some((target,index,sh,uv,lod))=feedback {
+            self.cur=super::sampler_feedback::write_if_target(&mut self.s,c,target,index,h,sh,uv,lod);
         }
         Ok(())
     }
@@ -16143,13 +16297,77 @@ impl<'a> Lower<'a> {
         saw_int
     }
 
+    fn match_cube_coord(&self, coord: V, expect_sc: bool) -> Option<([V; 3], [V; 3])> {
+        let (m0, m1, add) = self.s.m.match_fmad_or_add_mul(coord)?;
+        if self.s.m.float_bits(add) != Some(1.5f32.to_bits()) {
+            return None;
+        }
+        for (cand_c, cand_rcp) in [(m0, m1), (m1, m0)] {
+            let c_origin = self
+                .cube_origins
+                .get(&self.s.m.strip_bitcasts(cand_c))
+                .copied();
+            let dir_c = match (expect_sc, c_origin) {
+                (true, Some(CubeOrigin::Sc(dir))) => dir,
+                (false, Some(CubeOrigin::Tc(dir))) => dir,
+                _ => continue,
+            };
+            let Some(ma_v) = self.s.m.match_rcp_abs(cand_rcp) else {
+                continue;
+            };
+            let Some(CubeOrigin::Ma(dir_ma)) = self
+                .cube_origins
+                .get(&self.s.m.strip_bitcasts(ma_v))
+                .copied()
+            else {
+                continue;
+            };
+            return Some((dir_c, dir_ma));
+        }
+        None
+    }
+
+    /// Bypass [`Self::cube_direction`] when a cube sample's face coordinates
+    /// were computed directly by `v_cube{id,sc,tc,ma}_f32` -> `rcp(|ma|)` ->
+    /// `fmad(..., 1.5)` from the same direction.
+    fn try_direct_cube_coords(&mut self, cs: &mut [V]) -> bool {
+        let Some(CubeOrigin::Id(dir_id)) = self
+            .cube_origins
+            .get(&self.s.m.strip_bitcasts(cs[2]))
+            .copied()
+        else {
+            return false;
+        };
+        let Some((dir_sc, dir_ma_s)) = self.match_cube_coord(cs[0], true) else {
+            return false;
+        };
+        let Some((dir_tc, dir_ma_t)) = self.match_cube_coord(cs[1], false) else {
+            return false;
+        };
+        let same_dir =
+            |other: [V; 3]| (0..3).all(|k| self.s.m.same_float_expr(dir_id[k], other[k], 3));
+        if !same_dir(dir_sc) || !same_dir(dir_tc) || !same_dir(dir_ma_s) || !same_dir(dir_ma_t) {
+            return false;
+        }
+        cs[..3].copy_from_slice(&dir_id);
+        crate::DIRECT_CUBE_BYPASS_HITS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        #[cfg(test)]
+        {
+            self.direct_cube_coords_used += 1;
+        }
+        true
+    }
+
     /// The direction a cube sample's face coordinates stand for: the
     /// console takes s and t in [1, 2] (`v_cubesc`/`v_cubetc` over
     /// `|v_cubema|`, plus 1.5) and the face id (`v_cubeid`), which the
     /// host's cube sampling turns back into the same texel.
-    // shortcut: the view is taken as a cube, not a cube array (whose face
-    // operand adds 8 × the slice).
     fn cube_direction(&mut self, s: V, t: V, face: V) -> [V; 3] {
+        crate::CUBE_DIRECTION_FALLBACK_HITS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        #[cfg(test)]
+        {
+            self.cube_directions_emitted += 1;
+        }
         let c = self.cur;
         let k = |l: &mut Self, v: f32| l.s.m.f32(v.to_bits());
         let (two, three) = (k(self, 2.0), k(self, 3.0));
@@ -16856,10 +17074,27 @@ impl<'a> Lower<'a> {
             if !(self.s.pixel && (e.done || before_done())) {
                 return Err("a conditional export");
             }
-            let t = self.s.m.bool(true);
-            let kill = self.s.m.bin(c, Bin::Xor, g, t);
-            self.s
-                .op(c, "discard", Attr::NoUnwind, self.s.t.void, 82, &[kill]);
+            if super::WAXMAN.get() == Some(super::Waxman::Depth) {
+                // All color exports share the same live mask. Write depth once.
+                if e.done {
+                    let pos = self.s.inputs.iter().position(|el| el.kind == 3 && el.cols >= 3)
+                        .ok_or("missing pixel position")?;
+                    let Val::I32(bits) = self.load_input(pos, 2) else {
+                        return Err("unsupported pixel position");
+                    };
+                    let depth = self.as_float(bits);
+                    let zero = self.s.m.f32(0);
+                    let value = self.s.m.select(c, g, depth, zero);
+                    let id = self.s.outputs.iter().position(|el| el.kind == 17)
+                        .ok_or("missing cutout depth")?;
+                    let args = [self.s.m.i32(id as u32), self.s.m.i32(0), self.s.m.i8(0), value];
+                    self.s.op(c, "storeOutput.f32", Attr::NoUnwind, self.s.t.void, 5, &args);
+                }
+            } else {
+                let t = self.s.m.bool(true);
+                let kill = self.s.m.bin(c, Bin::Xor, g, t);
+                self.s.op(c, "discard", Attr::NoUnwind, self.s.t.void, 82, &[kill]);
+            }
         }
         if mesh && e.target == Target::Primitive {
             if self.mesh_emu.is_some() {
@@ -18449,10 +18684,110 @@ mod int_image_load_tests {
             prims: Vec::new(),
             mesh_stride: 0,
             unused_texcoords: &[],
+            cube_arrays: Vec::new(),
         });
         super::TEST_HOST_AMD.set(was_amd);
         super::TEST_HOST_WAVE32.set(was_wave32);
         lowered.expect("lower").dxil
+    }
+
+    #[test]
+    fn instrumented_sample_matches_the_heap_and_leaves_normal_translation_unchanged() {
+        use super::super::sampler_feedback::{with_site,SamplerFeedback};
+        use crate::native::RootType;
+        let words = [
+            0xBE81_0380u32, // s_mov_b32 s1, 0
+            0xF40C_0000,
+            0xFA00_0000, // s_load_dwordx8 s[0:7], s[0:1], null
+            0xBE88_0380, // s_mov_b32 s8, 0
+            0xBE89_0380, // s_mov_b32 s9, 0
+            0xBE8A_0380, // s_mov_b32 s10, 0
+            0xBE8B_0380, // s_mov_b32 s11, 0
+            0x7E00_02F0, // v_mov_b32 v0, 0.5 (comparison reference)
+            0x7E02_02F0, // v_mov_b32 v1, 0.5 (u)
+            0x7E04_02F0, // v_mov_b32 v2, 0.5 (v)
+            0xBF8C_0070, // s_waitcnt vmcnt(0) lgkmcnt(0)
+            0xF080_0108,
+            0x0040_0301, // image_sample v3, v[1:2], s[0:7], s[8:11]
+            0xF0A0_0108,
+            0x0040_0400, // image_sample_c v4, v[0:2], s[0:7], s[8:11]
+            0xF0BC_0108,
+            0x0040_0500, // image_sample_c_lz v5, v[0:2], s[0:7], s[8:11]
+            0xF09C_0108,
+            0x0040_0601, // image_sample_lz v6, v[1:2], s[0:7], s[8:11]
+            0xBF8C_3F70, // s_waitcnt vmcnt(0)
+            0xF800_180F,
+            0x0605_0403, // exp mrt0, v3, v4, v5, v6 done vm
+            0xBF81_0000,
+        ];
+        let native = NativeProgram {
+            stage: HwStage::Ps,
+            wave64: false,
+            vgprs: 7,
+            layout: vec![crate::native::RootParam {
+                root: RootType::Table,
+                table_offset_dwords: 0,
+                sgprs: 1,
+                base_register: 0,
+                user_data: 0,
+                slot: 0,
+            }],
+            used: vec![crate::native::UsedResource {
+                kind: crate::native::ResourceType::Srv,
+                root: RootType::Table,
+                table_offset_dwords: 0,
+                lower_bound: 0,
+                stride: 0,
+                dwords: 8,
+                user_data: 0,
+                slot: 0,
+            }],
+            io: StageIo::Ps {
+                inputs: vec![],
+                input_addr: 0,
+                db_shader_control: 0,
+                cb_shader_mask: 15,
+                patches: vec![],
+            },
+            code: words.iter().flat_map(|w| w.to_le_bytes()).collect(),
+        };
+        let p = ir::build(&native.code, native.wave64, native.vgprs).expect("ir::build");
+        let st = structure::structure(&p).expect("structure");
+        let res =
+            resource::track(&p, &native.layout, native.stage, Some(&st)).expect("resource::track");
+        let stage_io = io::raise(&p, &native).expect("io::raise");
+        let target = super::SigElement {
+            name: "SV_Target".into(),
+            index: 0,
+            kind: 16,
+            comp: 9,
+            interp: 0,
+            row: Some(0),
+            col: 0,
+            cols: 4,
+            usage: 15,
+            half: false,
+        };
+        let site=p.blocks.iter().flat_map(|b|&b.insts).find(|i|i.name()=="image_sample_lz").unwrap().machine.offset;
+        let request=SamplerFeedback{instruction:site,texture_descriptor:42,descriptor:123};
+        let run=||super::lower(&super::Parts{
+            native:&native,p:&p,st:&st,io:&stage_io,res:&res,inputs:vec![],outputs:vec![target.clone()],
+            prims:vec![],mesh_stride:0,unused_texcoords:&[],cube_arrays:Vec::new(),
+        });
+        let normal=run().unwrap().dxil;
+        let counters = super::super::sampler_feedback::with_counters(123, run).unwrap().dxil;
+        assert_ne!(normal, counters);
+        let probe=with_site(request,run).unwrap().dxil;
+        assert_ne!(normal,probe);
+        assert!(with_site(SamplerFeedback{instruction:usize::MAX,..request},run).is_err());
+        assert!(with_site(SamplerFeedback{descriptor:42,..request},run).is_err());
+        assert_eq!(normal,run().unwrap().dxil);
+        #[cfg(windows)]
+        if let Some(path)=super::super::validator::Validator::default_path(){
+            let mut validator = super::super::validator::Validator::load(Some(&path)).unwrap();
+            validator.validate(&mut probe.clone()).unwrap();
+            validator.validate(&mut counters.clone()).unwrap();
+        }
     }
 
     #[test]
@@ -18587,6 +18922,7 @@ mod int_image_load_tests {
             prims: Vec::new(),
             mesh_stride: 0,
             unused_texcoords: &[],
+            cube_arrays: Vec::new(),
         })
         .expect("lower");
         lowered.dxil
@@ -18902,6 +19238,7 @@ mod int_image_load_tests {
             prims: Vec::new(),
             mesh_stride: 0,
             unused_texcoords: &[],
+            cube_arrays: Vec::new(),
         };
         super::super::shader::HEAP_HANDLES.take();
         super::super::TEST_NONUNIFORM_HELPER.set(Some(switch));
@@ -19072,4 +19409,227 @@ fn auto_wave32(wave64: bool, group: u32) -> bool {
         && host_runs_wave64()
         && super::host_is_amd()
         && *ON.get_or_init(|| std::env::var("JAXE_AUTO_WAVE").as_deref() != Ok("0"))
+}
+
+#[cfg(test)]
+mod direct_cube_coord_tests {
+    use super::{Lowered, Parts, lower, parse_cube_bypass};
+    use crate::native::{
+        ComputeIo, HwStage, NativeProgram, ResourceType, RootParam, RootType, StageIo, UsedResource,
+    };
+    use crate::{io, ir, resource, structure};
+
+    const fn vop1(op: u16, vdst: u8, src0: u16) -> u32 {
+        0x7E00_0000 | (vdst as u32) << 17 | (op as u32) << 9 | (src0 as u32 & 0x1FF)
+    }
+
+    const fn vop3(op: u16, vdst: u8, src0: u16, src1: u16, src2: u16) -> [u32; 2] {
+        [
+            0x35 << 26 | (op as u32 & 0x3FF) << 16 | vdst as u32,
+            (src2 as u32 & 0x1FF) << 18 | (src1 as u32 & 0x1FF) << 9 | (src0 as u32 & 0x1FF),
+        ]
+    }
+
+    const SAMPLE_LZ_CUBE: [u32; 2] = [0xF09C_0118, 0x0082_0405];
+    const SAMPLE_CUBE: [u32; 2] = [0xF080_0118, 0x0082_0405];
+    const SAMPLE_LZ_ARRAY: [u32; 2] = [0xF09C_0128, 0x0082_0405];
+
+    #[derive(Clone, Copy)]
+    enum ScX {
+        Same,
+        OtherFloat,
+        IntegerSum,
+    }
+
+    fn run_cube_shader(
+        sample: [u32; 2],
+        mul_add_op: u16,
+        addend_bits: u32,
+        source: ScX,
+    ) -> Lowered {
+        run_with_cube_arrays(sample, mul_add_op, addend_bits, source, Vec::new())
+    }
+
+    fn run_with_cube_arrays(
+        sample: [u32; 2],
+        mul_add_op: u16,
+        addend_bits: u32,
+        source: ScX,
+        cube_arrays: Vec<u32>,
+    ) -> Lowered {
+        let root = |user_data, slot| RootParam {
+            root: RootType::Table,
+            table_offset_dwords: 0,
+            sgprs: 1,
+            base_register: 0,
+            user_data,
+            slot,
+        };
+        let range = |kind, table_offset_dwords, dwords, user_data, slot| UsedResource {
+            kind,
+            root: RootType::Table,
+            table_offset_dwords,
+            lower_bound: 0,
+            stride: 0,
+            dwords,
+            user_data,
+            slot,
+        };
+        let sc_x = if matches!(source, ScX::Same) {
+            256 + 2
+        } else {
+            256 + 13
+        };
+        let rcp_abs_v10 = [
+            (0x35u32 << 26) | (0x1AAu32 << 16) | (1u32 << 8) | 11u32,
+            256 + 10,
+        ];
+        let mut words = vec![
+            0xBE84_0300u32, // s_mov_b32 s4, s0
+            0xBE85_0380,    // s_mov_b32 s5, 0
+            0xBE86_0301,    // s_mov_b32 s6, s1
+            0xBE87_0380,    // s_mov_b32 s7, 0
+            0xF40C_0202,
+            0xFA00_0000, // s_load_dwordx8 s[8:15], s[4:5], 0
+            0xF408_0403,
+            0xFA00_0000, // s_load_dwordx4 s[16:19], s[6:7], 0
+            0xF408_0502,
+            0xFA00_0040, // s_load_dwordx4 s[20:23], s[4:5], 64
+            vop1(0x001, 12, 255),
+            addend_bits,         // v_mov_b32 v12, addend
+            vop1(0x006, 1, 256), // v_cvt_f32_u32 v1, v0
+        ];
+        words.extend(vop3(0x103, 2, 256 + 1, 256 + 12, 0)); // v_add_f32 v2, v1, v12
+        words.extend(vop3(0x108, 3, 256 + 1, 256 + 12, 0)); // v_mul_f32 v3, v1, v12
+        if matches!(source, ScX::IntegerSum) {
+            // Same operands as v2 but v_add_nc_u32 adds their integer bit patterns.
+            words.push(0x4A1A_1901); // v_add_nc_u32 v13, v1, v12
+        } else {
+            words.extend(vop3(0x103, 13, 256 + 2, 256 + 12, 0)); // v_add_f32 v13, v2, v12
+        }
+        words.extend(vop3(0x144, 7, 258, 257, 259)); // v_cubeid_f32 v7, v2, v1, v3
+        words.extend(vop3(0x145, 8, sc_x, 257, 259)); // v_cubesc_f32 v8, sc_x, v1, v3
+        words.extend(vop3(0x146, 9, 258, 257, 259)); // v_cubetc_f32 v9, v2, v1, v3
+        words.extend(vop3(0x147, 10, 258, 257, 259)); // v_cubema_f32 v10, v2, v1, v3
+        words.extend(rcp_abs_v10); // v_rcp_f32_e64 v11, |v10|
+        words.extend(vop3(mul_add_op, 5, 256 + 8, 256 + 11, 256 + 12)); // v5 = s
+        words.extend(vop3(mul_add_op, 6, 256 + 9, 256 + 11, 256 + 12)); // v6 = t
+        words.extend(sample);
+        words.extend([
+            0xE070_0000,
+            0x8005_0400, // buffer_store_dword v4, off, s[20:23], 0
+            0xBF81_0000, // s_endpgm
+        ]);
+        let native = NativeProgram {
+            stage: HwStage::Cs,
+            wave64: false,
+            vgprs: 16,
+            layout: vec![root(0, 0), root(1, 1)],
+            used: vec![
+                range(ResourceType::Srv, 0, 8, 0, 0),
+                range(ResourceType::Sampler, 0, 4, 1, 1),
+                range(ResourceType::Uav, 16, 4, 0, 0),
+            ],
+            io: StageIo::Cs(ComputeIo {
+                rsrc2: 2 << 1,
+                threads: [16, 1, 1],
+            }),
+            code: words.iter().flat_map(|w| w.to_le_bytes()).collect(),
+        };
+        let p = ir::build(&native.code, native.wave64, native.vgprs).expect("ir::build");
+        let st = structure::structure(&p).expect("structure");
+        let res =
+            resource::track(&p, &native.layout, native.stage, Some(&st)).expect("resource::track");
+        let stage_io = io::raise(&p, &native).expect("io::raise");
+        #[allow(unused_mut)]
+        let mut lowered = lower(&Parts {
+            native: &native,
+            p: &p,
+            st: &st,
+            io: &stage_io,
+            res: &res,
+            inputs: Vec::new(),
+            outputs: Vec::new(),
+            prims: Vec::new(),
+            mesh_stride: 0,
+            unused_texcoords: &[],
+            cube_arrays,
+        })
+        .expect("cube shader lowers");
+        #[cfg(windows)]
+        if let Ok(mut v) = crate::emit::validator::Validator::load(
+            crate::emit::validator::Validator::default_path().as_deref(),
+        ) {
+            v.validate(&mut lowered.dxil)
+                .expect("DXIL validation failed");
+        }
+        lowered
+    }
+
+    /// One console dimension samples 2D arrays and arrays of cubes: the declaration decides.
+    #[test]
+    fn a_declared_cube_array_is_sampled_by_direction() {
+        let run = |cubes| {
+            run_with_cube_arrays(SAMPLE_LZ_ARRAY, 0x14B, 1.5f32.to_bits(), ScX::Same, cubes)
+        };
+        let array = run(vec![]);
+        assert_eq!(array.cube_directions_emitted, 0);
+        assert_eq!(run(vec![0]).cube_directions_emitted, 1);
+        // An array of cubes at another register leaves this one a 2D array.
+        assert!(run(vec![1]).dxil == array.dxil);
+    }
+
+    #[test]
+    fn cube_bypass_env_parsing() {
+        assert!(parse_cube_bypass(None));
+        assert!(parse_cube_bypass(Some("1")));
+        assert!(parse_cube_bypass(Some("on")));
+        assert!(!parse_cube_bypass(Some("0")));
+        assert!(!parse_cube_bypass(Some(" 0 ")));
+    }
+
+    #[test]
+    fn direct_v_cube_fma_bypasses_cube_direction() {
+        let l = run_cube_shader(SAMPLE_LZ_CUBE, 0x14B, 1.5f32.to_bits(), ScX::Same);
+        assert_eq!(l.direct_cube_coords_used, 1);
+        assert_eq!(l.cube_directions_emitted, 0);
+    }
+
+    #[test]
+    fn direct_v_cube_mad_legacy_bypasses_cube_direction() {
+        let l = run_cube_shader(SAMPLE_LZ_CUBE, 0x140, 1.5f32.to_bits(), ScX::Same);
+        assert_eq!(l.direct_cube_coords_used, 1);
+        assert_eq!(l.cube_directions_emitted, 0);
+    }
+
+    #[test]
+    fn perturbed_addend_falls_back_to_cube_direction() {
+        let l = run_cube_shader(SAMPLE_LZ_CUBE, 0x14B, 2.0f32.to_bits(), ScX::Same);
+        assert_eq!(l.direct_cube_coords_used, 0);
+        assert_eq!(l.cube_directions_emitted, 1);
+    }
+
+    #[test]
+    fn mismatched_direction_operands_fall_back_to_cube_direction() {
+        let l = run_cube_shader(SAMPLE_LZ_CUBE, 0x14B, 1.5f32.to_bits(), ScX::OtherFloat);
+        assert_eq!(l.direct_cube_coords_used, 0);
+        assert_eq!(l.cube_directions_emitted, 1);
+    }
+
+    #[test]
+    fn integer_sum_in_one_cube_axis_keeps_reconstruction() {
+        let control = run_cube_shader(SAMPLE_LZ_CUBE, 0x14B, 1.5f32.to_bits(), ScX::Same);
+        let mixed = run_cube_shader(SAMPLE_LZ_CUBE, 0x14B, 1.5f32.to_bits(), ScX::IntegerSum);
+        assert_eq!(control.direct_cube_coords_used, 1);
+        assert_eq!(mixed.direct_cube_coords_used, 0);
+        assert_eq!(mixed.cube_directions_emitted, 1);
+        assert!(mixed.dxil != control.dxil);
+    }
+
+    #[test]
+    fn compute_quad_sample_keeps_cube_direction_scale() {
+        let l = run_cube_shader(SAMPLE_CUBE, 0x14B, 1.5f32.to_bits(), ScX::Same);
+        assert_eq!(l.direct_cube_coords_used, 0);
+        assert_eq!(l.cube_directions_emitted, 4);
+    }
 }

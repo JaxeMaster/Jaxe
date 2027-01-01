@@ -1,6 +1,6 @@
-# Started hidden by the launcher's Run benchmark: waits for the drive bench's done file, closes the game,
-# then scores the lap window of the newest logs\perf-*.csv and writes result.txt beside tp-log.txt.
-param([Parameter(Mandatory)][string]$Dir, [string]$Root, [int]$MaxMin = 25, [switch]$Quiet)
+# Only the launcher supplies a child identity. Offline scoring never touches a process.
+param([Parameter(Mandatory)][string]$Dir, [string]$Root, [int]$MaxMin = 25, [switch]$Quiet,
+    [int]$GameId, [long]$GameStartTicks, [string]$GamePath)
 if (-not $Root) { $Root = Split-Path -Parent $MyInvocation.MyCommand.Path }
 # Compare complete, death-free laps only. Reading the trial from this run's
 # directory prevents a failed or unrelated benchmark from changing the choice.
@@ -26,20 +26,48 @@ function Save-CpuTrial($Dir, $Root, $Fps, $Low) {
 }
 
 $done = Join-Path $Dir 'done.txt'
-$until = (Get-Date).AddMinutes($MaxMin)
-while (-not (Test-Path -LiteralPath $done) -and (Get-Date) -lt $until) {
-    Start-Sleep 2
-    if (-not (Get-Process jaxe, jaxe-rx6000 -ErrorAction SilentlyContinue) -and (Get-Date) -gt $until.AddMinutes(-$MaxMin + 1)) { break }
+$logs = Join-Path $Root 'logs'
+$failure = $null
+$csv = $null
+if ((Split-Path -Leaf $Dir) -notmatch '^bench-([0-9]{8}-[0-9]{6}-[a-fA-F0-9]{32})$') {
+    $failure = 'Missing benchmark run ID.'
+} else {
+    $csvPath = Join-Path $logs "perf-$($Matches[1]).csv"
 }
-Start-Sleep 2
-Get-Process jaxe, jaxe-rx6000 -ErrorAction SilentlyContinue | Stop-Process -Force
+if (!$failure -and ($PSBoundParameters.ContainsKey('GameId') -or $GameStartTicks -or $GamePath)) {
+    $game = $null
+    try {
+        if ($GameId -le 0 -or $GameStartTicks -le 0 -or
+            $GamePath -notin @((Join-Path $Root 'bin\jaxe.exe'), (Join-Path $Root 'bin\jaxe-rx6000.exe'))) {
+            throw 'Invalid benchmark child identity.'
+        }
+        $game = Get-Process -Id $GameId -ErrorAction Stop
+        # Pin the handle before checking identity and keep it through termination.
+        # Looking up the PID again could target a different process after exit.
+        if (!$game -or !$game.Handle -or $game.HasExited -or $game.Id -ne $GameId -or
+            $game.StartTime.ToUniversalTime().Ticks -ne $GameStartTicks -or $game.Path -ne $GamePath) {
+            throw 'Benchmark child unavailable or changed.'
+        }
+        $until = (Get-Date).AddMinutes($MaxMin)
+        while (!(Test-Path -LiteralPath $done) -and !$game.HasExited -and (Get-Date) -lt $until) {
+            Start-Sleep 2
+        }
+        if (!$game.HasExited) { Start-Sleep 2 }
+        if (!$game.HasExited) { $game.Kill() }
+        if (!(Test-Path -LiteralPath $done)) { $failure = 'Benchmark ended without a completion marker.' }
+    } catch {
+        $failure = 'Could not verify or close the benchmark child.'
+    } finally {
+        if ($game) { $game.Dispose() }
+    }
+}
+if (!$failure) { $csv = Get-Item -LiteralPath $csvPath -ErrorAction SilentlyContinue }
 
 $tp = Join-Path $Dir 'tp-log.txt'
 $lines = if (Test-Path -LiteralPath $tp) { Get-Content -LiteralPath $tp } else { @() }
 $start = $lines | Where-Object { $_ -match 'lap 1 start(ed)? unix=([\d.]+)' } | Select-Object -First 1 | ForEach-Object { [double]([regex]::Match($_, 'unix=([\d.]+)').Groups[1].Value) }
 $end = $lines | Where-Object { $_ -match '(finished|stopped|failed).*unix=([\d.]+)' } | Select-Object -Last 1 | ForEach-Object { [double]([regex]::Match($_, 'unix=([\d.]+)').Groups[1].Value) }
 $deaths = @($lines | Where-Object { $_ -match 'DEATH/RESPAWN' }).Count
-$csv = Get-ChildItem (Join-Path $Root 'logs') -Filter 'perf-*.csv' -ErrorAction SilentlyContinue | Sort-Object LastWriteTime | Select-Object -Last 1
 
 $out = @()
 $camera = @($lines | Where-Object { $_ -match 'viewport check (pass|invalid) ' })
@@ -59,13 +87,17 @@ if ($timedOut) {
 elseif (!$validView) { $out += 'Unscored drive. The camera check failed or was missing.' }
 if ($camera.Count) { $out += $camera[-1] }
 if ($timedOut) { $out += 'See tp-log.txt and the run log for loading details.' }
-elseif (-not $csv) { $out += 'No perf log (logs\perf-*.csv): the exe was built without the bench feature.' }
-elseif ($detached -and !$validView) { $out += 'Discard this lap and check tp-log.txt.' }
+elseif ($failure) { $out += "Unscored drive. $failure" }
+elseif (!$csv -or $csv.PSIsContainer) { $out += 'Unscored drive. No matching performance log. Check that the engine supports benchmark logging.' }
+elseif (!$validView) { $out += 'Discard this lap and check tp-log.txt.' }
 elseif (-not $start) { $out += "The fly never started (see $tp and the run log)." }
 else {
     if (-not $end) { $end = [double]::MaxValue }
-    $rows = @(Import-Csv -LiteralPath $csv.FullName | Where-Object { $t = [double]$_.unix_ms / 1000; $t -ge ($start + 5) -and $t -le $end -and [double]$_.fps -gt 0 })
-    if ($rows.Count -lt 10) { $out += "Too few perf rows in the lap window ($($rows.Count))." }
+    $lapRows = @(Import-Csv -LiteralPath $csv.FullName | Where-Object { $t = [double]$_.unix_ms / 1000; $t -ge $start -and $t -le $end })
+    $rows = @($lapRows | Where-Object { [double]$_.unix_ms / 1000 -ge ($start + 5) -and [double]$_.fps -gt 0 })
+    $badFocus = @($lapRows | Where-Object { $_.window_foreground -ne '1' }).Count
+    if ($badFocus) { $out += "Unscored drive. Game window focus lost or unverified in $badFocus of $($lapRows.Count) samples." }
+    elseif ($rows.Count -lt 10) { $out += "Too few perf rows in the lap window ($($rows.Count))." }
     else {
         $fps = @($rows | ForEach-Object { [double]$_.fps } | Sort-Object)
         $p99 = @($rows | ForEach-Object { [double]$_.present_p99_ms } | Sort-Object)
@@ -94,7 +126,7 @@ else {
         }
     }
 }
-if (!$timedOut) { $out += "perf log: $($csv.FullName)" }
+if (!$timedOut -and $csv) { $out += "perf log: $($csv.FullName)" }
 $out | Set-Content -LiteralPath (Join-Path $Dir 'result.txt') -Encoding UTF8
 if (-not $Quiet) {
     Add-Type -AssemblyName PresentationFramework

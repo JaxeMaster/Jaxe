@@ -3,6 +3,53 @@
 The same x86-64 executable selects instructions at runtime. Building from source needs
 Rust 1.89 or newer for the AVX-512 intrinsics. The pinned toolchain already supports them.
 
+## AVX1 compatibility on Windows
+
+Jaxe automatically selects the compatibility path on x86-64 hosts with
+usable AVX and SSE4.2 but no AVX2. This includes Sandy Bridge and Ivy
+Bridge CPUs when the operating system enables AVX. Run `jaxe.exe cpu-probe`
+to check the features visible to Jaxe. The startup log reports
+`legacy AVX compatibility selected` when the path is active. Selection
+is independent of the launcher CPU, memory and graphics settings.
+
+| Feature | What the loader does |
+|---|---|
+| AVX2 | Uses same-length AVX equivalents for selected bit operations, moves, blends and broadcasts. Handles other supported integer, shift, shuffle, masked access and gather instructions in the exception handler. |
+| FMA3 and F16C | Evaluates fused operations and converts half precision with the original operands and rounding mode. |
+| BMI1 and BMI2 | Handles ANDN, BEXTR, BLSI, BLSMSK, BLSR, BZHI, MULX, PDEP, PEXT, RORX, SARX, SHLX and SHRX. |
+| ADX and MOVBE | Updates the affected carry or overflow bit and handles byte-swapped reads and writes. |
+| [TZCNT](https://www.felixcloutier.com/x86/tzcnt) and [LZCNT](https://www.felixcloutier.com/x86/lzcnt) | Prepares registered count sites when the CPU would silently execute an older instruction instead. |
+
+The loader prepares a separate derived image in the normal image cache.
+The original files stay unchanged. Startup and late-loaded title DLLs
+use the same policy. Inspection and AVX2 hosts skip this work. The
+`legacy AVX image prepared` log line reports direct replacements and
+count sites. These are static counts. The periodic console instruction
+debug report includes the number of faults handled so far when nonzero.
+
+### Limits and recovery
+
+Frequent faults can be expensive. Synthetic CPU tests do not establish
+gameplay speed or compatibility on every processor. Unavailable Windows
+extended state, inaccessible operands, unsupported segments and unknown
+instructions can still stop execution. The loader handles up to 128
+concurrent title images and retains up to 128 distinct count tables.
+It does not translate Jaxe itself, the allocator, host DLLs or plugins.
+Keep portable compiler settings when building for another computer.
+
+Set `JAXE_LEGACY_AVX=0` and restart to disable the whole path. This also
+selects the ordinary image cache. `JAXE_LEGACY_BMI=0` disables only the
+13 BMI operations listed above. Disabling required translations can
+leave a CPU unable to run the title.
+
+### Verification
+
+Run `cargo test --locked -p jaxe-loader --lib` for the portable checks.
+On a Windows reference machine with AVX2, BMI1, BMI2, FMA and F16C,
+run `cargo test --locked --release -p jaxe-loader --lib console_insn:: -- --include-ignored --nocapture`.
+A child process compares synthetic instructions with native hardware
+and exercises Windows exception delivery and a prepared test image.
+
 ## Comparing settings
 
 Change one switch at a time and restart Jaxe. Use the same save, route, graphics settings,
@@ -10,7 +57,7 @@ frame cap and shader cache. Compare frame times and stutters over several runs.
 
 | Switch | Default behavior | Override |
 | --- | --- | --- |
-| `JAXE_BCPACK_FAST` | Standard textures use fast-bcpack where eligible. BC7 strips use [packed indices](stream-work.md) on AVX2/BMI2 CPUs by default. This preserves the library path for compatible small chunks. Large BC6/7 requests can use the wide strip decoder. | Set `0` for the strip decoder or `1` to prefer the library. Set `JAXE_BC7_PACKED=0` to disable packed indices. |
+| `JAXE_BCPACK_FAST` | Standard textures use fast-bcpack where eligible. BC7 strips use [packed indices](stream-work.md) on AVX2/BMI2 CPUs by default except on AMD families below `0x19` (before Zen 3), where `pext` uses microcode. This preserves the library path for compatible small chunks. Large BC6/7 requests can use the wide strip decoder. | Set `0` for the strip decoder or `1` to prefer the library. Set `JAXE_BC7_PACKED=0` to disable packed indices, or `JAXE_BC7_PACKED=1` to force them on pre-Zen 3 AMD CPUs. |
 | `JAXE_SHADOW_AVX512` | Compare buffers in 64-byte chunks when AVX-512F and AVX-512BW are available. Shorter buffers and other CPUs use AVX2, SSE2 or scalar code. | Set `0` to skip AVX-512. |
 | `JAXE_DSP_FMA` | Use AVX2 and FMA for mono convolution when both are available. Fused operations can change the last bits of the audio samples. | Set `0` to use the scalar calculation. |
 | `JAXE_DSTORAGE_WORKERS` | Size the decompression pool using logical processors and RAM, with the launcher defaults below. | Use a positive number up to 64, or `auto` for a quarter of the logical processors, rounded down and limited to 2–8 workers or one on a single processor. |

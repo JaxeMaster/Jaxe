@@ -1,0 +1,17 @@
+Windows RADV runtime for Jaxe (x64)
+===================================
+d3d12.dll and d3d12core.dll are the unmodified vkd3d-proton 3.2 libraries
+(LGPL 2.1 or later). Download radv-sources.zip beside the Jaxe ZIP on the
+same release page for their complete source, submodules and build instructions.
+https://github.com/HansKristian-Work/vkd3d-proton/releases/tag/v3.2
+dxgi.dll comes from DXVK 3.2.1 (zlib/libpng license).
+https://github.com/doitsujin/dxvk/releases/tag/v3.2.1
+
+vulkan_radeon.dll is Mesa 953152b99d9b011d6d944a3e26c51d6faa565ca0
+with the Jaxe WDDM2 patches 0001 and 0003 through 0006. z-1.dll is zlib
+1.3.1. DirectX-Headers revision 61c7718954ec73dbdd43c723240fe1a0452a3724.
+https://gitlab.freedesktop.org/mesa/mesa/-/merge_requests/47299
+amdxc64.dll and vulkan-1.dll are local shims built from Jaxe sources.
+See tools/radv-windows in the matching Jaxe source distribution for the
+patches, build instructions and shim sources (GPLv3).
+https://github.com/JaxeMaster/Jaxe

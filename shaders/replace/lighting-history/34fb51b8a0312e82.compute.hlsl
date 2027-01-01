@@ -255,6 +255,9 @@ void main(uint3 dtid : SV_DispatchThreadID)
 
     // 2. Depth == 0 or optional 16x16 tile skip mask -> unified early clear.
     float depth = depthTex.Load(int3(pix, 0)).x;
+#ifdef JAXE_TEXTURE_READS
+    LIGHT_COUNT(118u, 1u);
+#endif
     bool doClear = (depth == 0.0f);
 #if defined(JAXE_MOTION_DENOISE) || defined(JAXE_SHADE_DENOISE)
     bool useTileMask = false;
@@ -268,6 +271,9 @@ void main(uint3 dtid : SV_DispatchThreadID)
             useTileMask = true;
 #endif
             doClear = (asuint(tileMaskTex.Load(int3(pix >> 4u, 0)).x) != 0u);
+#ifdef JAXE_TEXTURE_READS
+            LIGHT_COUNT(119u, 1u);
+#endif
         }
     }
 
@@ -323,10 +329,25 @@ void main(uint3 dtid : SV_DispatchThreadID)
     if (!validExposure) expCur = 1.0f;
 
     float3 normRGB   = gbufNormTex.Load(int3(pix, 0)).xyz;
+#ifdef JAXE_TEXTURE_READS
+    LIGHT_COUNT(120u, 1u);
+#endif
     uint   roughWord = asuint(gbufRoughTex.Load(int3(pix, 0)).x);
+#ifdef JAXE_TEXTURE_READS
+    LIGHT_COUNT(121u, 1u);
+#endif
     uint   matFlags  = asuint(gbufMatTex.Load(int3(pix, 0)).y);
+#ifdef JAXE_TEXTURE_READS
+    LIGHT_COUNT(122u, 1u);
+#endif
     float3 curDiff   = sanitize_hdr(curDiffTex.Load(int3(pix, 0)).xyz * expCur.x);
+#ifdef JAXE_TEXTURE_READS
+    LIGHT_COUNT(123u, 1u);
+#endif
     float2 mv        = mvTex.SampleLevel(s0, uv, 0.0f).xy;
+#ifdef JAXE_TEXTURE_READS
+    LIGHT_COUNT(124u, 1u);
+#endif
 
     float4 cam8    = asfloat(camBuf.Load4(camBias + 8u));
     float4 cam24   = asfloat(camBuf.Load4(camBias + 24u));
@@ -398,10 +419,22 @@ void main(uint3 dtid : SV_DispatchThreadID)
     if (reprojInBounds)
     {
         gPrevDepthRaw = prevDepthTex.GatherRed(s0, gatherUV);
+#ifdef JAXE_TEXTURE_READS
+        LIGHT_COUNT(125u, 1u);
+#endif
         float4 gPrevDepth = select(isfinite(gPrevDepthRaw), abs(gPrevDepthRaw), 0.0f);
         float4 gPrevNormX = prevNormTex.GatherRed(s0, gatherUV);
+#ifdef JAXE_TEXTURE_READS
+        LIGHT_COUNT(126u, 1u);
+#endif
         float4 gPrevNormY = prevNormTex.GatherGreen(s0, gatherUV);
+#ifdef JAXE_TEXTURE_READS
+        LIGHT_COUNT(126u, 1u);
+#endif
         uint4  gPrevMeta  = asuint(prevMetaTex.GatherRed(s0, gatherUV));
+#ifdef JAXE_TEXTURE_READS
+        LIGHT_COUNT(127u, 1u);
+#endif
 
         // Reproject current position through previous view-projection to gauge parallax speed.
         float4 r0 = asfloat(cbPrevVP_d.Load4(raw_off(cbPrevVP_dBase, 416u)));
@@ -534,8 +567,17 @@ void main(uint3 dtid : SV_DispatchThreadID)
             prevExp = asfloat(prevExpBuf.Load(prevExpBufOffset));
 
             float4 gDiffR = prevDiffTex.GatherRed(s1, gatherUV);
+#ifdef JAXE_TEXTURE_READS
+            LIGHT_COUNT(128u, 1u);
+#endif
             float4 gDiffG = prevDiffTex.GatherGreen(s1, gatherUV);
+#ifdef JAXE_TEXTURE_READS
+            LIGHT_COUNT(128u, 1u);
+#endif
             float4 gDiffB = prevDiffTex.GatherBlue(s1, gatherUV);
+#ifdef JAXE_TEXTURE_READS
+            LIGHT_COUNT(128u, 1u);
+#endif
             // A rejected history tap must contribute neither color nor weight.
             bool4 validDiff = isfinite(gDiffR) & isfinite(gDiffG) & isfinite(gDiffB);
             float4 dw = select(validDiff, reprojW, 0.0f);
@@ -560,6 +602,9 @@ void main(uint3 dtid : SV_DispatchThreadID)
             if (((matFlags & 23u) != 3u) & (useRoughDisocc > 0.0f) & !roughBit7 & (matId3 != 5u))
             {
                 float4 gHalfZ = halfDepthAoTex.GatherGreen(s1, uv);
+#ifdef JAXE_TEXTURE_READS
+                LIGHT_COUNT(129u, 1u);
+#endif
                 float2 halfF = frac(mad(cbMain512.xy, uv, -0.5f));
                 float2 halfOmf = 1.0f - halfF;
                 float invSafeZ2 = 1.0f / max(0.00100000005f, linearZ);
@@ -575,6 +620,9 @@ void main(uint3 dtid : SV_DispatchThreadID)
                 if (any(hw > 0.0f))
                 {
                     float4 gHalfAo = halfDepthAoTex.GatherRed(s1, uv);
+#ifdef JAXE_TEXTURE_READS
+                    LIGHT_COUNT(129u, 1u);
+#endif
                     halfAo = dot(gHalfAo, hw) / (hw.x + hw.y + hw.z + hw.w);
                 }
 
@@ -717,6 +765,9 @@ void main(uint3 dtid : SV_DispatchThreadID)
     // 6. Store diffuse GI, signed linear depth, octahedral normal, and packed history metadata.
     float3 diffFinal = sanitize_hdr(diffOut * expCur.y);
     uint giFlags = asuint(giFlagsTex.Load(int3(pix, 0)).y);
+#ifdef JAXE_TEXTURE_READS
+    LIGHT_COUNT(130u, 1u);
+#endif
     bool hasSpec  = ((giFlags >> 2u) & 1u) != 0u;
     bool hasTrans = (giFlags & 8u) != 0u;
 
@@ -757,6 +808,9 @@ void main(uint3 dtid : SV_DispatchThreadID)
     if (hasSpec | (hasTrans & considerHistory))
     {
         tonemapScale = asfloat(cbTonemap_d.Load4(raw_off(cbTonemap_dBase, 144u)).x) * expLutTex.Load(int3(0, 0, 0)).x;
+#ifdef JAXE_TEXTURE_READS
+        LIGHT_COUNT(131u, 1u);
+#endif
 
         if (considerHistory)
         {
@@ -785,6 +839,9 @@ void main(uint3 dtid : SV_DispatchThreadID)
     if (hasSpec)
     {
         float3 curSpec = sanitize_hdr(curSpecTex.Load(int3(pix, 0)).xyz * expCur.x);
+#ifdef JAXE_TEXTURE_READS
+        LIGHT_COUNT(132u, 1u);
+#endif
 #ifdef JAXE_SHADE_DENOISE
         float3 rawSpec = curSpec;
         [branch] if (reprojInBounds)
@@ -806,8 +863,17 @@ void main(uint3 dtid : SV_DispatchThreadID)
             // mask out `+linearZ` (`!hasSpec`) taps so aliased `R9G9B9E5` history bytes from
             // non-specular pixels never bleed into specular accumulation, and renormalize.
             float4 gSpecR = prevSpecTex.GatherRed(s1, gatherUV);
+#ifdef JAXE_TEXTURE_READS
+            LIGHT_COUNT(133u, 1u);
+#endif
             float4 gSpecG = prevSpecTex.GatherGreen(s1, gatherUV);
+#ifdef JAXE_TEXTURE_READS
+            LIGHT_COUNT(133u, 1u);
+#endif
             float4 gSpecB = prevSpecTex.GatherBlue(s1, gatherUV);
+#ifdef JAXE_TEXTURE_READS
+            LIGHT_COUNT(133u, 1u);
+#endif
             bool4 finiteS = isfinite(gSpecR) & isfinite(gSpecG) & isfinite(gSpecB);
             // Zero the rejected samples as well as their weights. NaN * 0 is NaN.
             bool4 validSpec = (gPrevDepthRaw < 0.0f) & isfinite(gPrevDepthRaw)
@@ -870,12 +936,24 @@ void main(uint3 dtid : SV_DispatchThreadID)
     if (hasTrans)
     {
         float3 transVal = sanitize_hdr(curTransTex.Load(int3(pix, 0)).xyz * expCur.x);
+#ifdef JAXE_TEXTURE_READS
+        LIGHT_COUNT(134u, 1u);
+#endif
 
         if (considerHistory)
         {
             float4 gTR = prevTransTex.GatherRed(s1, gatherUV);
+#ifdef JAXE_TEXTURE_READS
+            LIGHT_COUNT(135u, 1u);
+#endif
             float4 gTG = prevTransTex.GatherGreen(s1, gatherUV);
+#ifdef JAXE_TEXTURE_READS
+            LIGHT_COUNT(135u, 1u);
+#endif
             float4 gTB = prevTransTex.GatherBlue(s1, gatherUV);
+#ifdef JAXE_TEXTURE_READS
+            LIGHT_COUNT(135u, 1u);
+#endif
             bool4 finiteT = isfinite(gTR) & isfinite(gTG) & isfinite(gTB);
             float4 tw = select(finiteT & ((gTR + gTG + gTB) > 0.0f), reprojW, 0.0f);
             float twSum = tw.x + tw.y + tw.z + tw.w;
@@ -925,6 +1003,9 @@ void main(uint3 dtid : SV_DispatchThreadID)
     {
         uint2 halfPix = pix >> 1u;
         uint cur16 = asuint(curHalfTex.Load(int3(halfPix, 0)).x);
+#ifdef JAXE_TEXTURE_READS
+        LIGHT_COUNT(136u, 1u);
+#endif
         LIGHT_COUNT(20u, uint(cur16 == 0u));
         float3 c = float3(
             saturate((float)(cur16 & 63u) * 0.0158730168f),
@@ -943,6 +1024,9 @@ void main(uint3 dtid : SV_DispatchThreadID)
             uint2 prevHalfPix = uint2(clamp(round(prevPixF * 0.5f), 0.0f,
                                             max(float2(halfW, halfH) - 1.0f, 0.0f)));
             uint prev16 = asuint(prevHalfTex.Load(int3(prevHalfPix, 0)).x);
+#ifdef JAXE_TEXTURE_READS
+            LIGHT_COUNT(137u, 1u);
+#endif
             LIGHT_COUNT(21u, uint(prev16 == 0u));
             LIGHT_COUNT(22u, 1u);
             float3 p = float3(

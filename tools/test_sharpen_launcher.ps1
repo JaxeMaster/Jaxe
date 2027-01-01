@@ -110,6 +110,52 @@ try {
     Set-GameSettings (Get-Launch $hw $s).Game -TuneStep
     Assert-Sharpening '1.0' '1.0'
     'PASS pending pick, invalid file and Tune isolation'
+    $s.FrameGen = 'Off'
+    $s.D_upscaler_sharpening = 'Profile'
+    $s.Upscaler = 'FSR'
+    Write-Sharpening
+    Assert-Sharpening Profile 1
+    foreach ($mode in 'SR','RR') {
+        $s.Upscaler = "ANR $mode (Experimental)"
+        Save-Settings $s
+        $s = Load-Settings
+        if ((Get-Launch $hw $s).Env.JAXE_ANR -ne $mode.ToLower()) { throw "ANR $mode not selected" }
+        Write-Sharpening
+        Assert-Sharpening Profile '0.2'
+        if (Sync-FromGameNow) { throw 'ANR default became a manual setting' }
+        foreach ($pick in 'off','0.4','1.0') {
+            $s.D_upscaler_sharpening = $pick
+            Write-Sharpening
+            Assert-Sharpening $pick $pick
+        }
+        Set-F10Sharpening '0.7'
+        [void](Sync-FromGameNow)
+        $s = Load-Settings
+        Write-Sharpening
+        Assert-Sharpening '0.7' '0.7'
+        $s.D_upscaler_sharpening = 'Profile'
+        Write-Sharpening
+        Assert-Sharpening Profile '0.2'
+        $s.Upscaler = if ($mode -eq 'SR') { 'FSR' } else { 'DLSS' }
+        Write-Sharpening
+        Assert-Sharpening Profile 1
+    }
+    $s.Upscaler = 'FSR'
+    $s.FrameGen = 'ANR 2x (Native)'
+    if ((Get-Launch $hw $s).Env.JAXE_FRAME_GENERATOR -ne 'anr') { throw 'ANR FG not selected' }
+    Write-Sharpening
+    Assert-Sharpening Profile 1
+    $hw.VramGB = 8
+    if ((Get-Profile $hw $s) -ne 'Low end') { throw 'Expected Low end profile' }
+    Write-Sharpening
+    Assert-Sharpening Profile 1
+    $s.Upscaler = 'ANR RR (Experimental)'
+    Write-Sharpening
+    Assert-Sharpening Profile '0.2'
+    $s.Upscaler = 'FSR'
+    Write-Sharpening
+    Assert-Sharpening Profile 1
+    'PASS ANR SR/RR profile, manual and F10 sharpening, deselection and standalone FG'
 } finally {
     foreach ($path in $file, $stamp, $Ini, (Split-Path $file), $DataRoot, $Bin, $Root) {
         if (Test-Path -LiteralPath $path) { Remove-Item -LiteralPath $path }

@@ -12,6 +12,32 @@ pub fn set_flare_percent(percent: usize) {
     FLARE_PERCENT.store(percent.min(100) as u8, Ordering::Relaxed);
 }
 
+// Separate from the road sampler selector and the translator's host words.
+// A zero-initialized padding word means full bloom, even with an older host.
+pub(crate) const FOCUS_WORD: u32 = 0x10b;
+const _: () = assert!(FOCUS_WORD != crate::sampler::ROAD_WORD);
+
+pub(crate) fn bloom_reduction() -> u32 {
+    u32::from(100 - FLARE_PERCENT.load(Ordering::Relaxed))
+}
+
+pub(crate) fn bind_focus(words: &mut Vec<jaxe_shader::emit::UserData>) -> bool {
+    use jaxe_shader::{RootType, emit::UserData};
+    if !matches!(words.as_slice(), [
+        UserData { root: RootType::Table, slot: 0, index: 8, dword: 0 },
+        UserData { root: RootType::Table, slot: 1, index: 9, dword: 0 },
+    ]) {
+        return false;
+    }
+    words.push(UserData {
+        index: 10,
+        root: RootType::Other(FOCUS_WORD),
+        slot: 0,
+        dword: 0,
+    });
+    true
+}
+
 /// Only PS_corona's additive light sprites. Eye reflections, reflected lights,
 /// beams, the destination color and the alpha blend keep their native behavior.
 pub(crate) fn enable(ps: &str, desc: &mut D3D12_GRAPHICS_PIPELINE_STATE_DESC) -> bool {
@@ -44,7 +70,10 @@ impl Override {
     pub(crate) fn factor(&mut self, corona: bool, title: Option<[f32; 4]>) -> Option<[f32; 4]> {
         if corona {
             static SOFT: OnceLock<bool> = OnceLock::new();
-            let soft = *SOFT.get_or_init(|| std::env::var("JAXE_SOFT_BLOOM").as_deref() == Ok("1"));
+            let soft = *SOFT.get_or_init(|| {
+                jaxe_shader::emit::optics::focused()
+                    || std::env::var("JAXE_SOFT_BLOOM").as_deref() == Ok("1")
+            });
             let k = gain(FLARE_PERCENT.load(Ordering::Relaxed), soft);
             self.0 = true;
             Some([k, k, k, 1.0])

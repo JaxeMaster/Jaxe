@@ -1,10 +1,14 @@
 """Run with python -B tools/test_release_zip.py."""
 
+import hashlib
+import json
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from unittest.mock import patch
 from zipfile import ZipFile, ZipInfo
 
+import stage_radv
 from check_release_zip import QUICKSAVE_FILES, check_release
 
 
@@ -23,6 +27,47 @@ class ReleaseZip(unittest.TestCase):
                 if version is not None:
                     out.writestr("version.txt", version)
             return check_release(archive, tag=tag)
+
+    def test_bundled_radv_requires_complete_pack(self):
+        launcher = b"function Initialize-DriverEngine("
+        with self.assertRaisesRegex(ValueError, "RADV"):
+            self.check_layout(launcher=launcher)
+        with self.assertRaisesRegex(ValueError, "RADV"):
+            self.check_layout("bin/jaxe.exe", "bin/d3d12.dll", launcher=launcher)
+
+    def test_stage_and_verify_radv_against_external_pins(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp) / "stage"
+            inputs = Path(tmp) / "inputs"
+            (root / "bin").mkdir(parents=True)
+            (root / "bin/jaxe.exe").write_bytes(b"engine")
+            pins = {}
+            for name in stage_radv.PINS:
+                folder = inputs / "licenses" if name.startswith("licenses/") else inputs
+                target = folder / Path(name).name
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_bytes(name.encode())
+                pins[name] = hashlib.sha256(name.encode()).hexdigest()
+            drivers = {Path(k).name: v for k, v in pins.items() if k.endswith(".dll")}
+            self.assertEqual(len(drivers), 7)
+            with patch.multiple(stage_radv, PINS=pins, DRIVERS=drivers, BUNDLED=inputs):
+                stage_radv.stage(inputs, root)
+                stage_radv.stage(inputs, root)
+                names = [p.relative_to(root).as_posix() for p in root.rglob("*") if p.is_file()]
+                sources = root.parent / stage_radv.SOURCES
+                stage_radv.check_radv(root, names, sources)
+                with self.assertRaisesRegex(ValueError, "missing RADV"):
+                    stage_radv.check_radv(root, names, root / stage_radv.SOURCES)
+                manifest = root / stage_radv.MANIFEST
+                manifest.write_text("{}")
+                with self.assertRaisesRegex(ValueError, "manifest"):
+                    stage_radv.check_radv(root, names, sources)
+                (root / "bin/radv/dxgi.dll").write_bytes(b"wrong")
+                manifest.write_text(json.dumps(dict(drivers, **{"dxgi.dll": hashlib.sha256(b"wrong").hexdigest()})))
+                with self.assertRaisesRegex(ValueError, "checksum"):
+                    stage_radv.check_radv(root, names, sources)
+                with self.assertRaises(FileExistsError):
+                    stage_radv.stage(inputs, root)
 
     def test_managed_kerosene_needs_matching_patch(self):
         launcher = b"KeroseneChannel = 'Jaxe managed'\n$KeroseneTag = 'v0.15.0-alpha'"
@@ -66,6 +111,17 @@ class ReleaseZip(unittest.TestCase):
 
     def test_slashes_extract_nested_files(self):
         self.assertEqual(self.check_layout("bin/jaxe.exe", "docs/café.txt"), 6)
+
+    def test_bundled_prone_needs_the_archive_pinned_by_the_launcher(self):
+        digest = hashlib.sha256(b"fixture").hexdigest()
+        launcher = ("AddProne = @{ Name = 'Prone Firing'\n"
+                    f"    Pin = @{{ Tag = 'v1.0.1'; Packed = '{digest}' }} }}").encode()
+        with self.assertRaisesRegex(ValueError, "AddProne"):
+            self.check_layout(launcher=launcher)
+        self.assertEqual(self.check_layout("bin/jaxe.exe", "preinstalled/AddProne.zip", launcher=launcher), 6)
+        with self.assertRaisesRegex(ValueError, "AddProne"):
+            self.check_layout("bin/jaxe.exe", "preinstalled/AddProne.zip",
+                              launcher=launcher.replace(digest.encode(), b"0" * 64))
 
     def test_retired_radio_is_rejected_but_prone_is_allowed(self):
         for member in ("preinstalled/AddSpotify.zip", "PREINSTALLED/addspotify.ZIP", "bin/mods/zSpotifyRadioTrial.dll",

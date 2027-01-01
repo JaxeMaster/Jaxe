@@ -19,7 +19,7 @@ try {
     $env:LOCALAPPDATA = $fixture
     foreach ($sub in 'logs','mods','bin\scripts','jaxe\cache') { [void][IO.Directory]::CreateDirectory("$fixture\$sub") }
     if ($Mode -eq 'upgrade') {
-        [IO.File]::WriteAllText("$fixture\jaxe.ini", "SmoothOnce=6`nUpscaler=Off`nStreamBudget=4321`nAddSpotify=On`nLanguage=English`nDiscordPresence=Off")
+        [IO.File]::WriteAllText("$fixture\jaxe.ini", "SmoothOnce=6`nUpscaler=Off`nStreamBudget=4321`nAddSpotify=On`nLanguage=English`nDiscordPresence=Off`nExtra=JAXE_LOCAL_RADIO=0;JAXE_LOCAL_RADIO=1;JAXE_RADIO_VOLUME=22")
     } elseif ($Mode -eq 'restart') {
         [IO.File]::Copy($ProfilePath, "$fixture\jaxe.ini")
     }
@@ -38,19 +38,95 @@ try {
     [IO.File]::WriteAllText("$fixture\launcher.ps1", $source, [Text.UTF8Encoding]::new($true))
     . "$fixture\launcher.ps1"
     $script:gameTimer.Stop()
-    $radioEnv = (Get-Launch $hw $s).Env
-    if ($Mode -eq 'restart') {
-        Assert-Ui ($radioEnv.JAXE_LOCAL_RADIO -eq '1' -and $radioEnv.JAXE_RADIO_VOLUME -eq '22') 'Radio switches lost on restart'
-        $s.Extra = ''; $xt.Text = ''
-        Assert-Ui (!(Get-Launch $hw $s).Env.Contains('JAXE_LOCAL_RADIO')) 'Radio stayed enabled after removal'
-    } else {
-        Assert-Ui (!$radioEnv.Contains('JAXE_LOCAL_RADIO')) 'Radio must be opt-in'
-    }
     $script:padTimer.Stop()
     $script:nrAutoPrompted = $true
     function Show-Msg { throw "Unexpected message $args" }
     function Show-AmdNrDownloadDialog { throw 'Unexpected download dialog' }
 
+    # The lazy radio page must use one background read, and a cached,
+    # virtualized list for every search. Pump the real WPF dispatcher.
+    function Wait-RadioIdle {
+        $limit = [DateTime]::UtcNow.AddSeconds(12)
+        do {
+            $frame = [Windows.Threading.DispatcherFrame]::new()
+            $wake = [Windows.Threading.DispatcherTimer]::new()
+            $wake.Interval = [TimeSpan]::FromMilliseconds(25)
+            $wake.Add_Tick({ $this.Stop(); $frame.Continue = $false })
+            $wake.Start()
+            [Windows.Threading.Dispatcher]::PushFrame($frame)
+            Assert-Ui ([DateTime]::UtcNow -lt $limit) 'Radio worker did not finish'
+        } while ($radioTimer.IsEnabled -or $script:uiReads.ContainsKey('Radio') -or $script:radioScanning)
+    }
+    Assert-Ui (!$script:uiReads.ContainsKey('Radio') -and !$script:radioLoaded) 'Scanned before opening Self Radio'
+    Assert-Ui ((Get-PageByKey 'Self Radio') -ne $null) 'Self Radio page missing'
+    Select-Page $radioPage.Index
+    Assert-Ui ($script:uiReads.ContainsKey('Radio') -and !$radioRefresh.IsEnabled) 'Scan must be asynchronous'
+    Wait-RadioIdle
+    Assert-Ui ($script:radioLoaded -and $radioGrid.Items.Count -eq 0 -and !(Test-Path -LiteralPath $radioRoot)) 'Viewing an empty library created files'
+    if ($Mode -eq 'clean') {
+        function Invoke-Item([string]$LiteralPath) { $script:openedMusic = $LiteralPath }
+        $click = [Windows.Controls.Primitives.ButtonBase]::ClickEvent
+        $radioOpen.RaiseEvent([Windows.RoutedEventArgs]::new($click))
+        Assert-Ui ($script:openedMusic -eq "$fixture\Music" -and [IO.Directory]::Exists($radioRoot)) 'Wrong Music directory'
+        $tracks = 'A\Night\one.MP3','B\one.mp3','B\two.FLAC','day.ogg','mix.aac','mix.aif','mix.aiff','mix.m4a','mix.mp2','mix.oga','mix.wav'
+        foreach ($file in $tracks + 'cover.png' + 'remote.url') {
+            $path = Join-Path $radioRoot $file
+            [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($path))
+            [IO.File]::WriteAllText($path, '')
+        }
+        $radioRefresh.RaiseEvent([Windows.RoutedEventArgs]::new($click))
+        Start-RadioScan
+        Assert-Ui (!$script:uiReads.Radio.Next) 'A second scan was queued'
+        Wait-RadioIdle
+        Assert-Ui (($radioGrid.Items.Relative -join '|') -ceq ($tracks -join '|')) 'Playlist order or format mismatch'
+        [IO.File]::Delete("$radioRoot\B\two.FLAC")
+        $radioQuery.Text = 'one'
+        Find-RadioTracks
+        $radioQuery.Text = 'mp3'
+        $radioQuery.Text = 'two flac'
+        Wait-RadioIdle
+        Assert-Ui ($radioGrid.Items.Count -eq 1 -and $radioGrid.Items[0].Number -eq 3) 'Stale query or repeat disk scan'
+        $radioQuery.Text = 'night ONE'
+        Wait-RadioIdle
+        Assert-Ui ($radioGrid.Items.Count -eq 1 -and $radioGrid.Items[0].Format -eq 'MP3') 'Folder and title search failed'
+        $radioQuery.Text = 'unmatched'
+        Wait-RadioIdle
+        Assert-Ui ($radioGrid.Items.Count -eq 0) 'No matches'
+        $radioQuery.Clear()
+        Wait-RadioIdle
+        Assert-Ui ($radioGrid.Items.Count -eq $tracks.Count) 'Clearing search lost files'
+        $radioRefresh.RaiseEvent([Windows.RoutedEventArgs]::new($click))
+        Wait-RadioIdle
+        Assert-Ui ($radioGrid.Items.Count -eq ($tracks.Count - 1)) 'Rescan missed removal'
+        Assert-Ui ($radioGrid.EnableRowVirtualization -and $radioGrid.Height -gt 0) 'Unbounded playlist'
+    }
+    $radioEnv = (Get-Launch $hw $s).Env
+    if ($Mode -in 'upgrade','restart') {
+        Assert-Ui ($boxes.LocalRadio.IsChecked -and $radioEnv.JAXE_LOCAL_RADIO -eq '1' -and $radioEnv.JAXE_RADIO_VOLUME -eq '22') 'Radio lost on restart'
+    } else {
+        Assert-Ui (!$boxes.LocalRadio.IsChecked -and $radioEnv.JAXE_LOCAL_RADIO -ne '1') 'Radio must be opt-in'
+    }
+    if ($Mode -eq 'upgrade') {
+        Assert-Ui ($xt.Text -eq 'JAXE_RADIO_VOLUME=22') 'Conflicting legacy switches left in Extra'
+        $boxes.LocalRadio.IsChecked = $false
+        Read-Form
+        Save-Settings $s
+        Assert-Ui ((Get-Launch $hw (Load-Settings)).Env.JAXE_LOCAL_RADIO -ne '1') 'Migrated switch returned on save'
+    }
+    $boxes.LocalRadio.IsChecked = $true
+    Read-Form
+    Assert-Ui ((Get-Launch $hw $s -ForGame).Env.JAXE_LOCAL_RADIO -eq '1') 'Toggle not delivered to game'
+    $s.Multiplayer = 'On'
+    Assert-Ui ((Get-Launch $hw $s).Env.JAXE_LOCAL_RADIO -ne '1') 'Radio active in multiplayer'
+    $s.Multiplayer = 'Off'
+    $xt.Text = 'JAXE_LOCAL_RADIO=0'
+    Assert-Ui (!$boxes.LocalRadio.IsChecked) 'Advanced off not visible'
+    $xt.Text = 'JAXE_LOCAL_RADIO=1;JAXE_RADIO_VOLUME=22'
+    Assert-Ui ($boxes.LocalRadio.IsChecked) 'Advanced on not visible'
+    $boxes.LocalRadio.IsChecked = $false
+    Read-Form
+    Assert-Ui ((Get-Launch $hw $s).Env.JAXE_LOCAL_RADIO -ne '1' -and $s.Extra -eq 'JAXE_RADIO_VOLUME=22') 'Off did not clear override or changed volume'
+    $xt.Clear()
     if ($Mode -eq 'restart') {
         Assert-Ui ($s.Language -eq $LangTr) 'Saved language lost'
     } else {
@@ -60,6 +136,8 @@ try {
     }
     Assert-Ui (!$script:uiRows['AddSpotify'] -and $script:uiRows['AddProne']) 'Unexpected community mod rows'
     $dict = $script:i18n[$LangTr]
+    Assert-Ui ($dict['help.AddLeonida'] -match 'Community License 1.0' -and $dict['help.AddLeonida'] -match 'Geovannisz/leonida-exchange') 'Outdated Leonida credits'
+    Assert-Ui (($dict['msg.restoreBundledMod'] -f 'AddProne').Contains('preinstalled\AddProne.zip')) 'Missing offline recovery path'
     foreach ($page in $pFx,$pNr,$pTo) {
         Select-Page $page.Index
         $expected = $dict["nav.$($page.Key)"]
@@ -71,7 +149,7 @@ try {
     $s.Engine = 'Newest'
     $s.LensEffects = 'Native'
     Update-LensEffectsView
-    foreach ($key in 'KeroseneChannel','LensEffects','UploadMode','DiscordPresence','D_full_size_glass','D_full_size_water','Intro','Window','Resolution','CameraFov','ShaderOptimizer','MemoryManagement') {
+    foreach ($key in 'LocalRadio','FastSimulation','KeroseneChannel','LensEffects','UploadMode','DiscordPresence','D_full_size_glass','D_full_size_water','Intro','Window','Resolution','CameraFov','ShaderOptimizer','MemoryManagement') {
         $row = $script:uiRows[$key]
         Select-Page $row.Page.Index
         Assert-Ui ($row.Label.Text -eq $dict["lbl.$key"]) "Wrong label for $key"
@@ -80,7 +158,8 @@ try {
     }
     foreach ($language in $LangShow.Keys) {
         Initialize-LauncherLanguage $language
-        foreach ($k in 'help.KeroseneChannel','pkg.menuWarning','pkg.menuForce','tool.Restore managed Kerosene') {
+        foreach ($k in 'lbl.FastSimulation','help.FastSimulation','opt.Work batches','opt.Background updates','opt.Combined',
+            'help.NativeFsrExact','help.Fp8Exact','help.KeroseneChannel','pkg.menuWarning','pkg.menuForce','tool.Restore managed Kerosene') {
             Assert-Ui ($language -eq 'English' -or $script:i18n[$language][$k]) "Missing $k in $language"
         }
         $guide = $script:i18n[$language]['help.Window']
@@ -88,6 +167,13 @@ try {
         Assert-Ui ($hint -match 'Fullscreen' -and $hint -match 'Borderless') "Missing fullscreen alias in $language"
         Assert-Ui ($guide -match 'Windowed' -and $guide -match 'Alt\+Enter') "Missing window toggle in $language"
     }
+    Select-Page $pMo.Index
+    Select-Page $pGr.Index
+    $exact = 'FSR 4 INT8 Exact (RX 6000/7000)'
+    if ($Mode -eq 'restart') { Assert-Ui ($s.Upscaler -eq $exact) 'Saved INT8 selection lost' }
+    $boxes.Upscaler.SelectedIndex = [array]::IndexOf($choices.Upscaler, $exact)
+    Read-Form
+    Assert-Ui ($s.Upscaler -eq $exact -and $script:uiRows.Upscaler.Hint.Text -eq $dict['help.NativeFsrExact']) 'INT8 hint'
     Select-Page $pMo.Index
     $channel = $boxes.KeroseneChannel
     $expected = if ($Mode -eq 'restart') { 'Latest upstream' } else { 'Jaxe managed' }
@@ -176,7 +262,8 @@ try {
         $win.Close()
     }
     if ($Mode -eq 'upgrade') {
-        $xt.Text = 'JAXE_LOCAL_RADIO=1;JAXE_RADIO_VOLUME=22'
+        $boxes.LocalRadio.IsChecked = $true
+        $xt.Text = 'JAXE_RADIO_VOLUME=22'
         $s.Extra = $xt.Text
         Save-Settings $s
         [IO.File]::Copy($Ini, $ProfilePath, $true)
@@ -201,6 +288,10 @@ try {
         foreach ($lang in @('English') + @($LangShow.Keys | Where-Object { $_ -ne 'English' })) {
             $s.Language = $lang
             if ($lang -ne 'English') {
+                foreach ($key in 'nav.Self Radio','page.Self Radio.title','page.Self Radio.sub','lbl.LocalRadio','help.LocalRadio','sec.Playback',
+                    'radio.open','radio.refresh','radio.track','radio.folder','radio.format','radio.search','radio.keys','radio.empty','radio.none','radio.busy','radio.error') {
+                    Assert-Ui ((TL $key '') -ne '') "Missing $key in $lang"
+                }
                 foreach ($key in 'JAXE_LOCAL_RADIO','JAXE_RADIO_VOLUME') {
                     Assert-Ui ((TL "sw.$key" '') -ne '') "Missing $key in $lang"
                 }

@@ -272,6 +272,11 @@ fn look() -> Sample {
     // Take the baseline before DXGI. A heap created during the query
     // can be counted conservatively for one sample, never missed.
     l.copy_heaps = crate::heaps::copies::published();
+    // With concurrent reservations, a texture block can become visible
+    // between the DXGI sample and the final heap query. Take its baseline
+    // first so it cannot disappear from both accounts.
+    let texture_baseline = jaxe_core::config::driving().memory
+        .then(|| crate::texheap::bytes().map_or(0, |[heaps, _]| heaps));
     let groups = crate::host::host().and_then(|h| h.video_memory());
     l.shared = groups.map(|[_, _, budget, used]| (used, budget));
     l.figures = groups.map(|[system, used, ..]| Figures {
@@ -279,7 +284,7 @@ fn look() -> Sample {
         system,
         used,
     });
-    l.heaps = crate::texheap::bytes().map_or(0, |[heaps, _]| heaps);
+    l.heaps = texture_baseline.unwrap_or_else(|| crate::texheap::bytes().map_or(0, |[heaps, _]| heaps));
     publish_room(
         &ROOM_LOOK,
         l.figures.map(|f| f.target().saturating_sub(f.used)),
@@ -344,6 +349,32 @@ pub fn texture_drop_for_band(band: u32) -> u32 {
     auto::drop_at(band, texture_drop())
 }
 
+/// Request one finer band at sustained speed only for middle distances.
+/// Never promote the far field or override manual or adaptive reductions.
+pub fn streaming_band(band: u32) -> u32 {
+    let manual = texture_drop();
+    let moving = matches!(band, 1 | 2) && crate::dlssfg::travel::moving()
+        && manual == 0 && auto::level() == 0
+        && room().1.is_some_and(|bytes| bytes >= 512 << 20);
+    select_band(band, moving, auto::drop_at(band, manual))
+}
+
+fn select_band(band: u32, promote: bool, drop: u32) -> u32 {
+    if promote && drop == 0 && matches!(band, 1 | 2) {
+        band + 1
+    } else {
+        band.saturating_sub(drop)
+    }
+}
+
+#[test]
+fn driving_does_not_promote_the_far_field_or_cancel_a_drop() {
+    let bands = [0, 1, 2, 3];
+    assert_eq!(bands.map(|b| select_band(b, true, 0)), [0, 2, 3, 3]);
+    assert_eq!(bands.map(|b| select_band(b, true, 1)), [0, 0, 1, 2]);
+    assert_eq!(bands.map(|b| select_band(b, false, 0)), bands);
+}
+
 /// The texture detail's line for the menu: empty when it takes effect.
 pub fn texture_drop_status() -> String {
     if TEXTURE_DROP_PLACED.load(Relaxed) {
@@ -358,10 +389,73 @@ fn growth_fits(used: u64, target: u64, grown: u64, placed: u64, copies: u64, byt
         + u128::from(bytes) <= u128::from(target)
 }
 
+// Cover the gap between granting growth and the allocator publishing the
+// block. The slow mandatory placement fallback is never denied. Multiple
+// callers can take pieces from one block so this is deliberately conservative.
+static IN_FLIGHT: AtomicU64 = AtomicU64::new(0);
+
+pub(crate) struct Growth<'a> {
+    pending: &'a AtomicU64,
+    bytes: u64,
+}
+
+impl Drop for Growth<'_> {
+    fn drop(&mut self) {
+        self.pending.fetch_sub(self.bytes, std::sync::atomic::Ordering::Release);
+    }
+}
+
+fn reserve_growth(
+    pending: &AtomicU64,
+    bytes: u64,
+    mut fits: impl FnMut(u64) -> bool,
+) -> Option<Growth<'_>> {
+    use std::sync::atomic::Ordering::{Acquire, AcqRel};
+    let mut before = pending.load(Acquire);
+    loop {
+        let total = before.checked_add(bytes)?;
+        if !fits(total) {
+            return None;
+        }
+        match pending.compare_exchange_weak(before, total, AcqRel, Acquire) {
+            Ok(_) => return Some(Growth { pending, bytes }),
+            Err(actual) => before = actual,
+        }
+    }
+}
+
+pub(crate) fn reserve_texture(bytes: u64) -> Option<Growth<'static>> {
+    reserve_growth(&IN_FLIGHT, bytes, fits_texture)
+}
+
+pub(crate) fn pending_textures() -> u64 {
+    IN_FLIGHT.load(std::sync::atomic::Ordering::Acquire)
+}
+
+#[test]
+fn pending_texture_blocks_compete_and_failure_releases_the_reservation() {
+    let count = AtomicU64::new(0);
+    let fits = |bytes| growth_fits(40, 100, 8, 8, 12, bytes);
+    std::thread::scope(|s| {
+        let workers: Vec<_> = (0..8).map(|_| {
+            s.spawn(|| reserve_growth(&count, 16, fits))
+        }).collect();
+        let held: Vec<_> = workers.into_iter().filter_map(|w| w.join().unwrap()).collect();
+        assert_eq!(held.len(), 2);
+        assert!(reserve_growth(&count, u64::MAX, |_| true).is_none());
+    });
+    assert_eq!(count.load(Relaxed), 0);
+    assert!(reserve_growth(&count, 32, fits).is_some());
+}
+
+pub(crate) fn may_grow(bytes: u64) -> bool {
+    pending_textures().checked_add(bytes).is_some_and(fits_texture)
+}
+
 /// Whether the streamed textures' heaps may grow by `bytes`: the use, with
 /// texture and copy heap growth plus direct placements since the look, stays under the
 /// target. With no figures, they may.
-pub(crate) fn may_grow(bytes: u64) -> bool {
+fn fits_texture(bytes: u64) -> bool {
     let sample = look();
     let Some(f) = sample.figures else {
         return true;

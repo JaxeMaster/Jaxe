@@ -332,6 +332,10 @@ pub fn run(
         "replaced     {} programs by our own code; {refused} replacements refused, {untranslated} for programs that do not translate",
         t.replaced
     );
+    let (cube_bypassed, cube_fallback) = jaxe_shader::cube_bypass_counts();
+    println!(
+        "cube bypass  {cube_bypassed} direct v_cube* samples bypassed, {cube_fallback} used cube_direction"
+    );
     let mut lines = t.lines;
     lines.sort();
     for l in lines {

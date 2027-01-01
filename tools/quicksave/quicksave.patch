@@ -13,15 +13,15 @@ index cbd6183..c2d1209 100644
 +add_test(NAME disabled COMMAND quicksave_smoke $<TARGET_FILE:quicksave> --disabled)
 +set_tests_properties(smoke disabled PROPERTIES RUN_SERIAL TRUE)
 diff --git a/README.md b/README.md
-index b467696..e10fe0e 100644
+index 9538f7d..3a5e3cb 100644
 --- a/README.md
 +++ b/README.md
-@@ -1,12 +1,24 @@
+@@ -1,17 +1,27 @@
  # Quicksave: F5 quick save, F6 quick load
 
-+## Jaxe story mode build, modified 20 December 2026
++## Jaxe story mode build, modified 28 December 2026
 +
-+This build adapts [SavageCore v0.2.0](https://github.com/SavageCore/larp-quicksave/releases/tag/v0.2.0) for Jaxe on Windows. The Jaxe launcher sets `JAXE_QUICKSAVE=1` for eligible story sessions. Other launches leave the mod inactive. The hotkeys require the game process to be in the foreground. Switching back with a key held, a press completed in another app, and pressing both keys together do not trigger either action. Release the key and press again. A save or load already in progress can finish while you switch windows.
++This build adapts [SavageCore v0.2.2](https://github.com/SavageCore/larp-quicksave/releases/tag/v0.2.2) for Jaxe on Windows. The Jaxe launcher sets `JAXE_QUICKSAVE=1` for eligible story sessions. Other launches leave the mod inactive. The hotkeys require the game process to be in the foreground. Switching back with a key held, a press completed in another app, and pressing both keys together do not trigger either action. Release the key and press again. A save or load already in progress can finish while you switch windows.
 +
 +The launcher loads mods before it finishes loading the title. This build waits for startup and retries the build check if a temporary copy of the game file is still present. An unsupported build remains disabled.
 +
@@ -33,16 +33,24 @@ index b467696..e10fe0e 100644
 +
  `quicksave.dll` gives the title quick save and quick load keys. F5 saves the
  current game into the current slot and F6 loads it back, both without opening
- the pause menu. It is a standalone native mod: copy it into the runner's
- `mods` folder. Messages appear as the title's own HUD toasts, and everything is
+-the pause menu. (The runners' own live keys sit clear of these: F7 first
+-person, F8 auto-center, F9 figures, F10 settings, F11 on-foot mode, F12 cursor
+-unlock.) It is a standalone native mod: copy it into the runner's `mods`
+-folder. Messages appear as the title's own HUD toasts, and everything is
++the pause menu. It is a standalone native mod: copy it into the runner's
++`mods` folder. Messages appear as the title's own HUD toasts, and everything is
  written to `quicksave.log`.
 
--- F5 steers the title's own save. It flips the autosave-dirty flag, so the
+-- The save key steers the title's own save. It flips the autosave-dirty flag, so the
 +- F5 first requests a script save. If declined, it sets the autosave flag so the
    engine performs its fully staged save on its own thread the same way it does
    for its own autosaves. The mod writes no save data itself.
- - F6 replays the pause-menu load action for the current slot. It shows the
-@@ -17,9 +29,8 @@ written to `quicksave.log`.
+-- The load key replays the pause-menu load action for the current slot. It shows the
++- F6 replays the pause-menu load action for the current slot. It shows the
+   loading page, runs its pre-load step, starts the load, and drives the
+   save/load manager update that the save-list page normally runs. That update
+   consumes the queued op, reads the save and applies it. Without the manager
+@@ -19,9 +29,8 @@ written to `quicksave.log`.
 
  ## Install
 
@@ -54,7 +62,7 @@ index b467696..e10fe0e 100644
  3. Save and load outcomes appear as native HUD toasts; `mods\quicksave.log`
     has the full details.
 
-@@ -44,8 +55,7 @@ defaults:
+@@ -46,8 +55,7 @@ defaults:
  ## Log
 
  `quicksave.log` is written next to the DLL (in `mods\`). It records the version,
@@ -64,6 +72,19 @@ index b467696..e10fe0e 100644
 
  ## My other mods
 
+@@ -104,10 +112,8 @@ in the log; untagged builds report `0.2.0-dev`.
+   (to `0x671590`) is redirected to a nearby thunk that runs the mod tick and
+   tail-jumps to the original callee. Hooking a call site deeper in the
+   function is independent of any entry hook another mod may install.
+-  The call site and its target are byte-checked before patching. Exit Game
+-  hooks this same call site for its save-on-quit tick; whichever mod loads
+-  second recognises the other's thunk shape and chains onto it, so both
+-  ticks run regardless of load order.
++  Jaxe requires the original call target. If another plugin already
++  redirected this call, Quicksave does not install its hook.
+ - The save poke target is the u8 at `image base + 0x78CCE1C`. The in-play
+   guards read the same four flags the layer checks (`0x09848c01`,
+   `0x0abbE2E0/0x0abbE2E1`, `0x07446278`, all zero) plus a non-null local
 diff --git a/src/Common.cpp b/src/Common.cpp
 index 2faa8bb..8a8ae48 100644
 --- a/src/Common.cpp
@@ -147,7 +168,7 @@ index 2faa8bb..8a8ae48 100644
 
  void load_config()
 diff --git a/src/Common.hpp b/src/Common.hpp
-index 9cadf4e..1cd7c94 100644
+index 1cc3ac0..303fdce 100644
 --- a/src/Common.hpp
 +++ b/src/Common.hpp
 @@ -55,6 +55,10 @@ inline constexpr uint64_t kLocalPlayerRva = 0x0ab56e38;
@@ -183,8 +204,62 @@ index 9cadf4e..1cd7c94 100644
 +bool load_in_progress();
 +bool save_busy(uint64_t base);
 
- // F5 save path: steer the title's own save and watch it land.
+ // Save path: steer the title's own save and watch it land.
  void save_press(uint64_t base);
+diff --git a/src/Hook.cpp b/src/Hook.cpp
+index a473b5d..e22a89c 100644
+--- a/src/Hook.cpp
++++ b/src/Hook.cpp
+@@ -66,19 +66,6 @@ uint8_t* alloc_near(uint64_t target, size_t size)
+     return nullptr;
+ }
+
+-// The shared tick-thunk shape (this mod's and larp-exit-game's are
+-// identical): register saves, mov rax, tick; call rax, restores, jmp rel32.
+-bool looks_like_tick_thunk(uint64_t at)
+-{
+-    if (!readable64(at, 37))
+-        return false;
+-    const uint8_t* p = reinterpret_cast<const uint8_t*>(at);
+-    static constexpr uint8_t kPrefix[12] = {
+-        0x51, 0x52, 0x41, 0x50, 0x41, 0x51, 0x48, 0x83, 0xEC, 0x08, 0x48, 0xB8};
+-    return std::memcmp(p, kPrefix, sizeof(kPrefix)) == 0 && p[20] == 0xFF && p[21] == 0xD0 &&
+-           p[32] == 0xE9;
+-}
+-
+ // Runs in place of the patched call: save the volatile argument registers,
+ // run the mod tick, restore them and tail-jump to the original callee.
+ bool build_thunk(uint8_t* thunk, uint64_t tick_fn, uint64_t target)
+@@ -120,18 +107,9 @@ bool hook_script_tick(uint64_t base)
+     int32_t original_rel = 0;
+     std::memcpy(&original_rel, g_site + 1, sizeof(original_rel));
+     const uint64_t to = reinterpret_cast<uint64_t>(g_site + 5) + static_cast<int64_t>(original_rel);
+-    uint64_t jump_to = target;
+     if (to != target) {
+-        // larp-exit-game hooks this same call site for its save-on-quit
+-        // tick. Whichever mod loads second chains onto the first mod's
+-        // thunk (recognised by shape): ours runs, then theirs, then the
+-        // original callee, so both ticks run regardless of load order.
+-        if (!looks_like_tick_thunk(to)) {
+-            log_info("hook: script tick call target changed");
+-            return false;
+-        }
+-        log_info("hook: chaining onto the existing tick thunk");
+-        jump_to = to;
++        log_info("hook: script tick call target changed");
++        return false;
+     }
+     std::memcpy(g_original, g_site, sizeof(g_original));
+
+@@ -140,7 +118,7 @@ bool hook_script_tick(uint64_t base)
+         log_info("hook: no thunk page within 2 GiB of the script tick");
+         return false;
+     }
+-    if (!build_thunk(g_thunk, reinterpret_cast<uint64_t>(&on_game_tick), jump_to)) {
++    if (!build_thunk(g_thunk, reinterpret_cast<uint64_t>(&on_game_tick), target)) {
+         log_info("hook: script tick thunk target out of range");
+         return false;
+     }
 diff --git a/src/Hotkeys.hpp b/src/Hotkeys.hpp
 new file mode 100644
 index 0000000..96bbf8c
@@ -262,7 +337,7 @@ index 0000000..96bbf8c
 +
 +} // namespace quicksave
 diff --git a/src/Load.cpp b/src/Load.cpp
-index e181d74..769957a 100644
+index 4e439df..0c28bbd 100644
 --- a/src/Load.cpp
 +++ b/src/Load.cpp
 @@ -122,12 +122,10 @@ bool run_load_action(uint64_t base, uint32_t slot)
@@ -300,7 +375,7 @@ index e181d74..769957a 100644
          toast("Quick load failed");
          return;
 diff --git a/src/Main.cpp b/src/Main.cpp
-index 3d6ff2d..8127ea4 100644
+index 16c4cb1..b2077e5 100644
 --- a/src/Main.cpp
 +++ b/src/Main.cpp
 @@ -11,6 +11,7 @@
@@ -311,7 +386,7 @@ index 3d6ff2d..8127ea4 100644
 
  #include <atomic>
  #include <cstdio>
-@@ -132,14 +133,65 @@ bool wait_or_stop(DWORD ms)
+@@ -140,50 +141,99 @@ bool wait_or_stop(DWORD ms)
      return g_stop.load(std::memory_order_relaxed);
  }
 
@@ -333,10 +408,13 @@ index 3d6ff2d..8127ea4 100644
 +    const auto save = GetAsyncKeyState(g_config.save_vk);
 +    const auto load = GetAsyncKeyState(g_config.load_vk);
 +    return keys.poll(GetForegroundWindow() == window, save, load, now);
-+}
-+
+ }
+
+-void tick_body()
 +void handle_hotkeys(uint64_t base)
-+{
+ {
+-    const uint64_t base = g_game_base.load(std::memory_order_acquire);
+-    if (!base)
 +    static Hotkeys keys;
 +    const DWORD now = GetTickCount();
 +    const char* blocked = load_in_progress() ? "loading" : gameplay_block(base);
@@ -344,7 +422,13 @@ index 3d6ff2d..8127ea4 100644
 +        keys.block(now);
 +    const Action action = read_hotkeys(keys, now);
 +    if (keys.pressed() == Action::None)
-+        return;
+         return;
+-    static int s_ticks = 0;
+-    if (s_ticks < 3) {
+-        ++s_ticks;
+-        char hb[64];
+-        snprintf(hb, sizeof(hb), "tick alive #%d", s_ticks);
+-        log_info(hb);
 +
 +    const char* key = keys.pressed() == Action::Save ? "F5" : "F6";
 +    if (blocked) {
@@ -364,7 +448,10 @@ index 3d6ff2d..8127ea4 100644
 +        snprintf(message, sizeof(message), "Release F5 and F6 for 1 second, then try again");
 +    } else if (save_in_progress() || read_u32(base + kSaveMgrStateRva) || save_busy(base)) {
 +        snprintf(message, sizeof(message), "Save in progress - try again shortly");
-+    }
+     }
+-    static bool s_f5_down = false;
+-    static bool s_f6_down = false;
+-    if (key_pressed(g_config.save_vk, s_f5_down)) {
 +    if (message[0]) {
 +        // Throttle only the warning. A new press at expiry must work immediately.
 +        static DWORD last_notice = 0;
@@ -375,29 +462,32 @@ index 3d6ff2d..8127ea4 100644
 +        return;
 +    }
 +    if (action == Action::Save) {
-+        log_info("F5 pressed");
-+        save_press(base);
-+    } else {
-+        log_info("F6 pressed");
-+        load_press(base);
-+    }
- }
-
- void tick_body()
-@@ -154,24 +206,22 @@ void tick_body()
-         snprintf(hb, sizeof(hb), "tick alive #%d", s_ticks);
-         log_info(hb);
-     }
--    static bool s_f5_down = false;
--    static bool s_f6_down = false;
--    if (key_pressed(g_config.save_vk, s_f5_down)) {
--        log_info("F5 pressed");
--        save_press(base);
+         char buf[48];
+         snprintf(buf, sizeof(buf), "save key pressed (VK 0x%02X)", g_config.save_vk);
+         log_info(buf);
+         save_press(base);
 -    }
 -    if (key_pressed(g_config.load_vk, s_f6_down)) {
--        log_info("F6 pressed");
--        load_press(base);
--    }
++    } else {
+         char buf[48];
+         snprintf(buf, sizeof(buf), "load key pressed (VK 0x%02X)", g_config.load_vk);
+         log_info(buf);
+         load_press(base);
+     }
++}
++
++void tick_body()
++{
++    const uint64_t base = g_game_base.load(std::memory_order_acquire);
++    if (!base)
++        return;
++    static int s_ticks = 0;
++    if (s_ticks < 3) {
++        ++s_ticks;
++        char hb[64];
++        snprintf(hb, sizeof(hb), "tick alive #%d", s_ticks);
++        log_info(hb);
++    }
 +    handle_hotkeys(base);
 +    // Keep progressing requests even when their input is blocked.
      save_tick(base);
@@ -419,7 +509,7 @@ index 3d6ff2d..8127ea4 100644
          return 0;
      g_instance_mutex = CreateMutexW(nullptr, FALSE, L"Local\\quicksave-mod");
      if (g_instance_mutex && GetLastError() == ERROR_ALREADY_EXISTS) {
-@@ -182,6 +232,7 @@ DWORD WINAPI worker(void*)
+@@ -194,6 +244,7 @@ DWORD WINAPI worker(void*)
      load_config();
 
      bool wait_logged = false;
@@ -427,7 +517,7 @@ index 3d6ff2d..8127ea4 100644
      while (!g_stop.load(std::memory_order_relaxed)) {
          uint64_t base = g_game_base.load(std::memory_order_acquire);
          if (!base) {
-@@ -195,21 +246,23 @@ DWORD WINAPI worker(void*)
+@@ -207,21 +258,23 @@ DWORD WINAPI worker(void*)
                  continue;
              }
              base = reinterpret_cast<uint64_t>(game);
@@ -436,11 +526,11 @@ index 3d6ff2d..8127ea4 100644
 -            snprintf(buf, sizeof(buf), "game image at 0x%llX",
 -                     static_cast<unsigned long long>(base));
 -            log_info(buf);
-         }
+-        }
 -        if (!readable64(base + kAutosaveTickRva, sizeof(kTickSig))) {
 -            wait_or_stop(1000);
 -            continue;
--        }
+         }
 -        if (std::memcmp(reinterpret_cast<const void*>(base + kAutosaveTickRva), kTickSig,
 +        if (!readable64(base + kAutosaveTickRva, sizeof(kTickSig)) ||
 +            std::memcmp(reinterpret_cast<const void*>(base + kAutosaveTickRva), kTickSig,
@@ -504,7 +594,7 @@ index 8c18433..7c00f35 100644
 
  } // namespace quicksave::native_toast
 diff --git a/src/Save.cpp b/src/Save.cpp
-index 13645a8..a3782e4 100644
+index 6a189af..a16cfd1 100644
 --- a/src/Save.cpp
 +++ b/src/Save.cpp
 @@ -50,6 +50,10 @@ bool request_script_save(uint64_t base)

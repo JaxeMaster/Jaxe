@@ -461,10 +461,13 @@ mod tests {
 /// The options from the environment: the vignette is left out unless `JAXE_VIGNETTE` is `on` or `1`;
 /// the film grain stays unless `JAXE_FILM_GRAIN` is `off` or `0`. `JAXE_FILM_GRAIN` by DexterZoo.
 pub fn from_env() {
-    let on = crate::switch::on("JAXE_VIGNETTE");
-    set(Effect::Vignette, !on);
+    reset_vignette();
     let grain = crate::switch::word("JAXE_FILM_GRAIN", &["on", "1", "off", "0"]);
     set(Effect::FilmGrain, grain_is_off(grain));
+}
+
+pub(crate) fn reset_vignette() {
+    set(Effect::Vignette, !crate::switch::on("JAXE_VIGNETTE"));
 }
 
 /// Whether the word read of `JAXE_FILM_GRAIN` leaves the film grain out: only `off` and `0` do.

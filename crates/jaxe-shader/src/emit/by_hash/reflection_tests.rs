@@ -620,7 +620,7 @@ fn original_reflection_path_excludes_rewrite_and_lds_overrides() {
 
 // Only the child enables the process-wide mode. Other tests keep their original shader choices.
 #[test]
-fn ultra_selects_spatial_glass_and_prepass_rules_even_with_disabled_overrides() {
+fn prepasses_stay_wave_wide_when_ultra_toggles_spatial_and_glass_rules() {
     const CHILD: &str = "reflection-mode-test-child";
     if std::env::var_os(CHILD).is_none() {
         let run = std::process::Command::new(std::env::current_exe().unwrap())
@@ -647,7 +647,7 @@ fn ultra_selects_spatial_glass_and_prepass_rules_even_with_disabled_overrides() 
     }
     let prepasses = [0x7168_dd78_1ca7_efb9, 0xd2b1_69b8_2f67_ec5b];
     for key in prepasses {
-        assert_eq!(super::rule_of(key), None);
+        assert_eq!(super::rule_of(key), Some(super::Rule::WaveWide));
     }
     crate::native::enable_full_size_reflections();
     for (key, count) in [(STD, 10), (FULL, 10), (OPAQUE, 10), (ALPHA, 24)] {

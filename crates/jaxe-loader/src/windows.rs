@@ -55,8 +55,20 @@ pub struct BindReport {
 pub fn load(prepared: &PreparedImage, dir: &Path) -> Result<LoadedImage> {
     jaxe_core::ensure_outside_repo(dir)?;
     std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
-    let path = dir.join(prepared.file_name());
-    write_if_changed(&path, &prepared.bytes)?;
+    let translated = crate::console_insn::legacy::prepare_legacy(prepared)?;
+    let (path, data) = if let Some(copy) = &translated {
+        // Preserve the launcher's image discovery and cleanup convention.
+        // Include both the original identity and this CPU's translated copy.
+        let mut key = blake3::Hasher::new();
+        key.update(b"jaxe-legacy-avx");
+        key.update(prepared.original_hash.as_bytes());
+        key.update(&copy.bytes);
+        let name = format!("jaxe-image-{}.dll", &key.finalize().to_hex()[..16]);
+        (dir.join(name), copy.bytes.as_slice())
+    } else {
+        (dir.join(prepared.file_name()), prepared.bytes.as_slice())
+    };
+    write_if_changed(&path, data)?;
 
     let wide: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
     // SAFETY: `wide` is a NUL-terminated path. The image has no entry point
@@ -92,7 +104,19 @@ pub fn load(prepared: &PreparedImage, dir: &Path) -> Result<LoadedImage> {
         path = %loaded.path.display(),
         "image mapped"
     );
-    crate::threads::mapped(&loaded);
+    if let Some(copy) = translated
+        && let Err(e) = crate::console_insn::legacy::register(loaded.base(), copy)
+    {
+        // SAFETY: this mapping has never been published or run.
+        unsafe { FreeLibrary(module) };
+        return Err(e);
+    }
+    if let Err(e) = crate::threads::mapped(&loaded) {
+        crate::console_insn::legacy::unmapped(loaded.base());
+        // SAFETY: this mapping has never been published or run.
+        unsafe { FreeLibrary(module) };
+        return Err(e);
+    }
     Ok(loaded)
 }
 
@@ -195,6 +219,19 @@ fn write_if_changed(path: &Path, bytes: &[u8]) -> Result<()> {
 }
 
 impl LoadedImage {
+    /// Borrow the running test executable as an image-list fixture. It is
+    /// already mapped by Windows. Never attach, execute or unload this handle.
+    #[cfg(test)]
+    pub(crate) fn test_image(base: usize) -> Self {
+        let path = std::env::current_exe().unwrap();
+        let info = ImageInfo::parse(&std::fs::read(&path).unwrap()).unwrap();
+        Self {
+            module: base as HMODULE,
+            path,
+            info,
+        }
+    }
+
     pub fn base(&self) -> usize {
         self.module as usize
     }

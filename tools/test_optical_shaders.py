@@ -48,16 +48,58 @@ def check_legacy(dxc, folder, keys):
             raise AssertionError(f"{key} lacks a guarded product under {folder.name}")
 
 
+def check_focus(dxc, folder, keys, ghosts):
+    """Check the compiled sample coordinates and RGB consumers, not just changed digests."""
+    def assembly(key):
+        path = next(folder.glob(f"*__{key}__*.dxil"))
+        return subprocess.check_output([dxc, "-dumpbin", path], text=True)
+
+    for key in keys:
+        asm = assembly(key)
+        taps = re.findall(r"(%\d+) = call .*?@dx.op.sampleLevel.f32\(i32 62, %dx.types.Handle "
+                          r"(%\d+), %dx.types.Handle %\d+, float (%\d+), float (%\d+),", asm)
+        if len(taps) != 1:
+            raise AssertionError(f"{key} expected one streak sampling loop")
+        sample, texture, u, v = taps[0]
+        if f"@dx.op.getDimensions(i32 72, %dx.types.Handle {texture}," not in asm:
+            raise AssertionError(f"{key} aspect ratio missing")
+        # Follow SSA inputs of the common multiplier applied to all three
+        # channels. A vignette at the output pixel would fail this check.
+        defs = dict(re.findall(r"^  (%\d+) = (.+)$", asm, re.M))
+        products = {a: b for a, b in re.findall(r"fmul (?:fast )?float (%\d+), (%\d+)", asm)}
+        rgb = [name for name, expr in defs.items()
+               if re.match(rf"extractvalue %dx.types.ResRet.f32 {sample}, [012]$", expr)]
+        factors = {products.get(x) for x in rgb}
+        if len(rgb) != 3 or len(factors) != 1 or None in factors:
+            raise AssertionError(f"{key} expected one weight for all sampled RGB")
+        seen, pending = set(), list(factors)
+        while pending:
+            name = pending.pop()
+            if name in seen:
+                continue
+            seen.add(name)
+            if name not in (u, v, texture):
+                pending.extend(re.findall(r"%\d+", defs.get(name, "")))
+        if not {u, v, texture} <= seen:
+            raise AssertionError(f"{key} streak weight must use that tap's own UV and dimensions")
+    for key in ghosts:
+        asm = assembly(key)
+        for channel in range(3):
+            if f"@dx.op.storeOutput.f32(i32 5, i32 0, i32 0, i8 {channel}, float 0.000000e+00)" not in asm:
+                raise AssertionError(f"{key} nonzero ghost channel {channel}")
+
+
 def check_bloom(args):
     """Test the loader, interface and validator across both independent choices."""
     for vignette in (False, True):
-        for soft in (False, True):
+        for look, flags in (("", {"JAXE_FOCUSED_FLARES": "0"}),
+                            ("soft-bloom", {"JAXE_SOFT_BLOOM": "1"}),
+                            ("focused", {}), ("focused", {"JAXE_FOCUSED_FLARES": "1"})):
             root = args.replacements.resolve()
-            variant = root / ("vignette" if vignette else "") / ("soft-bloom" if soft else "")
+            variant = root / ("vignette" if vignette else "") / look
             path = variant / "7c649c422f6208e4.pixel.dxil"
             env = {k: v for k, v in os.environ.items() if not k.startswith("JAXE_") or k == "JAXE_DXIL"}
-            env.update(JAXE_VIGNETTE=str(int(vignette)), JAXE_SOFT_BLOOM=str(int(soft)),
-                       JAXE_SHADER_REPLACE=str(root))
+            env.update(JAXE_VIGNETTE=str(int(vignette)), JAXE_SHADER_REPLACE=str(root), **flags)
             sample = args.samples / "7c649c422f6208e4.dxbc"
             run = subprocess.run([args.exe, "translate", "--validate", "--list",
                                   sample if sample.exists() else args.samples],
@@ -75,7 +117,7 @@ def main():
     parser.add_argument("--exe", type=Path, default=Path("target/release/jaxe.exe"))
     parser.add_argument("--reference", type=Path, help="Pre-change JAXE_EMIT_DUMP folder")
     parser.add_argument("--dxc", type=Path, help="Also inspect legacy zero guards in optimized DXIL")
-    parser.add_argument("--replacements", type=Path, help="Validate the four final picture variants")
+    parser.add_argument("--replacements", type=Path, help="Validate all six final picture variants")
     args = parser.parse_args()
     inventory = Path(__file__).resolve().parents[1] / "docs/lighting/shader-map.csv"
     with inventory.open(encoding="utf-8-sig") as src:
@@ -90,19 +132,23 @@ def main():
     bloom = find("PS_DownSampleBloomFilter_")
     fog = find("CS_GenerateRayCoords_")
     cases = [
-        ("guard-off", dict(FOG_TILE_BOUNDS=0), fog),
+        ("guard-off", dict(FOG_TILE_BOUNDS=0, FOCUSED_FLARES=0), fog),
         ("native", dict(STARBURST=100, LENS_GHOSTS=100), set()),
         ("masked", dict(MASKED_GLARE=0), masked),
         ("unmasked", dict(UNMASKED_GLARE=0), unmasked),
         ("ghosts", dict(LENS_GHOSTS=0), ghosts),
         ("starburst", dict(STARBURST=65), masked | unmasked),
-        ("jitter", dict(GLARE_PRECISION=1), unmasked),
-        ("reciprocal", dict(BLOOM_PRECISION=1), bloom),
+        ("default", {}, masked | unmasked | ghosts),
+        ("focused", dict(FOCUSED_FLARES=1), masked | unmasked | ghosts),
+        ("focused-no-stars", dict(FOCUSED_FLARES=1, STARBURST=0), masked | unmasked | ghosts),
+        ("focused-off", dict(FOCUSED_FLARES=0), set()),
+        ("jitter", dict(GLARE_PRECISION=1, FOCUSED_FLARES=0), unmasked),
+        ("reciprocal", dict(BLOOM_PRECISION=1, FOCUSED_FLARES=0), bloom),
     ]
     with tempfile.TemporaryDirectory() as tmp:
         work = Path(tmp)
         (work / "empty").mkdir()
-        base = translate(args, work, "baseline")
+        base = translate(args, work, "baseline", FOCUSED_FLARES=0)
         if not entries.keys() <= base.keys():
             raise AssertionError(f"Missing samples {entries.keys() - base.keys()}")
         if args.reference:
@@ -113,6 +159,12 @@ def main():
             result = translate(args, work, name, **flags)
             if name == "guard-off" and args.reference and result != old:
                 raise AssertionError("Disabling fog correction did not restore original output")
+            if name == "default":
+                default = result
+                if args.dxc:
+                    check_focus(args.dxc, work / name, masked | unmasked, ghosts)
+            if name == "focused" and result != default:
+                raise AssertionError("Default launch and explicit Focused differ")
             delta = {k for k in base if base[k] != result.get(k)}
             print(name, len(result), "validated,", len(delta), "changed")
             if delta != expected or set(result) != set(base):

@@ -1,2 +1,5 @@
-OptiScaler nightly-20261206 (v10.0.0-pre1 bb537f52), https://github.com/optiscaler/OptiScaler-nightly, GPL-3.0
+OptiScaler nightly-20261229 (v10.0.1-pre1 17fca3b9), https://github.com/optiscaler/OptiScaler-nightly/releases/tag/nightly-20261229, GPL-3.0
 MFG Unlocker v1.7.3 (dashdogy/MFG-Unlocker, MIT), sha256 AE31D1D4...
+OptiScaler source https://github.com/optiscaler/OptiScaler/tree/17fca3b9746a606f75f21b4c421c22468a50cd01
+OptiScaler.dll SHA256 7CB8B416D6DC4FAB92845F2FF236F496E4EAA6852D37D9E305C5958F9F107C69
+LatencyFleX 2 core, Copyright Tatsuyuki Ishi and the LatencyFleX 2 contributors, adapted by OptiScaler, Apache-2.0.

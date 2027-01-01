@@ -112,6 +112,10 @@
 //! Here a block or an emptied small page that a read the layer serves still
 //! writes ([`install`]'s question, answered by the storage queue) rests
 //! until it does not, and is looked at again before the next block is taken.
+//! Of a small page that others still hold only the slots being written rest,
+//! and are looked at again when no page has the slots a hand-out wants
+//! (after vodka #4232 by v8816 and larp #368 by ExzoTikStyle,
+//! GPL-3.0-or-later).
 //! The title's count leaves at the release, as the title's does.
 //!
 //! **Checks.** A wrong hand-out corrupts memory silently. Every hand-out is
@@ -306,9 +310,13 @@ fn lower_budget() {
     // SAFETY: the title's pool budget, eight bytes in its mapped image.
     let own = unsafe { (t.budget as *const u64).read_volatile() };
     let mut asked = ASKED.load(Relaxed) & !0xFFFF;
-    let physical = crate::cardmem::auto::pool_capacity(
-        crate::host::host().map_or(0, |h| h.adapter_memory()),
-    );
+    let host = crate::host::host();
+    let shared = crate::host::intel::shared_memory();
+    // A UMA carve-out is neither a physical VRAM cap nor a VRAM profile.
+    // Zero lets the existing worker adjust categories on the live budget.
+    let physical = if shared { 0 } else {
+        crate::cardmem::auto::pool_capacity(host.map_or(0, |h| h.adapter_memory()))
+    };
     // Preserve native detail on roomy cards until pressure actually occurs.
     // The worker still uses the console floor when shrinking and recovering.
     if asked == 0 && auto::on() && own != 0 {
@@ -321,13 +329,25 @@ fn lower_budget() {
             auto::floor(native)
         };
         let process = crate::cardmem::figures().map_or(0, |f| f.budget);
-        let cap = small_card_cap(physical, process);
+        let cap = if shared {
+            let Some(cap) = shared_cap(process) else {
+                tracing::warn!("Intel UMA has no usable DXGI budget, leaving the title pool unchanged");
+                return;
+            };
+            tracing::info!(budget_mb = process >> 20, cap_mb = cap >> 20,
+                "Intel UMA streaming category limit");
+            cap
+        } else if crate::legacy_gpu::stream() && std::env::var_os("JAXE_STREAM_FLOOR_MB").is_none() {
+            legacy_start_cap(physical, process)
+        } else {
+            small_card_cap(physical, process)
+        };
         if cap < asked {
             tracing::info!(
                 card_mb = physical >> 20,
                 from_mb = asked >> 20,
                 to_mb = cap >> 20,
-                "streamed memory: a card under 10 GB starts the pool at a third of its memory"
+                "streamed memory: applying the starting limit"
             );
             asked = cap;
         }
@@ -401,7 +421,10 @@ fn lower_budget() {
 fn keep_total() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| {
-        let on = std::env::var("JAXE_STREAM_KEEP_TOTAL").is_ok_and(|v| matches!(v.trim(), "1" | "on" | "true"));
+        let on = std::env::var("JAXE_STREAM_KEEP_TOTAL").map_or_else(
+            |_| (crate::legacy_gpu::stream() || crate::host::intel::shared_memory()) && auto::on(),
+            |v| matches!(v.trim(), "1" | "on" | "true"),
+        );
         if on {
             tracing::info!("streamed memory: the title's total pool budget is kept, categories alone lowered (JAXE_STREAM_KEEP_TOTAL)");
         }
@@ -422,6 +445,57 @@ fn kept_total_without_switch_is_unchanged() {
 
 pub(crate) fn in_stream_pause() -> bool {
     auto::in_pause()
+}
+
+// Begin with the existing RX 5000 pacing of 300 MiB per GiB, still bounded
+// by the current DXGI budget. Leave the automatic controller enabled so
+// sustained spare memory can restore detail. Never shrink small UI categories.
+fn legacy_start_cap(physical: u64, process: u64) -> u64 {
+    let cap = small_card_cap(physical, process);
+    if physical == 0 || physical > 8 << 30 { return cap; }
+    cap.min((physical / 1024 * 300) & !0xffff)
+}
+
+#[test]
+fn legacy_streaming_reserves_mesh_room_and_allows_recovery() {
+    for (gb, mb) in [(4, 1200), (6, 1800), (8, 2400)] {
+        let physical = gb << 30;
+        let floor = legacy_start_cap(physical, physical);
+        assert_eq!(floor, mb << 20);
+        let pool = SmallPool::new(5 << 30, floor, physical);
+        assert!(pool.ceiling > floor && pool.ceiling <= physical / 3);
+        assert_eq!(scaled(64 << 20, floor, 5 << 30), 64 << 20);
+    }
+    assert_eq!(legacy_start_cap(8 << 30, 3 << 30), 1536 << 20);
+    assert_eq!(legacy_start_cap(16 << 30, 0), u64::MAX);
+}
+
+// Use the process budget even on UMA devices advertising just 128 MiB of
+// dedicated memory. A missing measurement must never shrink the pool to zero.
+fn shared_cap(process: u64) -> Option<u64> {
+    let aligned = (process / 3) & !0xFFFF;
+    (aligned != 0).then_some(aligned)
+}
+
+// A GPU allocation on UMA also consumes system memory. Keep room for the
+// rest of the process and let pending uploads and FG consume their usual reserve.
+fn shared_target(target: u64, used: u64, headroom: Option<(u64, u64)>) -> u64 {
+    let Some((ram, commit)) = headroom else { return target.min(used) };
+    target.min(used.saturating_add(ram.min(commit)).saturating_sub(1 << 30))
+}
+
+#[test]
+fn intel_uma_uses_process_budget_and_checks_ram_and_commit_separately() {
+    let gib = 1u64 << 30;
+    assert_eq!(small_card_cap(128 << 20, 6 * gib), (128 << 20) / 3 & !0xffff);
+    assert_eq!(shared_cap(6 * gib), Some(2 * gib));
+    assert_eq!(shared_cap(0), None);
+    assert_eq!(shared_cap(65535), None);
+    assert_eq!(shared_target(6 * gib, 2 * gib, None), 2 * gib);
+    for free in [(gib, 8 * gib), (8 * gib, gib)] {
+        assert_eq!(shared_target(6 * gib, 2 * gib, Some(free)), 2 * gib);
+    }
+    assert_eq!(shared_target(6 * gib, 2 * gib, Some((8 * gib, 9 * gib))), 6 * gib);
 }
 
 fn is_small_card(physical: u64) -> bool {
@@ -522,6 +596,10 @@ impl SmallPool {
     /// Whether a budget refusal can wait for growth. Arena misses and
     /// failures at the native total always remain visible to the controller.
     fn adjust(&mut self, spare: Option<u64>, room: u64, budget: u64, fg: u64) -> bool {
+        self.adjust_pending(spare, room, budget, fg, crate::cardmem::pending_textures())
+    }
+
+    fn adjust_pending(&mut self, spare: Option<u64>, room: u64, budget: u64, fg: u64, pending: u64) -> bool {
         let Some(spare) = spare else {
             self.full = 0;
             self.tight = 0;
@@ -533,7 +611,8 @@ impl SmallPool {
         // the world categories a larger share of that same total.
         let can_grow = room == 0 && (budget == 0 || !keep_total());
         let growing = can_grow && now < self.ceiling && self.cooldown == 0
-            && spare >= Self::RESERVE + Self::STEP + fg
+            // Pending texture blocks can delay growth, never force a shrink.
+            && spare.saturating_sub(pending) >= Self::RESERVE + Self::STEP + fg
             && (budget != 0 || auto::pool_used().saturating_add(Self::STEP) >= now);
         self.cooldown = self.cooldown.saturating_sub(1);
         self.full = if growing { self.full + 1 } else { 0 };
@@ -587,7 +666,9 @@ mod auto {
 
     pub(super) fn on() -> bool {
         ASKED.load(Relaxed) == 0 && std::env::var("JAXE_STREAM_AUTO")
-            .map_or_else(|_| crate::cardmem::auto::enabled(), |v| matches!(v.trim(), "1" | "on"))
+            .map_or_else(|_| crate::cardmem::auto::enabled()
+                || (crate::host::intel::shared_memory() && crate::cardmem::auto::requested()),
+                |v| matches!(v.trim(), "1" | "on"))
     }
 
     /// The normal floor: `JAXE_STREAM_FLOOR_MB` (the launcher's: 3600 for Series X, where 2000 left ground
@@ -596,7 +677,7 @@ mod auto {
         std::env::var("JAXE_STREAM_FLOOR_MB")
             .ok()
             .and_then(|v| v.trim().parse::<u64>().ok())
-            .or_else(|| crate::cardmem::auto::enabled().then(|| match crate::console::current() {
+            .or_else(|| (crate::cardmem::auto::enabled() || crate::host::intel::shared_memory()).then(|| match crate::console::current() {
                 crate::console::Console::SeriesS => 2000,
                 crate::console::Console::SeriesX => 3600,
             }))
@@ -711,11 +792,20 @@ mod auto {
                     continue;
                 };
                 let now = LOWERED.load(Relaxed);
-                let target = if crate::cardmem::auto::enabled() {
+                let shared = crate::host::intel::shared_memory();
+                let target = if shared {
+                    shared_target(f.target(), f.used, crate::host::memory_headroom())
+                        .saturating_sub(crate::cardmem::auto::fg_reserve())
+                } else if crate::cardmem::auto::enabled() {
                     f.target().saturating_sub(crate::cardmem::auto::fg_reserve())
                 } else {
                     f.target()
                 };
+                // Recheck the live UMA budget before any growth. A vanished
+                // budget freezes the worker, including its consecutive-growth count.
+                let ceiling = if shared {
+                    ceiling.min(shared_cap(f.budget).unwrap_or(now)).max(floor)
+                } else { ceiling };
                 let candidate = if target == 0 || in_pause() {
                     pressure = Pressure::default();
                     now
@@ -725,7 +815,14 @@ mod auto {
                     pressure = Pressure::default();
                     next(now, ceiling, floor, pool_used(), f.used, target)
                 };
-                let growing = candidate > now && !in_pause() && !crate::cardmem::auto::block_pool_growth();
+                // A transient reservation can postpone growth. Never shrink
+                // the pool or raise the pressure tier on unconfirmed use.
+                let growing = candidate > now && !in_pause()
+                    && !crate::cardmem::auto::block_pool_growth()
+                    && match crate::cardmem::pending_textures() {
+                        0 => true,
+                        bytes => f.used.saturating_add(bytes).saturating_add(HEADROOM) < target,
+                    };
                 GROWING.store(growing, Relaxed);
                 let to = if candidate < now {
                     full_ticks = 0;
@@ -750,7 +847,7 @@ mod auto {
                     from_mb = now >> 20,
                     to_mb = to >> 20,
                     card_used_mb = f.used >> 20,
-                    card_target_mb = f.target() >> 20,
+                    card_target_mb = target >> 20,
                     "streamed memory: pool budget moved with the card's memory (JAXE_STREAM_AUTO)"
                 );
             }
@@ -1152,6 +1249,16 @@ struct Block {
 struct Small {
     gpu: bool,
     used: u16,
+    /// Slots given back while a storage read still wrote them: free again
+    /// once it does not ([`State::settle_slots`]).
+    resting: u16,
+}
+
+impl Small {
+    /// The slots a hand-out may not take.
+    fn taken(self) -> u16 {
+        self.used | self.resting
+    }
 }
 
 /// The longest run of free slots in a small page's bitmap: its start and
@@ -1252,6 +1359,8 @@ struct State {
     /// page, order and committed pages): free again once it does not
     /// ([`State::settle`]).
     resting: Vec<(u32, usize, u32)>,
+    /// The small pages with resting slots, each once.
+    resting_small: Vec<u32>,
     /// What is handed out, by the allocator's own count: blocks of chunks
     /// (their chunks' bytes rounded to 64 KiB), small pages (64 KiB each).
     counted: u64,
@@ -1273,6 +1382,7 @@ impl State {
             small: BTreeMap::new(),
             runs: std::array::from_fn(|_| std::array::from_fn(|_| BTreeSet::new())),
             resting: Vec::new(),
+            resting_small: Vec::new(),
             counted: 0,
         }
     }
@@ -1288,15 +1398,15 @@ impl State {
         (page < self.pages).then_some(page)
     }
 
-    /// Whether a storage read still writes the block of 2^`order` pages at
-    /// `page`. Asks the scheduler's destination index with the allocator's
-    /// lock held: counted, with its time.
-    fn written(&self, page: u32, order: usize) -> bool {
+    /// Whether a storage read still writes `[at, at + len)`. Asks the
+    /// scheduler's destination index with the allocator's lock held:
+    /// counted, with its time.
+    fn written(at: usize, len: usize) -> bool {
         let Some(f) = IN_FLIGHT.get() else {
             return false;
         };
         let started = std::time::Instant::now();
-        let written = f(self.address(page), PAGE << order);
+        let written = f(at, len);
         add(IN_FLIGHT_ASKS, 1);
         add(IN_FLIGHT_NS, started.elapsed().as_nanos() as u64);
         written
@@ -1306,7 +1416,7 @@ impl State {
     /// committed, goes back to the free ones and its pages to the system,
     /// unless a storage read still writes it: then it rests as it is.
     fn give(&mut self, page: u32, order: usize, committed: u32) {
-        if self.written(page, order) {
+        if Self::written(self.address(page), PAGE << order) {
             self.resting.push((page, order, committed));
             add(RESTED, 1);
         } else {
@@ -1322,13 +1432,45 @@ impl State {
         }
         let resting = std::mem::take(&mut self.resting);
         for (page, order, committed) in resting {
-            if self.written(page, order) {
+            if Self::written(self.address(page), PAGE << order) {
                 self.resting.push((page, order, committed));
             } else {
                 self.decommit(page, committed);
                 self.buddy.give(page, order);
             }
         }
+    }
+
+    /// Those of `slots` (some) on `page` that a storage read still writes:
+    /// asked for all at once first, as nearly always none is.
+    fn written_slots(&self, page: u32, slots: u16) -> u16 {
+        let at = |slot: u32| self.address(page) + slot as usize * SLOT;
+        let (first, end) = (slots.trailing_zeros(), 16 - slots.leading_zeros());
+        if !Self::written(at(first), (end - first) as usize * SLOT) {
+            return 0;
+        }
+        (first..end)
+            .filter(|&slot| slots >> slot & 1 != 0 && Self::written(at(slot), SLOT))
+            .fold(0, |written, slot| written | 1 << slot)
+    }
+
+    /// The resting slots whose reads are done go back to the free ones.
+    fn settle_slots(&mut self) {
+        for page in std::mem::take(&mut self.resting_small) {
+            let mut s = self.small[&page];
+            s.resting = self.written_slots(page, s.resting);
+            self.set_small(page, s);
+            if s.resting != 0 {
+                self.resting_small.push(page);
+            }
+        }
+    }
+
+    /// The lowest small page of the class with `n` free slots in a row.
+    fn page_with(&self, n: u32, gpu: bool) -> Option<u32> {
+        (n as usize..=16)
+            .filter_map(|run| self.runs[usize::from(gpu)][run].first().copied())
+            .min()
     }
 
     /// Commits `pages` pages from `page`, which a hand-out takes from the
@@ -1447,10 +1589,10 @@ impl State {
     }
 
     fn index(&mut self, page: u32, s: Small, on: bool) {
-        let run = if s.used == u16::MAX {
+        let run = if s.taken() == u16::MAX {
             0
         } else {
-            longest_free(s.used).1
+            longest_free(s.taken()).1
         } as usize;
         if run == 0 {
             return;
@@ -1475,13 +1617,15 @@ impl State {
     /// unless it stands at the budget.
     fn slots(&mut self, t: &Locked, n: u32, gpu: bool) -> Option<usize> {
         if n <= 15 {
-            let found = (n as usize..=16)
-                .filter_map(|run| self.runs[usize::from(gpu)][run].first().copied())
-                .min();
+            let mut found = self.page_with(n, gpu);
+            if found.is_none() && !self.resting_small.is_empty() {
+                self.settle_slots();
+                found = self.page_with(n, gpu);
+            }
             if let Some(page) = found {
                 let mut s = self.small[&page];
                 let slot =
-                    first_fit(s.used, n).expect("a page indexed by its longest free run has it");
+                    first_fit(s.taken(), n).expect("a page indexed by its longest free run has it");
                 s.used |= (((1u32 << n) - 1) as u16) << slot;
                 self.set_small(page, s);
                 return Some(self.address(page) + slot as usize * SLOT);
@@ -1512,6 +1656,7 @@ impl State {
             Small {
                 gpu,
                 used: ((1u32 << n) - 1) as u16,
+                resting: 0,
             },
         );
         add(SMALL_PAGES, 1);
@@ -1547,6 +1692,7 @@ impl State {
                         Small {
                             gpu,
                             used: u16::MAX,
+                            resting: 0,
                         },
                     );
                     add(MADE_SMALL, 1);
@@ -1575,9 +1721,19 @@ impl State {
         crate::pieces::released(address, (n as usize) << 12);
         crate::rt::released(address, (n as usize) << 12);
         if s.used != 0 {
+            let written = self.written_slots(page, mask);
+            if written != 0 {
+                if s.resting == 0 {
+                    self.resting_small.push(page);
+                }
+                s.resting |= written;
+                add(RESTED, 1);
+            }
             self.set_small(page, s);
             return;
         }
+        // The whole page is asked about below, with the slots that rest.
+        self.resting_small.retain(|&p| p != page);
         self.index(page, self.small[&page], false);
         self.small.remove(&page);
         self.give(page, 0, 1);
@@ -1908,7 +2064,7 @@ const COMMITS: usize = 22;
 const DECOMMITS: usize = 23;
 /// Nanoseconds in the system's commits and decommits.
 const SYSTEM_NS: usize = 24;
-/// Asks whether a storage read writes a block ([`State::written`]), and
+/// Asks whether a storage read writes a range ([`State::written`]), and
 /// the nanoseconds in them.
 const IN_FLIGHT_ASKS: usize = 25;
 const IN_FLIGHT_NS: usize = 26;
@@ -1976,9 +2132,9 @@ pub(crate) fn line(frames: f64) {
     if !tracing::enabled!(tracing::Level::DEBUG) {
         return;
     }
-    let (counted, resting) = state()
-        .as_ref()
-        .map_or((0, 0), |s| (s.counted, s.resting.len()));
+    let (counted, resting) = state().as_ref().map_or((0, 0), |s| {
+        (s.counted, s.resting.len() + s.resting_small.len())
+    });
     let t = title();
     // SAFETY: the title's counters, eight bytes each in its image; read
     // without its lock, for the log.
@@ -1995,10 +2151,10 @@ pub(crate) fn line(frames: f64) {
         "streamed memory per frame (the layer's allocator): handed out {:.1} CPU blocks, {:.1} GPU blocks, {:.1} CPU \
          slot runs, {:.1} GPU slot runs ({:.1} new small pages); given back {:.1} CPU blocks, {:.1} GPU blocks, \
          {:.1} CPU slot runs, {:.1} GPU slot runs ({:.1} small pages emptied, {:.2} trims, {:.2} blocks made small \
-         pages); refused {:.2} for the budget, {:.2} maps undone, {:.2} for room in the arena; blocks given back \
+         pages); refused {:.2} for the budget, {:.2} maps undone, {:.2} for room in the arena; given back \
          under a read {:.2} (resting now {}); now in use {:.1} MB by its count, {:.1} MB by the title's \
          (g_mem_stream_pool_used, budget {:.1} MB), arena committed {:.1} MB ({:.1} commits and {:.1} decommits a \
-         frame, {:.3} ms in them); {:.1} asks whether a storage read writes a block, {:.3} ms in them; \
+         frame, {:.3} ms in them); {:.1} asks whether a storage read writes memory given back, {:.3} ms in them; \
          textures placed in it now {} of \
          {:.1} MB, {:.1} MB of that on pages that hold nothing else; loaded textures' pages given up to the system \
          since the start {:.1} MB; broken invariants since the start {}",
@@ -2293,6 +2449,54 @@ mod tests {
         serial
     }
 
+    #[test]
+    #[ignore = "isolated non-Intel D3D12 host with 6 GiB or more available and no stream overrides"]
+    fn intel_shared_pool_scales_world_keeps_ui_and_respects_manual_budget() {
+        let own = 3977 * MIB;
+        let _serial = title_of_statics(1024 * MIB, own);
+        T_CATEGORIES[0].store(1029 * MIB, Relaxed);
+        T_CATEGORIES[5].store(16 * MIB, Relaxed);
+        crate::host::intel::simulate(0x64a0, true, true, true);
+        crate::cardmem::auto::init(128 * MIB, false);
+        crate::cardmem::ask(Some(6144 * MIB));
+        assert!(!crate::cardmem::auto::enabled());
+        ASKED.store(1400 * MIB, Relaxed);
+        assert!(!auto::on());
+        ASKED.store(0, Relaxed);
+        assert!(auto::on());
+        assert_eq!(crate::cardmem::figures().unwrap().budget, 6144 * MIB);
+        lower_budget();
+        let start = auto::floor(own).min(2048 * MIB);
+        assert_eq!(LOWERED.load(Relaxed), start);
+        assert_eq!(T_BUDGET.load(Relaxed), own);
+        assert_eq!(T_CATEGORIES[0].load(Relaxed), scaled(1029 * MIB, start, own));
+        assert_eq!(T_CATEGORIES[5].load(Relaxed), 16 * MIB);
+    }
+
+    #[test]
+    #[ignore = "isolated D3D12 host with JAXE_TEST_VRAM_GB=6 and no explicit pool overrides"]
+    fn legacy_streaming_recovers_then_releases_world_detail_without_starving_ui() {
+        let own = 3977 * MIB;
+        let _serial = title_of_statics(1800 * MIB, own);
+        T_CATEGORIES[0].store(1029 * MIB, Relaxed);
+        T_CATEGORIES[5].store(16 * MIB, Relaxed);
+        crate::host::host().unwrap();
+        crate::legacy_gpu::simulate_small_card();
+        lower_budget();
+        let start = LOWERED.load(Relaxed);
+        assert!(start <= 1800 * MIB && start >= 1536 * MIB);
+        assert!(keep_total());
+        assert_eq!(T_BUDGET.load(Relaxed), own);
+        for _ in 0..5 { adjust_small_pool(Some(1024 * MIB), 0, 0); }
+        assert_eq!(LOWERED.load(Relaxed), start + SmallPool::STEP);
+        for _ in 0..2 { adjust_small_pool(Some(0), 0, 0); }
+        assert_eq!(LOWERED.load(Relaxed), start);
+        Locked::take().settle();
+        assert_eq!(T_CATEGORIES[0].load(Relaxed), scaled(1029 * MIB, start, own));
+        assert_eq!(T_CATEGORIES[5].load(Relaxed), 16 * MIB);
+        assert_eq!(T_BUDGET.load(Relaxed), own);
+    }
+
     // Use the real adapter init and a disposable title. The floor fixes the
     // starting size irrespective of how much VRAM other processes are using.
     #[test]
@@ -2374,6 +2578,7 @@ mod tests {
         let hot = Some(0);
         for _ in 0..6 {
             assert!(!pool.adjust(safe, 0, 0, 256 * MIB)); // FG reserve
+            assert!(!pool.adjust_pending(safe, 0, 0, 0, 256 * MIB));
             assert!(!pool.adjust(safe, 1, 0, 0)); // arena exhausted
             assert!(!pool.adjust(hot, 0, 0, 0));
         }
@@ -2391,6 +2596,12 @@ mod tests {
         assert_eq!(T_CATEGORIES[5].load(Relaxed), 16 * MIB);
         Locked::take().settle();
         assert_eq!(T_BUDGET.load(Relaxed), raised);
+        assert!(!pool.adjust(hot, 0, 0, 0));
+        assert_eq!(LOWERED.load(Relaxed), raised);
+        for _ in 0..3 {
+            assert!(!pool.adjust_pending(safe, 0, 0, 0, 1024 * MIB));
+        }
+        // Confirmed pressure still needs two consecutive samples.
         assert!(!pool.adjust(hot, 0, 0, 0));
         assert_eq!(LOWERED.load(Relaxed), raised);
         assert!(!pool.adjust(hot, 0, 0, 0));
@@ -2585,6 +2796,84 @@ mod tests {
         unsafe { free_map(map.as_mut_ptr()) };
         assert_eq!(T_USED.load(Relaxed), 2000 * MIB);
 
+        *state() = None;
+        // SAFETY: the test's reservation; nothing in it is handed out now.
+        unsafe { VirtualFree(base as *mut _, 0, MEM_RELEASE) };
+    }
+
+    /// A slot given back while a storage read still writes it is not handed
+    /// out again before the read is done, though a neighbour keeps its page;
+    /// one that no read writes is, at once.
+    #[test]
+    fn a_slot_a_read_still_writes_is_not_handed_out_again() {
+        use windows_sys::Win32::System::Memory::{
+            MEM_RELEASE, MEM_RESERVE, PAGE_READWRITE, VirtualAlloc, VirtualFree,
+        };
+        /// The address a read writes; none at 0.
+        static READ: AtomicUsize = AtomicUsize::new(0);
+        fn read_writes(at: usize, len: usize) -> bool {
+            (at..at + len).contains(&READ.load(Relaxed))
+        }
+        const ONE: u64 = SLOT as u64;
+        // One page of memory and of budget.
+        let _serial = title_of_statics(0, PAGE as u64);
+        let _ = IN_FLIGHT.set(read_writes);
+        // SAFETY: a new reservation, the test's own.
+        let base =
+            unsafe { VirtualAlloc(std::ptr::null(), PAGE, MEM_RESERVE, PAGE_READWRITE) } as usize;
+        assert_ne!(base, 0, "the test's arena was reserved");
+        *state() = Some(State::new(base, 1));
+        // SAFETY: maps of the title's shape, the test's own for the calls.
+        let (alloc, free) = (
+            |map: &mut Vec<u8>| unsafe { alloc_map(map.as_mut_ptr()) },
+            |map: &mut Vec<u8>| unsafe { free_map(map.as_mut_ptr()) },
+        );
+        let slot =
+            |map: &[u8]| (usize::from_le_bytes(map[24..32].try_into().unwrap()) - base) / SLOT;
+        for gpu in [false, true] {
+            let map = |size| {
+                if gpu {
+                    map_of_kinds(&[], &[size])
+                } else {
+                    map_of(&[size])
+                }
+            };
+            let (mut first, mut neighbour) = (map(ONE), map(ONE));
+            assert!(alloc(&mut first) && alloc(&mut neighbour));
+            assert_eq!((slot(&first), slot(&neighbour)), (0, 1));
+
+            // No read: the lowest free slot, which is the one just given back.
+            free(&mut first);
+            assert!(alloc(&mut first));
+            assert_eq!(slot(&first), 0);
+
+            // A read of its last byte: the next slot, and the page fills up
+            // around it.
+            READ.store(base + SLOT - 1, Relaxed);
+            free(&mut first);
+            let (mut next, mut rest) = (map(ONE), map(13 * ONE));
+            assert!(alloc(&mut next));
+            assert_eq!(slot(&next), 2, "the slot a read writes was handed out");
+            assert!(alloc(&mut rest));
+            assert!(!alloc(&mut first), "the slot a read writes was handed out");
+            // The read is done.
+            READ.store(0, Relaxed);
+            assert!(alloc(&mut first));
+            assert_eq!(slot(&first), 0);
+
+            // The page's last owner goes while a slot of it is written: the
+            // page is not used again before the read is done either.
+            READ.store(base, Relaxed);
+            for map in [&mut first, &mut neighbour, &mut next, &mut rest] {
+                free(map);
+            }
+            assert_eq!(T_USED.load(Relaxed), 0);
+            assert!(!alloc(&mut first));
+            READ.store(0, Relaxed);
+            assert!(alloc(&mut first));
+            free(&mut first);
+            assert_eq!(T_USED.load(Relaxed), 0);
+        }
         *state() = None;
         // SAFETY: the test's reservation; nothing in it is handed out now.
         unsafe { VirtualFree(base as *mut _, 0, MEM_RELEASE) };

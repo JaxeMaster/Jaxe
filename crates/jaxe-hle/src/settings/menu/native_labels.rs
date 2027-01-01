@@ -121,7 +121,7 @@ pub unsafe fn install(hash: &str, base: usize) {
     }
     let Some(path) = state()
         .as_ref()
-        .map(|s| s.path.with_file_name("slot-labels.ini"))
+        .map(|s| crate::modules::xgamesave::sessions::settings(&s.path).with_file_name("slot-labels.ini"))
     else {
         return;
     };

@@ -3,8 +3,8 @@ param([string]$Launcher = "$PSScriptRoot\..\release\jaxe.ps1")
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Windows.Forms
 $ast = [Management.Automation.Language.Parser]::ParseFile((Resolve-Path $Launcher).Path, [ref]$null, [ref]$null)
-$functions = 'Set-LearnedFsrScale','Get-Launch','Set-ReflectionSettings','Get-UserSwitches','Load-Settings','Save-Settings','Set-GameSettings',
-    'Sync-FromGameNow','Get-LinkedFrameGen','Set-UploadPolicy','Set-RadeonLighting','Resolve-AmdNrQuick','Get-Profile','Get-ProfileDisplay',
+$functions = 'Set-LearnedFsrScale','Get-HardwareSupport','Get-Launch','Set-ReflectionSettings','Get-RadioOverride','Get-UserSwitches','Load-Settings','Save-Settings','Set-GameSettings',
+    'Sync-FromGameNow','Sync-FromRestart','Get-LinkedFrameGen','Set-UploadPolicy','Set-RadeonLighting','Resolve-AmdNrQuick','Get-Profile','Get-ProfileDisplay',
     'Get-Series','Get-SeriesProfile','Remove-Star','Get-GameResolution','Get-GameUltrawide','Get-GameQuality',
     'Get-GameDisplay','Get-GameFsrVersion','Set-FrameGenKey','Get-ThemeHex','Set-StreamPolicy','Set-LensEffects',
     'Test-FlareEngine','Get-LensEffectsIssue','Test-MeshGuardGpu','Test-RadeonLightingFiles'
@@ -19,7 +19,7 @@ function Set-Title { $true }
 function Test-WindowsHdr { $false }
 function Get-UltrawideSize { $null }
 function Test-Rx6000Package { $false }
-function Test-OldEngine { $false }
+function Test-OldEngine { [bool]$script:rollback }
 function Select-PlayEngine { 'jaxe.exe' }
 $Root = Join-Path $env:TEMP ('jaxe-reflections-' + [guid]::NewGuid().ToString('N'))
 $Bin = Join-Path $Root 'bin'
@@ -264,6 +264,150 @@ try {
         }
     }
     'PASS Series X and S preserve deferred F10 picks across Play and respect reset'
+
+    # F10 writes graphics rows into the file that have no launcher setting. Play must leave a pick alone,
+    # and a row at its default.
+    $picks = [ordered]@{ambient_lighting_quality='high'; anisotropic_filtering='16x'; hair_quality='high'; terrain_quality='ultra'
+        terrain_shadow_quality='low'; water_reflection_quality='high'; water_refraction_quality='medium'; particle_lighting_quality='high'
+        scattering_volume_quality='low'; sharpen_enabled='off'; fsr_sharpen='0.4'; fsr_quality='4'}
+    foreach ($picked in $false,$true) {
+        $own = @($picks.Keys | ForEach-Object { "$_ = $(if ($picked) { $picks[$_] } else { 'default' })" })
+        $other = [IO.File]::ReadAllLines($file) | Where-Object { ($_ -split ' = ')[0] -notin $picks.Keys }
+        [IO.File]::WriteAllLines($file, [string[]](@($other) + $own))
+        foreach ($play in 1,2) {
+            [void](Sync-FromGameNow)
+            Set-GameSettings (Get-Launch $hw $s).Game
+            $lines = [IO.File]::ReadAllLines($file)
+            $lost = @($own | Where-Object { $_ -notin $lines })
+            if ($lost.Count) { throw "Play $play discarded $($lost.Count) of $($own.Count) F10 rows: $($lost -join ', ')" }
+        }
+    }
+    'PASS F10 rows without a launcher setting survive Play'
+
+    $s = [ordered]@{}
+    foreach ($key in $Defaults.Keys) { $s[$key] = $Defaults[$key] }
+    $s.GameDir = $Root
+    $hw = @{Gpu='RX 9070 XT'; Gen='RDNA4'; IsAMD=$true; VramGB=16; RamGB=32; Threads=16}
+    $s.SmoothOnce = '6'
+    $auto = Get-Launch $hw $s -ForGame
+    if ($s.Console -ne 'Profile' -or $auto.Cmd[1] -ne 'series-x' -or
+        $auto.Env.JAXE_PRO_DETAIL -eq '1' -or $auto.Game.full_size_reflections -ne 'off') {
+        throw 'A compatible GPU alone must not select PS5 Pro or its extra detail'
+    }
+    $small = @{Gpu='RX 7600'; Gen='RDNA3'; IsAMD=$true; VramGB=8; RamGB=16; Threads=8}
+    if ((Get-Launch $small $s).Game.lod_scale -ne '0.75' -or
+        (Get-Launch $hw $s).Game.lod_scale -ne 'default') {
+        throw 'Object distance stopped following the hardware profile'
+    }
+    $s.D_lod_scale = '1.5'
+    Set-GameSettings (Get-Launch $hw $s -ForGame).Game
+    if ('lod_scale = 1.5' -notin [IO.File]::ReadAllLines($file)) { throw 'Manual object distance lost' }
+    $s.D_lod_scale = 'Profile'
+    $s.DrawDistance = '75%'
+    Set-GameSettings (Get-Launch $hw $s -ForGame).Game
+    if ('lod_scale = 0.75' -notin [IO.File]::ReadAllLines($file)) { throw 'Draw distance scaling lost' }
+    $s.DrawDistance = '100%'
+    $s.Console = 'PS5 Pro'
+    'PASS profile and manual object distance reach the settings file'
+    $s.Extra = 'JAXE_PRO_DETAIL=0'
+    $base = Get-Launch $hw $s
+    if ($base.Game.reflection_quality -ne 'default' -or $base.Game.full_size_reflections -ne 'off') {
+        throw 'Ordinary Pro must keep the built-in preset'
+    }
+    $s.Extra = ''
+    Save-Settings $s
+    $s = Load-Settings
+    if ($s.Console -ne 'PS5 Pro' -or $s.Extra) { throw 'Saved PS5 Pro should need no extra variables' }
+    foreach ($adapter in @($hw, @{Gpu='RX 6800 XT'; Gen='RDNA2'; IsAMD=$true; VramGB=16; RamGB=23; Threads=12},
+        @{Gpu='GeForce RTX 4080'; IsAMD=$false; VramGB=16; RamGB=32; Threads=16},
+        @{Gpu='Intel Arc A770'; IsAMD=$false; VramGB=16; RamGB=32; Threads=16})) {
+        $trial = Get-Launch $adapter $s
+        $play = Get-Launch $adapter $s -ForGame
+        if ($trial.Game.reflection_quality -ne 'ultra' -or $trial.Game.full_size_reflections -ne 'on' -or
+            $play.Cmd[1] -ne 'ps5-pro' -or $play.Env.JAXE_PRO_DETAIL -ne '1' -or
+            $play.Game.full_size_reflections -ne 'on' -or $play.Env.JAXE_FULL_SIZE_REFLECTIONS -ne '1' -or
+            $trial.Env.JAXE_FULL_SIZE_REFLECTIONS -ne '1' -or $trial.Env.JAXE_PRO_DETAIL -ne '1' -or
+            $trial.Game.volumetrics_quality -ne 'high' -or $trial.Game.texture_streaming_quality -ne 'high' -or
+            $trial.Game.full_size_water -ne 'off' -or $trial.Game.full_size_glass -ne 'off') {
+            throw "Pro detail did not reach the game and precompile on $($adapter.Gpu)"
+        }
+    }
+    foreach ($override in @(@{VramGB=8}, @{VramGB=12}, @{RamGB=16}, @{ClassicVramGB=8},
+        @{Gpu='GeForce RTX 4090 Laptop GPU'; IsAMD=$false; Gen=''},
+        @{Gpu='Radeon VII'; Gen='Vega'}, @{Gpu='Unidentified'; Gen=''}, @{Gpu=''})) {
+        $adapter = $hw.Clone()
+        foreach ($k in $override.Keys) { $adapter[$k] = $override[$k] }
+        $s.Extra = 'JAXE_PRO_DETAIL=0'
+        $reference = Get-Launch $adapter $s
+        $s.Extra = ''
+        $trial = Get-Launch $adapter $s
+        if ($trial.Env.JAXE_PRO_DETAIL -eq '1' -or $trial.Game.full_size_reflections -ne 'off' -or
+            $trial.Game.texture_streaming_quality -ne $reference.Game.texture_streaming_quality -or
+            $trial.Game.volumetrics_quality -ne $reference.Game.volumetrics_quality) {
+            throw "Pro detail escaped its memory or desktop guard on $($adapter.Gpu)"
+        }
+    }
+    foreach ($case in 'RT off','rollback','generic','benchmark','Profile','Series X','Series S','limit') {
+        $copy = [ordered]@{}
+        foreach ($key in $s.Keys) { $copy[$key] = $s[$key] }
+        $script:rollback = $case -eq 'rollback'
+        $script:IrradianceLimit = $case -eq 'limit'
+        if ($case -eq 'generic') { $copy.GenericProfile = 'On' }
+        if ($case -eq 'benchmark') { $copy._Bench = $true }
+        if ($case -eq 'RT off') { $copy.Extra += ';JAXE_RT=off' }
+        if ($case -in 'Profile','Series X','Series S') { $copy.Console = $case }
+        $trial = Get-Launch $hw $copy
+        $copy.Extra += ';JAXE_PRO_DETAIL=1'
+        $forced = Get-Launch $hw $copy
+        $script:rollback = $false
+        $script:IrradianceLimit = $false
+        if ($trial.Env.JAXE_PRO_DETAIL -eq '1' -or $trial.Env.JAXE_FULL_SIZE_REFLECTIONS -eq '1' -or
+            $forced.Env.JAXE_PRO_DETAIL -eq '1' -or $forced.Env.JAXE_FULL_SIZE_REFLECTIONS -eq '1') {
+            throw "Pro detail escaped its guard for $case"
+        }
+    }
+    $s.D_volumetrics_quality = 'medium'
+    $s.D_texture_streaming_quality = 'low'
+    $s.D_global_illumination_quality = 'medium'
+    $manual = Get-Launch $hw $s
+    if ($manual.Game.volumetrics_quality -ne 'medium' -or $manual.Game.texture_streaming_quality -ne 'low' -or
+        $manual.Game.global_illumination_quality -ne 'medium' -or $manual.Game.full_size_reflections -ne 'off') {
+        throw 'An automatic Pro choice replaced a manual Detail pick'
+    }
+    $s.D_global_illumination_quality = 'Profile'
+    $s.D_reflection_quality = 'high'
+    if ((Get-Launch $hw $s).Game.reflection_quality -ne 'high') { throw 'Pro replaced a reflection pick' }
+    $s.D_reflection_quality = 'Profile'
+    Assert-Reflection ultra on default
+    Set-F10Reflection high
+    Assert-Reflection high off default
+    $s = Load-Settings
+    Assert-Reflection high off default
+    $s.D_reflection_quality = 'Profile'
+    Assert-Reflection ultra on default
+    $text = [IO.File]::ReadAllText($file).Replace('global_illumination_quality = default', 'global_illumination_quality = medium')
+    [IO.File]::WriteAllText($file, $text)
+    Assert-Reflection default off medium
+    $s = Load-Settings
+    Assert-Reflection default off medium
+    $s.D_global_illumination_quality = 'Profile'
+    $s.D_volumetrics_quality = 'Profile'
+    $s.D_texture_streaming_quality = 'Profile'
+    Assert-Reflection ultra on default
+    $s.Extra = 'JAXE_PRO_DETAIL=0'
+    Assert-Reflection default off default
+    foreach ($key in 'texture_streaming_quality','volumetrics_quality','lod_scale') {
+        if ("$key = $($base.Game[$key])" -notin [IO.File]::ReadAllLines($file)) { throw "Trial leaked $key" }
+    }
+    Save-Settings $s
+    $s = Load-Settings
+    Assert-Reflection default off default
+    $s.Extra = ''
+    Assert-Reflection ultra on default
+    $s.Console = 'Profile'
+    Assert-Reflection medium off default
+    if ((Get-Launch $hw $s -ForGame).Cmd[1] -ne 'series-x') { throw 'Profile did not restore Series X' }
+    'PASS explicit PS5 Pro defaults, memory and mode guards, manual choices, F10, opt-out and reset'
 } finally {
     if ((Split-Path $Root) -eq $env:TEMP -and (Split-Path $Root -Leaf) -match '^jaxe-reflections-[a-f0-9]{32}$') {
         Remove-Item -LiteralPath $Root -Recurse -Force

@@ -31,8 +31,6 @@ try {
     [void][IO.Directory]::CreateDirectory($Bin)
     if ($Real) {
         foreach ($key in $Real) {
-            $pin = $ModCatalog[$key].Pin
-            if ($pin) { Assert (!(Install-Addon $key -Pinned)) "$key pinned download" }
             $t = Get-Date; $fail = Install-Addon $key
             Assert (!$fail) "$key download $fail"
             $files = [IO.Directory]::GetFiles("$AddonDir\$key\files", '*', 'AllDirectories')
@@ -127,13 +125,65 @@ try {
     Assert ((Test-Path $garage) -and (Set-Addons $s $true) -eq $false -and (Test-Path $garage) -and $script:notice -match 'gone for good') 'no start without the garage unless the player agrees'
     $script:answer = 'Yes'; Assert ((Set-Addons $s $true) -and !(Test-Path $garage)) 'the player agreed'
     $s.AddGarage = 'Off'; $s.Multiplayer = 'Off'
-    $good = New-Release 'p1' @{ 'prone-firing.asi' = 'prone' }; $ModCatalog.AddProne.Pin = @{ Tag = 'p1'; Name = $good.Name; Url = $good.Url; Sha = $good.Sha }
-    $s.AddProne = 'On'; $before = $script:checks; [void](Set-Addons $s $false)
-    Assert ((Test-Path "$Root\mods\prone-firing.asi") -and $script:checks -eq $before) 'on by default: exactly the pinned file'
-    [void](Set-Addon 'AddProne' $false); [IO.Directory]::Move("$AddonDir\AddProne", "$Root\moved"); [void][IO.Directory]::CreateDirectory("$Root\preinstalled")
-    $ModCatalog.AddProne.Pin.Url = 'http://127.0.0.1:9/none'; $ModCatalog.AddProne.Pin.Packed = $good.Sha; [IO.File]::Copy("$Root\p1.zip", "$Root\preinstalled\AddProne.zip")
+    # A missing local package must never trigger the retired download or the release API.
+    $good = New-Release 'p1' @{ 'prone-firing.asi' = 'prone' }
+    $ModCatalog.AddProne.Pin = @{ Tag = 'p1'; Packed = $good.Sha }
+    $s.AddProne = 'On'; $before = $script:checks
+    Update-Addon AddProne
+    Assert ($script:checks -eq $before -and $script:notice -match 'AddProne.zip' -and !(Get-AddonVersion AddProne)) 'missing bundled mod explains recovery offline'
+    [void][IO.Directory]::CreateDirectory("$Root\preinstalled")
+    $packed = "$Root\preinstalled\AddProne.zip"
+    Write-Fixture $packed 'damaged'
+    Update-Addon AddProne
+    Assert ($script:notice -match 'checksum' -and !(Get-AddonVersion AddProne)) 'corrupt bundled mod is rejected'
+    [IO.File]::Copy("$Root\p1.zip", $packed, $true)
+    Update-Addon AddProne
+    Assert ((Get-AddonVersion AddProne) -eq 'p1' -and $script:checks -eq $before) 'manual install uses the verified local package'
+    $s.AddAutoUpdate = 'On'
+    [IO.File]::SetLastWriteTimeUtc("$AddonDir\AddProne\checked.txt", [DateTime]::UtcNow.AddHours(-7))
+    [IO.File]::Delete($packed)
+    Update-Addon AddProne
     [void](Set-Addons $s $false)
-    Assert (Test-Path "$Root\mods\prone-firing.asi") 'preinstalled: no download needed'
+    Assert ($script:checks -eq $before -and [IO.File]::ReadAllText("$Root\mods\prone-firing.asi") -eq 'prone') 'existing standalone copy survives manual and due automatic checks without VISE or ZIP'
+    [void](Set-Addon AddProne $false)
+    [IO.Directory]::Move("$AddonDir\AddProne", "$Root\moved")
+    [IO.File]::Copy("$Root\p1.zip", $packed)
+    [void](Set-Addons $s $false)
+    Assert ((Test-Path "$Root\mods\prone-firing.asi") -and $script:checks -eq $before) 'fresh Play installs the bundled mod offline'
+    $s.Multiplayer = 'On'
+    [void](Set-Addons $s $true)
+    Assert (!(Test-Path "$Root\mods\prone-firing.asi")) 'multiplayer removes the bundled mod'
+    $s.Multiplayer = 'Off'
+    $s.AddLeonida = 'On'
+    $lx = "$AddonDir\AddLeonida"
+    $lxFiles = @{ 'Leonida-Exchange/runtime/plugins/LeonidaExchange.asi' = 'plugin'
+        'Leonida-Exchange/scripts/leonida_exchange.luau' = 'script'
+        'Leonida-Exchange/LICENSE' = 'community'
+        'Leonida-Exchange/LICENSE-MIT' = 'legacy'
+        'Leonida-Exchange/native/Luau-LICENSE.txt' = 'luau'
+        'Leonida-Exchange/i18n/licenses/NotoSans-OFL.txt' = 'font'
+        'Leonida-Exchange/native/unrelated.dll' = 'ignore' }
+    $script:release = New-Release 'v1.4.1' $lxFiles
+    Write-Fixture "$lx\version.txt" 'v1.4.1'
+    Write-Fixture "$lx\files\bin\plugins\LeonidaExchange.asi" 'plugin'
+    Update-Addon AddLeonida
+    [void](Set-Addons $s $true)
+    $licenses = "$Bin\LeonidaExchange\licenses"
+    Assert ((Test-Path "$Bin\plugins\LeonidaExchange.asi") -and (Test-Path "$licenses\LICENSE-MIT") -and
+        (Test-Path "$licenses\Luau-LICENSE.txt") -and (Test-Path "$licenses\NotoSans-OFL.txt") -and
+        [IO.File]::ReadAllText("$licenses\LICENSE") -eq 'community' -and
+        !(Get-ChildItem $lx -Filter unrelated.dll -Recurse)) 'same-tag update restores only the Leonida notices alongside the plugin'
+    $s.AddLeonida = 'Off'
+    [void](Set-Addons $s $true)
+    Assert (!(Test-Path "$licenses\LICENSE") -and (Test-Path "$lx\files\bin\LeonidaExchange\licenses\LICENSE")) 'disabled Leonida keeps cached notices'
+    [IO.Directory]::Move($lx, "$Root\old-leonida")
+    $s.AddLeonida = 'On'
+    [void](Set-Addons $s $true)
+    Assert ((Test-Path "$licenses\LICENSE") -and (Test-Path "$Bin\plugins\LeonidaExchange.asi")) 'fresh Leonida install deploys notices and plugin'
+    $script:release = New-Release 'v1.4.2' @{ 'Leonida-Exchange/LICENSE' = 'only a license' }
+    Update-Addon AddLeonida
+    Assert ((Get-AddonVersion AddLeonida) -eq 'v1.4.1' -and (Test-Path "$Bin\plugins\LeonidaExchange.asi")) 'notices alone cannot replace a working mod'
+    $s.AddLeonida = 'Off'
     # Upgrades may keep both the previous setting and installed files. Never contact an author in this test.
     $s.AddSpotify = 'On'; $s.AddAutoUpdate = 'On'; $script:notice = ''; $before = $script:checks
     Assert (!$ModCatalog.Contains('AddSpotify')) 'the retired radio has no install or update entry'
@@ -160,7 +210,7 @@ try {
     [IO.File]::SetLastWriteTimeUtc("$live\ViceHook.dll", [IO.File]::GetLastWriteTimeUtc("$old\files\bin\mods\ViceHook.dll"))
     Assert ((Set-Addons $s $false) -and [IO.File]::ReadAllText("$live\ViceHook.dll") -eq 'my copy') 'preserve a replacement even with identical size and timestamp'
     Update-Addon 'AddSpotify'
-    Assert ((Install-Addon 'AddSpotify' -Pinned) -and !(Set-Addon 'AddSpotify' $true)) 'stale install and deployment requests are rejected'
+    Assert ((Install-Addon 'AddSpotify') -and !(Set-Addon 'AddSpotify' $true)) 'stale install and deployment requests are rejected'
     Assert (!(Test-Path "$live\zSpotifyRadioTrial.dll") -and $script:checks -eq $before) 'saved On and automatic updates cannot restore the retired radio'
     $s.AddAutoUpdate = 'Off'
     $s._Bench = '1'; [void](Set-Addons $s $false)

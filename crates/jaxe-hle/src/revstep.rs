@@ -17,11 +17,11 @@ use crate::snapgun::Linger;
 /// One active control: the pad source it is read from and the control's hash.
 type Seen = (u32, u32);
 
-const THROTTLE_SOURCE: u32 = 0x300c;
+pub(crate) const THROTTLE_SOURCE: u32 = 0x300c;
 
 /// Every stick and trigger control of the event, sorted as the snapshot is.
 /// None of them alone is particular to it, so the whole set is matched.
-const REV_CONTROLS: [Seen; 21] = [
+pub(crate) const REV_CONTROLS: [Seen; 21] = [
     (0x3001, 0x9e9c_0ee4),
     (0x3002, 0xcf8a_4eca),
     (0x3004, 0x9efb_5650),

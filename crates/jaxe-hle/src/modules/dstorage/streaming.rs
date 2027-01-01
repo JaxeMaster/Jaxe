@@ -68,7 +68,16 @@ impl Policy {
         // cores don't hide a small performance pool. A restricted process or a
         // host without topology can still qualify by logical processor count.
         let small = matches!(fast_cores, Some(1..=6)) || (1..=12).contains(&threads);
-        let eligible = adaptive && automatic;
+        // A pinned count normally opts out. Only an explicit storage trial
+        // with exactly the small automatic count can re-enable cooperation.
+        // Leave the count, priority override, FIFO and existing opt-outs alone.
+        let matching_trial = !automatic
+            && matches!(fast_cores, Some(2..=6))
+            && (2..=12).contains(&threads)
+            && pool.as_deref().and_then(|v| v.trim().parse::<usize>().ok())
+                == Some(super::shared_workers(threads))
+            && jaxe_core::support::selected(get("JAXE_SUPPORT_PACK").as_deref(), "storage");
+        let eligible = adaptive && (automatic || matching_trial);
         Self {
             fifo: enabled("JAXE_STREAM_FIFO", true),
             leaders: if threads > 12 { 2 } else { 1 },
@@ -149,6 +158,30 @@ mod tests {
         ] {
             assert!(p.fifo && !p.guard && !p.cooperate);
         }
+    }
+
+    #[test]
+    fn support_storage_only_opts_a_matching_manual_count_into_late_reads() {
+        let decide = |threads, cores, count, adaptive, guard, cooperate| {
+            let p = Policy::choose(threads, cores, adaptive, settings(&[
+                ("JAXE_DSTORAGE_WORKERS", count),
+                ("JAXE_SUPPORT_PACK", "storage"),
+                ("JAXE_STREAM_GUARD", guard),
+                ("JAXE_STREAM_COOPERATE", cooperate),
+            ]));
+            assert!(p.fifo);
+            let d = p.read(0, 2, Duration::from_millis(8));
+            (d.boost, d.cooperate)
+        };
+        let both = (true, true);
+        let neither = (false, false);
+        assert_eq!(decide(8, Some(4), "2", true, "auto", "auto"), both);
+        assert_eq!(decide(12, Some(6), "3", true, "0", "auto"), (false, true));
+        assert_eq!(decide(8, Some(4), "2", true, "auto", "0"), (true, false));
+        assert_eq!(decide(8, Some(4), "2", false, "1", "1"), neither);
+        assert_eq!(decide(8, Some(4), "3", true, "1", "1"), neither);
+        assert_eq!(decide(8, None, "2", true, "1", "1"), neither);
+        assert_eq!(decide(24, Some(12), "6", true, "1", "1"), neither);
     }
 
     #[test]

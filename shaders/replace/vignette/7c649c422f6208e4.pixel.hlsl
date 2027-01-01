@@ -114,6 +114,9 @@
 //
 // Names are the decompile's; what the title calls the values is not known.
 
+#ifdef JAXE_FOCUSED_FLARES
+#include "focused_bloom.hlsli"
+#endif
 cbuffer UserData : register(b0, space0) { uint4 ud[3]; };   // ud[2].x table A (dword 8), .y table B (dword 9)
 
 ByteAddressBuffer _9 : register(t252, space1);    // the tables' lists of view slots
@@ -737,6 +740,12 @@ void frag_main()
         float _2700 = asfloat(_2334);
         precise float _178 = _2635 * _2700;
         float4 _2707 = heap_tex2d(min(_9.Load(((_499 + 1248u) >> 5u) << 2u), 999999u)).Sample(_14, float2(mad(((_2671 == 0.0f) || _2690) ? 0.0f : _176, mad(heap_tex2darr(_2680).Load(int4(uint3(_2633, _2634, _2673), 0u)).x, 2.0f, -1.0f), TEXCOORD.x), mad(((_2672 == 0.0f) || _2690) ? 0.0f : _177, mad(heap_tex2darr(_2680).Load(int4(uint3(_2634, _2633, _2673), 0u)).x, 2.0f, -1.0f), TEXCOORD.y)));
+#ifdef JAXE_FOCUSED_FLARES
+        float3 bloom = focusedBloom(_2707.rgb, _2605, _1392, TEXCOORD.z, _2635, ud[2].z);
+        float _2720 = bloom.r + ((_2637 || (_2636 == 0.0f)) ? 0.0f : _174);
+        float _2721 = bloom.g + ((_2637 || (_2700 == 0.0f)) ? 0.0f : _178);
+        float _2722 = bloom.b + ((_2637 || (_2641 == 0.0f)) ? 0.0f : _175);
+#else
         float _2708 = _2707.x;
         float _2709 = _2707.y;
         float _2710 = _2707.z;
@@ -752,6 +761,7 @@ void frag_main()
         float _2720 = mad(_2605, (_1394 || (_2708 == 0.0f)) ? 0.0f : _179, (_2637 || (_2636 == 0.0f)) ? 0.0f : _174);
         float _2721 = mad(_2605, (_1394 || (_2709 == 0.0f)) ? 0.0f : _180, (_2637 || (_2700 == 0.0f)) ? 0.0f : _178);
         float _2722 = mad(_2605, (_1394 || (_2710 == 0.0f)) ? 0.0f : _181, (_2637 || (_2641 == 0.0f)) ? 0.0f : _175);
+#endif
         precise float _182 = _2720 * TEXCOORD.z;
         bool _2724 = TEXCOORD.z == 0.0f;
         float _2726 = ((_2720 == 0.0f) || _2724) ? 0.0f : _182;

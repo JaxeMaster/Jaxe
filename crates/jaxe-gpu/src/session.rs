@@ -24,5 +24,6 @@ pub(crate) fn presents() -> u64 {
 
 /// Flush the partial reporting window on a normal return from the title.
 pub fn finish() {
+    crate::mips::report_allocations();
     crate::host::report_hitches();
 }

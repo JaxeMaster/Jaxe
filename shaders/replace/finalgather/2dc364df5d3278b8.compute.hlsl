@@ -3,6 +3,10 @@
 #else
 #define LIGHT_COUNT(i, n)
 #endif
+#ifdef JAXE_TEXTURE_READS
+// Only the matching diagnostic DXIL uses this region of the counter buffer.
+#define READ_BASE 94u
+#endif
 // Adapted from Hyperport, GPL-3.0, https://github.com/mr-zetra/hyperport/tree/0202fa49292397e3921d0d4a879260f22ba10f9e/shaders/replace
 // Jaxe 2026-12-16: skip probe age lookup when reservoir and fallback are both missing.
 // 2dc364df5d3278b8, compute: Screen-Space Radiance Probe GI sampling (reservoir resampling,
@@ -159,6 +163,13 @@ float3 eval_probe_sh(ByteAddressBuffer shBuf, uint shBase, int probeIdx, SHBasis
     return max(0.0f, acc);
 }
 
+#ifdef JAXE_RT_OFF_INDIRECT
+#include "../rt_off_indirect.hlsli"
+#ifdef JAXE_WORLD_LIGHTING
+#include "../rt_off_world.hlsli"
+#endif
+#endif
+
 [WaveSize(32)]
 [numthreads(8, 4, 1)]
 void main(uint3 gid : SV_GroupID, uint3 gtid : SV_GroupThreadID)
@@ -205,6 +216,9 @@ void main(uint3 gid : SV_GroupID, uint3 gtid : SV_GroupThreadID)
     // 2. Depth == 0 or optional 16x16 tile skip mask -> unified early clear.
     Texture2D<float4> depthTex = ResourceDescriptorHeap[min(table_word_at(t0Base, 2752u), NULL_VIEW_SLOT)];
     float depth = depthTex.Load(int3(pix, 0)).x;
+#ifdef JAXE_TEXTURE_READS
+    LIGHT_COUNT(READ_BASE + 14u, 1u);
+#endif
 
     uint cbTileBase = 0u;
     uint cbTileWord = 0u;
@@ -218,6 +232,9 @@ void main(uint3 gid : SV_GroupID, uint3 gtid : SV_GroupThreadID)
         {
             Texture2D<float4> tileMaskTex = ResourceDescriptorHeap[min(table_word_at(t0Base, 1792u), NULL_VIEW_SLOT)];
             doClear = (asuint(tileMaskTex.Load(int3(pix >> 4u, 0)).x) != 0u);
+#ifdef JAXE_TEXTURE_READS
+            LIGHT_COUNT(READ_BASE + 15u, 1u);
+#endif
         }
     }
 
@@ -289,12 +306,18 @@ void main(uint3 gid : SV_GroupID, uint3 gtid : SV_GroupThreadID)
 
     Texture2D<float4> gbufNormRoughTex = ResourceDescriptorHeap[min(table_word_at(t1Base, 160u), NULL_VIEW_SLOT)];
     float4 normRough = gbufNormRoughTex.Load(int3(pix, 0));
+#ifdef JAXE_TEXTURE_READS
+    LIGHT_COUNT(READ_BASE + 16u, 1u);
+#endif
     float3 N = decode_oct24(normRough.xyz);
     float  roughLin = (float)(((uint)(255.0f * normRough.w)) & 127u) * 0.00787401572f;
     float  roughSq  = max(0.00100000005f, roughLin * roughLin);
 
     Texture2D<float4> gbufMatTex = ResourceDescriptorHeap[min(table_word_at(t0Base, 1856u), NULL_VIEW_SLOT)];
     bool  isFoliage   = ((asuint(gbufMatTex.Load(int3(fullPix, 0)).y) >> 3u) & 1u) != 0u;
+#ifdef JAXE_TEXTURE_READS
+    LIGHT_COUNT(READ_BASE + 17u, 1u);
+#endif
     float foliageMask = select(isFoliage, 1.0f, 0.0f);
 
     // 128x128x8 blue noise volume.
@@ -327,6 +350,10 @@ void main(uint3 gid : SV_GroupID, uint3 gtid : SV_GroupThreadID)
     Texture2D<float4> hfTexB = ResourceDescriptorHeap[min(table_word_at(t0Base, 3424u), NULL_VIEW_SLOT)];
     float hfTex0 = hfTexA.SampleLevel(s0, hfUV, 0.0f).x;
     float hfTex1 = hfTexB.SampleLevel(s0, hfUV, 0.0f).x;
+#ifdef JAXE_TEXTURE_READS
+    LIGHT_COUNT(READ_BASE + 12u, 1u);
+    LIGHT_COUNT(READ_BASE + 13u, 1u);
+#endif
 
     float invHfRange = 1.0f / gi1944.z;
     invHfRange = select(isinf(invHfRange), abs(invHfRange), invHfRange);
@@ -469,6 +496,9 @@ void main(uint3 gid : SV_GroupID, uint3 gtid : SV_GroupThreadID)
     float3 bnD = mad(bentNormTex.Load(int3(pixX,      pixY + 1u, 0)).xyz, 2.0f, -1.0f);
     float3 bnU = mad(bentNormTex.Load(int3(pixX,      pixY - 1u, 0)).xyz, 2.0f, -1.0f);
     float3 bnC = mad(bentNormTex.Load(int3(pixX,      pixY,      0)).xyz, 2.0f, -1.0f);
+#ifdef JAXE_TEXTURE_READS
+    LIGHT_COUNT(READ_BASE + 18u, 5u);
+#endif
 
     float wR = select(dot(bnR, N) > 0.0f, 0.800000012f, 0.0f);
     float wL = select(dot(bnL, N) > 0.0f, 0.800000012f, 0.0f);
@@ -478,27 +508,47 @@ void main(uint3 gid : SV_GroupID, uint3 gtid : SV_GroupThreadID)
     float invBnW   = 1.0f / (1.0f + wR + wL + wD + wU);
     float3 bnAvg   = (bnC + wR * bnR + wL * bnL + wD * bnD + wU * bnU) * invBnW;
     float bnLenAvg = (length(bnC) + wR * length(bnR) + wL * length(bnL) + wD * length(bnD) + wU * length(bnU)) * invBnW;
+#ifdef JAXE_RT_OFF_INDIRECT
+    float  bentLen = saturate(bnLenAvg);
+    float3 bentVec = gather_direction(bnAvg, N) * bentLen;
+#else
     float3 bentVec = normalize(bnAvg) * bnLenAvg;
     float  bentLen = length(bentVec);
+#endif
 
     float4 cbMain224 = asfloat(cbMain.Load4(min(cbMainBase + 224u, RAW_MAX_OFFSET)));
     float3 shDir   = N;
     float  aoFinal = bentLen;
+#ifdef JAXE_RT_OFF_INDIRECT
+    // lim(1 - aoBlend) = 0 for an open hemisphere. Starting at -1
+    // would zero the constant SH term and double the first-order band.
+    float  coneCos = 0.0f;
+#else
     float  coneCos = -1.0f;
+#endif
     if (bentLen < 1.0f)
     {
         float camScale = asfloat(cbCam.Load(min(cbCamBase + 84u, RAW_MAX_OFFSET))); // +80 .y
         float distT    = saturate(0.0500000007f * camScale * cam68.y * invLinearZ);
         float pExp     = lerp(cbMain224.x, select(isFoliage, cbMain224.y, bentPowDefault), distT);
+#ifdef JAXE_RT_OFF_INDIRECT
+        aoFinal = bentLen > 0.0f ? exp2(pExp * log2(bentLen)) : 0.0f;
+#else
         aoFinal        = exp2(pExp * log2(bentLen));
+#endif
 
         float aoWeight = asfloat(cbMain.Load(min(cbMainBase + 220u, RAW_MAX_OFFSET))); // +208 .w
         float aoBlend  = mad(aoWeight, aoFinal - 1.0f, 1.0f);
         coneCos        = saturate(1.0f - aoBlend);
         if (aoBlend > 0.0f)
         {
+#ifdef JAXE_RT_OFF_INDIRECT
+            float3 bentUnit = bentVec / max(aoFinal, 1.0e-8f);
+            shDir = gather_direction(lerp(bentUnit, N, aoBlend), N);
+#else
             float3 bentUnit = bentVec / aoFinal;
             shDir = normalize(lerp(bentUnit, N, aoBlend));
+#endif
         }
     }
 
@@ -571,6 +621,12 @@ void main(uint3 gid : SV_GroupID, uint3 gtid : SV_GroupThreadID)
     {
         diffIrr = (fallbackSh * INV_PI) * expCur.x;
     }
+#ifdef JAXE_WORLD_LIGHTING
+    // Snapshot the SH term before adding ambient, transmission or sky.
+    WorldSky field = (WorldSky)0;
+    field.localLight = local_probe(diffIrr);
+    field.enclosure = enclosure_mask(aoFinal, 0.0f);
+#endif
 
     // 7. Distant ambient tint and sky fallback.
     float4 cbMain416  = asfloat(cbMain.Load4(min(cbMainBase + 416u, RAW_MAX_OFFSET)));
@@ -598,6 +654,13 @@ void main(uint3 gid : SV_GroupID, uint3 gtid : SV_GroupThreadID)
 
         Texture2D<float4> skyMapTex = ResourceDescriptorHeap[min(table_word_at(t0Base, 2944u), NULL_VIEW_SLOT)];
         float3 skySample = skyMapTex.SampleLevel(s1, skyUV, skyLod).xyz;
+#ifdef JAXE_TEXTURE_READS
+        // Bucket the requested level before sampler filtering or clamping.
+        [unroll] for (uint level = 0u; level < 8u; ++level)
+        {
+            LIGHT_COUNT(READ_BASE + 4u + level, uint(clamp(floor(skyLod), 0.0f, 7.0f) == float(level)));
+        }
+#endif
 
         float4 skyCircle = asfloat(cbTile.Load4(min(cbTileBase + 2256u, RAW_MAX_OFFSET)));
         float3 skyAdd    = asfloat(cbTile.Load3(min(cbTileBase + 2884u, RAW_MAX_OFFSET))); // +2880 .yzw
@@ -614,9 +677,29 @@ void main(uint3 gid : SV_GroupID, uint3 gtid : SV_GroupThreadID)
             float t = saturate(mad(skyCircle.z, dist2D, -skyCircle.w) / (1.0f - skyCircle.w));
             radialFade = mad(t * t, mad(-2.0f, t, 3.0f), 9.99999975e-05f);
         }
+#ifdef JAXE_RT_OFF_INDIRECT
+        // A non-finite lookup would poison the native contribution even at
+        // zero distance weight. Preserve the diffuse already accumulated.
+        if (all((asuint(skyContrib) & 0x7fffffffu) < 0x7f800000u))
+            diffIrr = mad(skyContrib, radialFade, diffIrr);
+        // skyAdd and the probe contribution are already included in diffIrr.
+        diffIrr = repair_indirect(diffIrr, skySample * envSkyTint * skyWeight,
+            saturate(aoFinal) * saturate(min(hTerm, nzWeight)) * saturate(radialFade), distFade);
+#ifdef JAXE_WORLD_LIGHTING
+        field.transform = skyUVXform;
+        field.maxLod = skyLodMax;
+        field.tint = envSkyTint * skyWeight * saturate(aoFinal) * saturate(radialFade) * saturate(hTerm);
+        field.enclosure = enclosure_mask(aoFinal, saturate(hTerm) * saturate(radialFade));
+        diffIrr += sky_volume(skyMapTex, s1, field, -camNegPos, posRel);
+#endif
+#else
         diffIrr = mad(skyContrib, radialFade, diffIrr);
+#endif
     }
 
+#ifdef JAXE_WORLD_LIGHTING
+    diffIrr += local_volume(field, length(posRel));
+#endif
     float3 diffFinal = (diffIrr * hfTint) * expCur.y;
     if (packFlag != 0u)
     {
@@ -659,15 +742,37 @@ void main(uint3 gid : SV_GroupID, uint3 gtid : SV_GroupThreadID)
     // 9. Specular octahedral probe atlas lookups (unified [loop] sharing tangent basis & probe header).
     Texture2D<float4> giFlagsTex = ResourceDescriptorHeap[min(table_word_at(t1Base, 256u), NULL_VIEW_SLOT)];
     uint giFlags = asuint(giFlagsTex.Load(int3(pix, 0)).y);
+#ifdef JAXE_TEXTURE_READS
+    LIGHT_COUNT(READ_BASE + 19u, 1u);
+#endif
     const bool doSpec1 = (giFlags & 4u) != 0u;
     const bool doSpec2 = ((giFlags >> 3u) & 1u) != 0u;
     const bool isEvenPix = ((pixX | pixY) & 1u) == 0u;
 
     const bool hasSelProbe = selectedProbe >= 0;
+#ifdef JAXE_WORLD_LIGHTING
+    float3 missing1 = 0.0f, missing2 = 0.0f;
+    if (!hasSelProbe && (doSpec1 || doSpec2) && (skyWeight > 0.0f || any(field.localLight > 0.0f)))
+    {
+        Texture2D<float4> skyMapTex = ResourceDescriptorHeap[skyWeight > 0.0f ? min(table_word_at(t0Base, 2944u), NULL_VIEW_SLOT) : NULL_VIEW_SLOT];
+        if (doSpec1)
+        {
+            Texture2D<float4> specNormals = ResourceDescriptorHeap[min(tab1_320.x, NULL_VIEW_SLOT)];
+            float4 nr = specNormals.Load(int3(pix, 0));
+            missing1 = sky_reflection(skyMapTex, s1, field, worldPos, viewDir, decode_oct24(nr.xyz), nr.w * nr.w);
+        }
+        if (doSpec2)
+            missing2 = sky_reflection(skyMapTex, s1, field, worldPos, viewDir, N, roughSq);
+    }
+#endif
     RWTexture2D<float4> outSpec1Tex = ResourceDescriptorHeap[min(tab1_320.z, NULL_VIEW_SLOT)];
     if (!doSpec1 || !hasSelProbe)
     {
+#ifdef JAXE_WORLD_LIGHTING
+        outSpec1Tex[pix] = float4(missing1, 0.0f);
+#else
         outSpec1Tex[pix] = 0.0f;
+#endif
     }
 #ifdef JAXE_GI_CLEAR
     if (!doSpec2 || !hasSelProbe)
@@ -676,7 +781,11 @@ void main(uint3 gid : SV_GroupID, uint3 gtid : SV_GroupThreadID)
 #endif
     {
         RWTexture2D<float4> outSpec2Tex = ResourceDescriptorHeap[min(tab1_320.w, NULL_VIEW_SLOT)];
+#ifdef JAXE_WORLD_LIGHTING
+        outSpec2Tex[pix] = float4(missing2, 0.0f);
+#else
         outSpec2Tex[pix] = 0.0f;
+#endif
     }
 
     uint3 selProbeRaw = 0u;
@@ -720,6 +829,9 @@ void main(uint3 gid : SV_GroupID, uint3 gtid : SV_GroupThreadID)
             {
                 Texture2D<float4> gbufSpecNormTex = ResourceDescriptorHeap[min(tab1_320.x, NULL_VIEW_SLOT)];
                 float4 specNR = gbufSpecNormTex.Load(int3(pix, 0));
+#ifdef JAXE_TEXTURE_READS
+                LIGHT_COUNT(READ_BASE + 20u, 1u);
+#endif
                 surfN = decode_oct24(specNR.xyz);
                 rSq   = max(0.00100000005f, specNR.w * specNR.w);
             }
@@ -755,9 +867,26 @@ void main(uint3 gid : SV_GroupID, uint3 gtid : SV_GroupThreadID)
             float2 uv0 = mad(8.0f * clamp(octUV * res0, 0.5f, res0 - 0.5f), 1.0f / res0, tileXY) * invAtlasSize;
             float3 s0rgb = probeAtlasTex.SampleLevel(s0, uv0, mip0).xyz;
 
-            float res1 = (float)(8u >> ((uint)mip1 & 31u));
-            float2 uv1 = mad(8.0f * clamp(octUV * res1, 0.5f, res1 - 0.5f), 1.0f / res1, tileXY) * invAtlasSize;
-            float3 s1rgb = probeAtlasTex.SampleLevel(s0, uv1, mip1).xyz;
+            // At a clamped or integral LOD the next level has zero weight.
+            // Keep the original two samples for every fractional blend.
+#ifdef JAXE_GATHER_SINGLE
+            float3 s1rgb = s0rgb;
+            [branch] if (mipFrac != 0.0f)
+#else
+            float3 s1rgb;
+#endif
+            {
+                float res1 = (float)(8u >> ((uint)mip1 & 31u));
+                float2 uv1 = mad(8.0f * clamp(octUV * res1, 0.5f, res1 - 0.5f), 1.0f / res1, tileXY) * invAtlasSize;
+                s1rgb = probeAtlasTex.SampleLevel(s0, uv1, mip1).xyz;
+            }
+#ifdef JAXE_TEXTURE_READS
+            // Keep the destination uniform across all participating lanes.
+            [unroll] for (uint level = 0u; level < 4u; ++level)
+            {
+                LIGHT_COUNT(READ_BASE + level, uint(mip0 == float(level)) + uint(mip1 == float(level)));
+            }
+#endif
 
             float3 specRGB = lerp(s0rgb, s1rgb, mipFrac);
             if (sp == 0u)

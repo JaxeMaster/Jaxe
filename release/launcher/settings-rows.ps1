@@ -40,7 +40,7 @@ function New-UiRow($sec, [string]$label, [string]$key, $kind = 'text') {
     $labels[$key] = T "lbl.$key"
     $rec = [pscustomobject]@{ Key = $key; Page = $sec.Page; Sec = $sec; Index = $sec.Items.Count
         Kind = $kind; Combo = $false; Swatch = $false; Border = $null; Grid = $null; Label = $null
-        Hint = $null; Dot = $null; Ctl = $null; Steps = $null; Last = 0; State = ''
+        Hint = $null; Dot = $null; Ctl = $null; Steps = $null; Last = 0; State = ''; AnrLink = $null
         Slider = $null; ProfBtn = $null; ValText = $null; Changed = $false; Base = ''; SearchText = $null }
     [void]$sec.Items.Add($rec)
     $script:uiRows[$key] = $rec
@@ -98,9 +98,42 @@ function Initialize-SettingRow($rec) {
     $sec.Rows.Children.Insert($at, $bd)
     $rec.Border = $bd; $rec.Grid = $bd.Child; $rec.Label = $lt; $rec.Hint = $hint; $rec.Dot = $dot
     if ($rec.Changed) { $dot.Visibility = 'Visible' }
+    if ($script:adviceByKey -and $script:adviceByKey[$key]) { Set-AdviceMarker $rec $script:adviceByKey[$key] }
     if ($rec.Kind -eq 'choice') { New-ChoiceControl $rec }
     elseif ($rec.Kind -eq 'slider') { New-SliderControl $rec }
     if ($ModCatalog.Contains($key)) { Add-AddonButton $rec }
+    if ($key -in 'Upscaler','FrameGen') {
+        $rec.AnrLink = New-Btn 'ANR SDK 0.2.1' 'Btn' 'E8A7'
+        $rec.AnrLink.HorizontalAlignment = 'Left'
+        $rec.AnrLink.Margin = '0,6,0,0'
+        $rec.AnrLink.Add_Click({
+            $url = 'https://github.com/apex-compute/ANR/releases/tag/v0.2.1'
+            try { Start-Process -FilePath $url -ErrorAction Stop }
+            catch { Show-Toast $url 'E946' }
+        })
+        [void]$hint.Parent.Children.Add($rec.AnrLink)
+        Update-AnrView $key
+    }
+    if ($key -eq 'FrameGen') {
+        $script:fgUpdate = New-Btn '' 'Btn' 'E896'
+        Reg-T $script:fgUpdate.Label 'btn.updateFg' 'Get latest NoExcuse-FG'
+        $script:fgUpdate.HorizontalAlignment = 'Left'
+        $script:fgUpdate.Margin = '0,6,0,0'
+        $script:fgUpdate.Add_Click({ Request-NoExcuseFg })
+        [void]$hint.Parent.Children.Add($script:fgUpdate)
+        Update-NoExcuseFgView
+    }
+    if ($key -eq 'NoExcuseMode') {
+        $button = New-Btn '' 'Btn' 'E8A7'
+        Reg-T $button.Label 'btn.getNoExcuse' 'Get NoExcuse-SR'
+        $button.HorizontalAlignment = 'Left'
+        $button.Margin = '0,6,0,0'
+        $button.Add_Click({ Open-NoExcuseSetup })
+        [void]$hint.Parent.Children.Add($button)
+        $script:getNoExcuseButton = $button
+        Update-NoExcuseView
+    }
+    if ($key -eq 'FsrVersion') { $rec.Ctl.IsEnabled = $s.Upscaler -notin 'FSR 4.1.2 Lite (Experimental)','DittoSR (Experimental)','ANR SR (Experimental)','ANR RR (Experimental)','NoExcuse-SR','FSR 4 INT8 Exact (RX 6000/7000)','FSR 4 FP8 Exact (RX 9000)' }
     if ($key -eq 'UpscaleQuality') { $rec.Ctl.IsEnabled = $s.Upscaler -notin 'Off','Game' }
     if ($key -eq 'ShaderOptimizer') { Update-ShaderOptimizerView (Select-PlayEngine $hw $s) }
     if ($key -eq 'LensEffects') { Update-LensEffectsView }
@@ -113,6 +146,9 @@ function Add-RowControl($rec, $el) {
 function Get-OptDisplay([string]$key, [string]$v) {
     if ($key -eq 'Language') { return (Get-LangLabel $v) }
     if ($key -eq 'Theme') { return $v }
+    if ($key -eq 'Window' -and $v -eq 'Fullscreen') {
+        return ('{0} ({1})' -f (TL 'opt.Fullscreen' 'Fullscreen'), (TL 'opt.Borderless' 'Borderless'))
+    }
     if ($key -eq 'AmdNrQuickNr' -and $v -eq 'On') { return 'AMD-NR' }
     if ($key -eq 'AmdNrQuickNr' -and $v -eq 'Native Mochi') { return (T 'nr.native') }
     # Option values already contain the English labels, including any star.

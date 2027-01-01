@@ -7,16 +7,19 @@ use std::ffi::c_void;
 use windows_sys::Wdk::System::Threading::{
     NtQueryInformationThread, ThreadBasicInformation, ThreadQuerySetWin32StartAddress,
 };
-use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, INVALID_HANDLE_VALUE, LocalFree};
+use windows_sys::Win32::Foundation::{
+    CloseHandle, HANDLE, INVALID_HANDLE_VALUE, LocalFree, WAIT_ABANDONED, WAIT_OBJECT_0,
+};
 use windows_sys::Win32::System::Diagnostics::Debug::{
-    CONTEXT, CONTEXT_FULL_AMD64, GetThreadContext,
+    CONTEXT, CONTEXT_FULL_AMD64, GetThreadContext, ReadProcessMemory,
 };
 use windows_sys::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, TH32CS_SNAPTHREAD, THREADENTRY32, Thread32First, Thread32Next,
 };
 use windows_sys::Win32::System::Threading::{
-    GetCurrentProcessId, GetCurrentThreadId, GetThreadDescription, OpenThread, ResumeThread,
-    SuspendThread, THREAD_GET_CONTEXT, THREAD_QUERY_INFORMATION, THREAD_SUSPEND_RESUME,
+    CreateMutexW, GetCurrentProcess, GetCurrentProcessId, GetCurrentThreadId, GetThreadDescription,
+    OpenThread, ReleaseMutex, ResumeThread, SuspendThread, THREAD_GET_CONTEXT,
+    THREAD_QUERY_INFORMATION, THREAD_SUSPEND_RESUME, WaitForSingleObject,
 };
 
 use crate::crash::{MAX_FRAMES, locate, unwind_into};
@@ -57,6 +60,36 @@ struct BasicInfo {
 #[repr(C, align(16))]
 struct Aligned(CONTEXT);
 
+/// The mutex VISE's hook patches hold while they keep every other thread
+/// suspended (its `thread_suspend.cpp`). Null when it can't be made.
+fn hook_patch_lock(process: u32) -> HANDLE {
+    let name: Vec<u16> = format!("Local\\VISE.HookPatch.{process:08X}\0")
+        .encode_utf16()
+        .collect();
+    // SAFETY: a terminated name; the caller closes the handle.
+    unsafe { CreateMutexW(std::ptr::null(), 0, name.as_ptr()) }
+}
+
+/// Runs `f` while no hook patch has threads suspended; `None` when one still
+/// has after `wait_ms`. Suspending the patching thread itself would leave
+/// every thread suspended for good.
+fn between_patches<R>(lock: HANDLE, wait_ms: u32, f: impl FnOnce() -> R) -> Option<R> {
+    if lock.is_null() {
+        return Some(f());
+    }
+    // SAFETY: an open mutex, released below by the thread that took it.
+    if !matches!(
+        unsafe { WaitForSingleObject(lock, wait_ms) },
+        WAIT_OBJECT_0 | WAIT_ABANDONED
+    ) {
+        return None;
+    }
+    let result = f();
+    // SAFETY: as above.
+    unsafe { ReleaseMutex(lock) };
+    Some(result)
+}
+
 /// Prints every other thread's stack to stderr. Each thread is suspended
 /// only while its context is read and unwound into a buffer allocated
 /// beforehand (it may hold the heap lock).
@@ -88,6 +121,7 @@ pub fn dump_stacks() {
     // SAFETY: we opened it.
     unsafe { CloseHandle(snapshot) };
     eprintln!("jaxe: stacks of {} threads", ids.len());
+    let lock = hook_patch_lock(process);
     for id in ids {
         // SAFETY: opens a thread of our own process.
         let thread = unsafe {
@@ -100,7 +134,13 @@ pub fn dump_stacks() {
         if thread.is_null() {
             continue;
         }
-        let (frames, (priority, base)) = frames_of(thread);
+        let Some((frames, (priority, base))) = between_patches(lock, 2000, || frames_of(thread))
+        else {
+            eprintln!("  a hook patch keeps the threads suspended; no more stacks");
+            // SAFETY: we opened it.
+            unsafe { CloseHandle(thread) };
+            break;
+        };
         eprintln!(
             "  thread {id} \"{}\" start {} priority {priority} (base {base})",
             name_of(thread),
@@ -111,6 +151,10 @@ pub fn dump_stacks() {
         }
         // SAFETY: we opened it.
         unsafe { CloseHandle(thread) };
+    }
+    if !lock.is_null() {
+        // SAFETY: we made it.
+        unsafe { CloseHandle(lock) };
     }
 }
 
@@ -138,9 +182,6 @@ fn frames_of(thread: HANDLE) -> (Vec<u64>, (i32, i32)) {
     if status != 0 || info.teb.is_null() {
         return (frames, (0, 0));
     }
-    // SAFETY: the TEB of a live thread of this process: its NT_TIB holds
-    // the stack base at +8 and the stack limit at +0x10.
-    let (high, low) = unsafe { (info.teb.add(1).read(), info.teb.add(2).read()) };
     // SAFETY: zeroed is a valid CONTEXT.
     let mut context = Aligned(unsafe { std::mem::zeroed() });
     context.0.ContextFlags = CONTEXT_FULL_AMD64;
@@ -151,7 +192,19 @@ fn frames_of(thread: HANDLE) -> (Vec<u64>, (i32, i32)) {
         if SuspendThread(thread) == u32::MAX {
             return (frames, (info.priority, info.base_priority));
         }
-        if GetThreadContext(thread, &mut context.0) != 0 {
+        // The TEB's NT_TIB: the stack base at +8, the limit at +0x10. The
+        // thread may have ended since the query and its TEB be gone, so the
+        // system copies the two words and says whether it could.
+        let mut bounds = [0usize; 2];
+        let read = ReadProcessMemory(
+            GetCurrentProcess(),
+            info.teb.wrapping_add(1).cast(),
+            (&raw mut bounds).cast(),
+            size_of_val(&bounds),
+            std::ptr::null_mut(),
+        );
+        let [high, low] = bounds;
+        if read != 0 && GetThreadContext(thread, &mut context.0) != 0 {
             unwind_into(context.0, low, high, &mut frames);
         }
         ResumeThread(thread);
@@ -186,4 +239,85 @@ fn name_of(thread: HANDLE) -> String {
         LocalFree(name.cast::<c_void>());
         text
     }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::windows::io::AsRawHandle;
+    use std::process::{Command, Stdio};
+
+    #[test]
+    fn a_waiting_thread_has_frames() {
+        let (stop, wait) = std::sync::mpsc::channel::<()>();
+        let (ready, started) = std::sync::mpsc::channel();
+        let thread = std::thread::spawn(move || {
+            ready.send(()).unwrap();
+            let _ = wait.recv();
+        });
+        started.recv().unwrap();
+        let (frames, _) = frames_of(thread.as_raw_handle());
+        drop(stop);
+        thread.join().unwrap();
+        assert!(frames.len() > 1, "{frames:x?}");
+    }
+
+    /// A thread that ends after the query leaves a TEB address with nothing
+    /// behind it. Another process's thread gives such an address every time.
+    #[test]
+    fn a_thread_whose_teb_is_gone_has_no_frames() {
+        let mut child = Command::new("cmd")
+            .args(["/c", "pause"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap();
+        // SAFETY: a snapshot of the system's threads, read into a sized entry.
+        let thread = unsafe {
+            let snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
+            let mut entry: THREADENTRY32 = std::mem::zeroed();
+            entry.dwSize = size_of::<THREADENTRY32>() as u32;
+            let mut more = Thread32First(snapshot, &mut entry) != 0;
+            while more && entry.th32OwnerProcessID != child.id() {
+                more = Thread32Next(snapshot, &mut entry) != 0;
+            }
+            CloseHandle(snapshot);
+            assert!(more, "the child has no thread");
+            OpenThread(
+                THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT | THREAD_QUERY_INFORMATION,
+                0,
+                entry.th32ThreadID,
+            )
+        };
+        assert!(!thread.is_null());
+        let (frames, _) = frames_of(thread);
+        // SAFETY: we opened it.
+        unsafe { CloseHandle(thread) };
+        child.kill().unwrap();
+        child.wait().unwrap();
+        assert!(frames.is_empty(), "{frames:x?}");
+    }
+}
+
+#[test]
+fn a_stack_is_read_only_between_hook_patches() {
+    // Not this process's own name: a dump in another test may hold that one.
+    let lock = hook_patch_lock(u32::MAX);
+    assert!(!lock.is_null());
+    let shared = lock as usize;
+    let (held, holding) = std::sync::mpsc::channel();
+    let (done, end) = std::sync::mpsc::channel::<()>();
+    let patch = std::thread::spawn(move || {
+        between_patches(shared as HANDLE, 2000, || {
+            held.send(()).unwrap();
+            let _ = end.recv();
+        })
+    });
+    holding.recv().unwrap();
+    assert_eq!(between_patches(lock, 50, || ()), None);
+    done.send(()).unwrap();
+    assert_eq!(patch.join().unwrap(), Some(()));
+    assert_eq!(between_patches(lock, 2000, || ()), Some(()));
+    // SAFETY: we made it.
+    unsafe { CloseHandle(lock) };
 }

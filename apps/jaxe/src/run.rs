@@ -37,6 +37,7 @@ pub fn run(
     }
 
     if execute {
+        jaxe_loader::select_legacy_cpu();
         jaxe_gpu::session::boot("prepared");
         crate::pieces::table(&hash).map_err(anyhow::Error::msg)?;
     }
@@ -246,11 +247,11 @@ pub fn run(
     jaxe_hle::screenfx::from_env();
     // SAFETY: the mapped, bound image; no title thread runs yet.
     unsafe { jaxe_hle::screenfx::install(&hash, image.base()) };
+    // The settings file before the hooks that read it.
+    jaxe_hle::settings::load(jaxe_hle::runtime::title().settings_file());
     // SAFETY: mapped image before the title starts.
     unsafe { crate::no_rt::install(&hash, image.base(), image.info().size_of_image as usize) }
         .map_err(anyhow::Error::msg)?;
-    // The settings file before the hooks that read it.
-    jaxe_hle::settings::load(jaxe_hle::runtime::title().settings_file());
     // The ultrawide output built in (`jaxe-ultrawide`), when asked and the community mod's dll is not given. Its
     // options, when it patched the title, are for the capacities hook below (the alias pool its size needs).
     // SAFETY: the mapped, bound image; no title thread runs yet.
@@ -271,7 +272,7 @@ pub fn run(
         )
         .map_err(anyhow::Error::msg)?;
     }
-    jaxe_loader::report_crashes();
+    jaxe_loader::report_crashes()?;
     jaxe_loader::log_crashes_to(temp.with_file_name("crashes.log"));
     jaxe_hle::modules::kernel::report_host_aborts();
     jaxe_hle::runtime::use_console_timers();
@@ -289,6 +290,7 @@ pub fn run(
     crate::hooks::constant_uploads(&hash, image.base());
     crate::hooks::fence_wait(&hash, image.base());
     let expanded = crate::hooks::capacities(&hash, image.base(), native.as_ref());
+    crate::hooks::texture_records(&hash, image.base());
     // SAFETY: the title image is mapped and no title thread has started.
     unsafe {
         crate::hooks::loading_stream::install(&hash, &image);
@@ -311,6 +313,7 @@ pub fn run(
     crate::hooks::reflex(&hash, image.base());
     crate::hooks::global_tables(&hash, image.base());
     crate::hooks::descriptor_tables(&hash, image.base());
+    crate::hooks::wait_events(&hash, image.base());
     crate::hooks::wcheap_final(&hash, image.base());
     // The moving benchmark (`JAXE_DRIVE_BENCH=1`; unset: nothing installed or started).
     // SAFETY: the image is mapped at its base and no title code runs yet.
@@ -323,6 +326,8 @@ pub fn run(
     crate::hooks::view_pool_free(&hash, image.base());
     crate::hooks::stream_band_choice(&hash, image.base());
     crate::hooks::settings(&hash, image.base());
+    // SAFETY: settings are loaded and no title thread runs yet.
+    unsafe { crate::fog::install(&hash, image.base(), image.info().size_of_image as usize) };
     // Full-size car paint and optional glass and water reflections (see jaxe_hle::reflections).
     // SAFETY: the mapped title image; no title thread runs yet.
     if unsafe { jaxe_hle::reflections::install(&hash, image.base()) } {
@@ -333,7 +338,15 @@ pub fn run(
     }
     crate::hooks::first_person(&hash, image.base());
     crate::hooks::population(&hash, image.base());
+    // SAFETY: the mapped image is still single-threaded. A failed write
+    // must stop startup before a partly installed group can run.
+    unsafe { crate::fast_sim::install(&hash, image.base(), image.info().size_of_image as usize) }?;
+    // SAFETY: the title image is bound and no script or title thread has started.
+    unsafe {
+        crate::script_fixes::install(&hash, image.base(), image.info().size_of_image as usize)
+    }?;
     crate::hooks::camera_turn_limit(&hash, image.base());
+    crate::hooks::name_sets(&hash, image.base());
     crate::hooks::rain_height_range(&hash, image.base());
     // Weather and season cycle fixes (JAXE_WEATHER_FIX=0 turns them off).
     crate::weather::install(&hash, image.base());
@@ -349,6 +362,9 @@ pub fn run(
     crate::hooks::mip_counts(&hash, image.base());
     #[cfg(feature = "diagnostics")]
     crate::hooks::speech(&hash, image.base());
+    crate::hooks::entry_types::install(&hash, image.base());
+    crate::hooks::script_objects::install(&hash, image.base());
+    crate::hooks::workers::install(&hash, image.base());
     crate::hooks::video_planes(&hash, image.base());
     crate::heap_events::heap_events(&hash, image.base());
     // SAFETY: mapped and bound, the gameplay adapter has been selected and no title thread runs.
@@ -400,6 +416,7 @@ pub fn run(
     let main =
         unsafe { Arc::new(image).spawn_main(dlls, jaxe_hle::modules::placement::title_thread)? };
     let result = main.join();
+    crate::script_fixes::report();
     jaxe_gpu::session::finish();
     let code = result.map_err(|_| anyhow::anyhow!("title main thread panicked"))??;
     println!("title exited with {code}");

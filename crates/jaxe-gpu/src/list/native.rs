@@ -23,6 +23,23 @@ struct Active {
 }
 static ACTIVE: OnceLock<Active> = OnceLock::new();
 static COUNTS: [Tally; 9] = [const { Tally::new() }; 9];
+// Order is shared with the engine command entry table. Four existing
+// owners (readback, write-back, video and release) report in the same row.
+static COMMANDS: [Tally; 32] = [const { Tally::new() }; 32];
+
+pub fn commands_requested() -> bool {
+    crate::native_trials::options().commands
+}
+
+pub fn builder_ready() -> bool {
+    crate::bvh::hooked()
+}
+
+#[inline]
+pub fn command_recorded(site: usize) {
+    COMMANDS[site].add(1);
+}
+
 static BAD_OBJECT: Tally = Tally::new();
 static BAD_RANGE: Tally = Tally::new();
 static QUEUED: Tally = Tally::new();
@@ -45,6 +62,39 @@ pub enum Fallback {
 
 static FALLBACKS: [Tally; 5] = [const { Tally::new() }; 5];
 
+/// These events can overlap. A converted draw may also need a list.
+#[derive(Clone, Copy)]
+pub enum DrawPath {
+    Acquired,
+    LateMesh,
+    Fan,
+    Quads,
+}
+
+static DRAW_PATHS: [Tally; 4] = [const { Tally::new() }; 4];
+
+pub fn draw_path(path: DrawPath) {
+    DRAW_PATHS[path as usize].add(1);
+}
+
+/// Available before a direct mesh dispatch has selected a list.
+pub fn extended_draw_mode() -> Option<Mode> {
+    if !crate::native_trials::options().draws {
+        return None;
+    }
+    ACTIVE.get().map(|a| a.mode)
+}
+
+/// Number of packed buffer scopes consumed on the worker, after replay.
+#[cfg(feature = "bench")]
+pub fn recorded_buffer_scopes() -> u64 {
+    crate::native_trials::BUFFERS.get()
+}
+
+pub fn queued() -> u64 {
+    QUEUED.get()
+}
+
 /// Select the execution policy before title threads start. Never write directly
 /// to a list whose previous bindings might still be running on another thread.
 pub fn select(mode: Mode) -> bool {
@@ -56,6 +106,9 @@ pub fn select(mode: Mode) -> bool {
         Mode::Workers | Mode::WorkerCallbacks => noted::on(),
     };
     if !ready { return false; }
+    if mode != Mode::Direct && crate::mesh_emu::pairs::mode() == crate::mesh_emu::pairs::Mode::Off {
+        crate::native_trials::start();
+    }
     let table = match mode {
         Mode::Direct => &NEWER_LIST_FUNCTIONS,
         Mode::Workers | Mode::WorkerCallbacks => noted::functions(true),
@@ -185,7 +238,7 @@ impl Target {
             let Some(at) = argument_address(p as u64, len, offset, stride) else {
                 return reject(&BAD_RANGE, "outside argument buffer");
             };
-            if self.1 == Mode::Direct {
+            if self.1 == Mode::Direct || crate::native_trials::options().bind {
                 indirect = command(stride, args).map(|call| (call, at));
             } else {
                 // Use the layout just checked above. Workers retain the handles.
@@ -193,7 +246,9 @@ impl Target {
             }
         }
         if matches!(self.1, Mode::Workers | Mode::WorkerCallbacks) {
-            noted::record_native(this, work, single_mesh);
+            if !noted::record_bound(this, &work, indirect) {
+                noted::record_native(this, work, single_mesh);
+            }
             QUEUED.add(1);
             return;
         }
@@ -290,13 +345,22 @@ pub(crate) fn report() {
             masked,
             asynchronous,
         ] = std::array::from_fn(|i| COUNTS[i].get());
+        crate::native_trials::report();
+        if commands_requested() {
+            let sites = COMMANDS.each_ref().map(Tally::get);
+            tracing::info!(?sites, "native engine commands");
+        }
+        if crate::native_trials::options().draws {
+            let [acquired, late_mesh, fans, quads] = DRAW_PATHS.each_ref().map(Tally::get);
+            tracing::info!(acquired, late_mesh, fans, quads, "native draw paths");
+        }
         let [invalid_input, no_list, unsupported_list, topology, callback] =
             std::array::from_fn(|i| FALLBACKS[i].get());
         let original = invalid_input + no_list + unsupported_list + topology + callback;
         let sites = CALLBACKS.each_ref().map(Tally::get);
         tracing::info!(
             ?mode,
-            queued = QUEUED.get(),
+            queued = queued(),
             bad_object = BAD_OBJECT.get(),
             bad_range = BAD_RANGE.get(),
             invalid_input,

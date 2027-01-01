@@ -59,6 +59,11 @@ try {
         [IO.File]::WriteAllLines($advice,@('Recommended FSR scale 0.62 (current 0.67, target 60 FPS)',$e.JAXE_FSR_LEARN_PROFILE))
         Set-LearnedFsrScale $e $settings $hw 1080 'Quality' 60 $false $Root
         if ($e.JAXE_UPSCALER_SCALE -cne '0.62') { throw 'Advice was not applied' }
+        $generic = @{JAXE_UPSCALER='fsr'}
+        $settings.GenericProfile = 'On'
+        Set-LearnedFsrScale $generic $settings $hw 1080 'Quality' 60 $false $Root
+        if ($generic.Contains('JAXE_UPSCALER_SCALE')) { throw 'Generic launch reused the detected profile advice' }
+        $settings.GenericProfile = 'Off'
         $off = @{JAXE_UPSCALER='fsr';JAXE_ADAPTIVE_FSR='0'}
         Set-LearnedFsrScale $off $settings $hw 1080 'Quality' 60 $false $Root
         if ($off.Contains('JAXE_UPSCALER_SCALE') -or $off.Contains('JAXE_FSR_LEARN_PROFILE')) { throw 'FSR opt-out ignored' }
@@ -77,6 +82,12 @@ try {
         $e.JAXE_DRIVE_BENCH = '1'
         Set-LearnedFsrScale $e $settings $hw 1080 'Quality' 60 $false $Root
         if ($e.Contains('JAXE_UPSCALER_SCALE')) { throw 'Benchmark inherited advice' }
+        # Native is the full output size. Advice for it stays a suggestion.
+        $native = @{JAXE_UPSCALER='fsr'}
+        Set-LearnedFsrScale $native $settings $hw 1080 'Native' 60 $false $Root
+        [IO.File]::WriteAllLines($advice,@('Recommended FSR scale 0.95 (current 1.00, target 60 FPS)',$native.JAXE_FSR_LEARN_PROFILE))
+        Set-LearnedFsrScale $native $settings $hw 1080 'Native' 60 $false $Root
+        if ($native.Contains('JAXE_UPSCALER_SCALE')) { throw 'Native was lowered' }
     } finally {
         $env:JAXE_UPSCALER_SCALE = $oldScale
         $env:JAXE_ADAPTIVE_FSR = $oldAdaptive

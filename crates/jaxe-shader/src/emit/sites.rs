@@ -465,6 +465,12 @@ pub(super) fn feed(hash: u64, f: &mut super::by_hash::Feed) -> bool {
         return false;
     };
     f.u64(7);
+    if super::rdna4::enabled(super::rdna4::PROBE) && hash == 0xf22a_76fc_b967_ee59 {
+        f.u64(0xf22a_76fc_b967_ee59);
+    }
+    if super::rdna4::enabled(super::rdna4::LIMIT) {
+        f.u64(4095);
+    }
     f.list(sites, feed_site);
     if counted() {
         f.u32(first_ordinal(hash));

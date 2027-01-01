@@ -1,0 +1,248 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'">
+<title>Jaxe · Lamp trace</title>
+<style>
+body{margin:2em auto;padding:0 18px;max-width:1024px;background:#0d141e;color:#edf2f7;font:16px/1.5 system-ui}
+p,small{color:#b4c6db} h1{margin-bottom:0}button,select,input{font:inherit;accent-color:#5ce4c7}
+button,select{background:#1b2b40;color:white;padding:5px 12px;border:1px solid #456;border-radius:4px}
+canvas{display:block;width:100%;margin:12px 0;background:#131f2f;cursor:crosshair}
+input[type=range]{width:100%}strong{color:#6be8ce}em{color:#ffbf69;font-style:normal}
+output{font-variant-numeric:tabular-nums}section{display:grid;grid-template-columns:1fr 1fr;gap:14px}
+article{min-width:0} @media(max-width:720px){section{grid-template-columns:1fr}}
+</style>
+<h1>Lamp trace</h1>
+<p>Choose one <b>lamps-…</b> folder saved with Shift+2. The files stay on this computer.
+Click a bulb to follow its bright center. Click the second bulb for a comparison.
+If a marker jumps to another object, pick the pair again.</p>
+<input aria-label="Trace folder" type="file" id="files" webkitdirectory multiple>
+<p id="status" role="status">Waiting for a capture.</p>
+<main hidden id="review">
+<button id="play">Play</button> <button id="clear">Clear markers</button>
+<select aria-label="Image stage" id="stage">
+<option id="display" value="screen">Displayed frame</option><option value="source">HDR source</option>
+<option value="bloom">Visible glow</option><option id="prior" value="before" hidden>Glow before correction</option></select>
+<output id="number"></output>
+<canvas id="view" width="1024" height="320" aria-label="Frame with lamp markers"></canvas>
+<input type="range" min="0" max="0" id="at" aria-label="Frame">
+<p>The source, glow and display use different scales.
+<strong>First lamp</strong> and <em>second lamp</em> readings appear below each chart.
+The line breaks at missing frames. An apparent spike can come from an occlusion or a background light.</p>
+<section id="charts"></section>
+<small>Source and glow images use a logarithmic preview. Charts use linear luminance for the 5 × 5 source peak and the 7 × 7 glow sum.
+The display chart measures the mean brightness of the 9–15 pixel ring on the SDR screen (0–255). The images are joined by engine frame ID.
+Inspect the markers at each stage before drawing conclusions. Keep frame generation off. A marker outside the displayed crop has no halo reading.</small>
+</main>
+<script>
+"use strict";
+const $ = id => document.getElementById(id);
+const colors = ["#6be8ce", "#ffbf69"];
+const stages = ["source", "before", "bloom", "screen"];
+const names = ["HDR source peak", "Glow before correction", "Visible glow", "Displayed halo"];
+const suffix = ["source-67", "before-26", "bloom-26", "screen-28"];
+const W = 1024, H = 320;
+let frames = [], tracks = [], timer, request = 0;
+const half = j => j === 1 || j === 2;
+const uf = (bits, m) => {
+    const e = bits >>> m, f = (bits & ((1 << m) - 1)) / (1 << m);
+    if (e === 31) return 0;
+    return e ? (1 + f) * 2 ** (e - 15) : f * 2 ** -14;
+};
+function rgb(word, j) {
+    if (j === 3) return [word & 255, (word >>> 8) & 255, (word >>> 16) & 255];
+    if (j === 0) {
+        const k = 2 ** ((word >>> 27) - 24);
+        return [(word & 511)*k, ((word >>> 9) & 511)*k, ((word >>> 18) & 511)*k];
+    }
+    return [uf(word & 2047, 6), uf((word >>> 11) & 2047, 6), uf(word >>> 22, 5)];
+}
+function pixel(data,j,i) {
+    if (j!==0 || data.BYTES_PER_ELEMENT===4) return rgb(data[i],j);
+    return [0,1,2].map(c=>{
+        const half=data[4*i+c];
+        return half & 32768 ? 0 : uf(half,10);
+    });
+}
+// The game can downsample the glow before its own scaling step. Project
+// between the two pixel centers using the same crop origins as the recorder.
+function project(frame,x,y,reverse=false) {
+    if (!frame[3]) return [x,y];
+    const axis=(q,n,m,size,vertical)=>{
+        function origin(n) {
+            const half=Math.floor(n/2);
+            return vertical ? 2*(Math.floor(half/2)-Math.floor(half/12)-size/4)
+                : 2*Math.floor((half-size/2)/2);
+        }
+        if (reverse) [n,m]=[m,n];
+        return Math.round((q+origin(n)+0.5)*m/n-0.5-origin(m));
+    };
+    return [axis(x,frame[0].cols,frame[3].cols,W,false),axis(y,frame[0].rows,frame[3].rows,H,true)];
+}
+function lum(data, j, x, y) {
+    const [r,g,b] = pixel(data,j,y*(half(j) ? W/2 : W) + x);
+    return 0.2126*r + 0.7152*g + 0.0722*b;
+}
+function measure(frame, x, y) {
+    const vals = [0,frame[1]?0:null,0,null];
+    for (let i=-3; i<=3; i++) for (let k=-3; k<=3; k++) {
+        if (Math.max(Math.abs(i),Math.abs(k))<=2)
+            vals[0] = Math.max(vals[0],lum(frame[0],0,x+i,y+k));
+        for (let j=1; j<=2; j++) if (frame[j]) vals[j] += lum(frame[j],j,(x>>1)+i,(y>>1)+k);
+    }
+    const [sx,sy]=project(frame,x,y);
+    if (frame[3] && sx>=15 && sx<W-15 && sy>=15 && sy<H-15) {
+        let sum=0, count=0;
+        for (let i=-14; i<=14; i++) for (let k=-14; k<=14; k++) {
+            const r=i*i+k*k;
+            if (r>=81 && r<225) {sum+=lum(frame[3],3,sx+i,sy+k); count++;}
+        }
+        vals[3]=sum/count;
+    }
+    return {x,y,vals};
+}
+function follow(start,x,y) {
+    const track=[];
+    for (const dir of [-1,1]) {
+        let u=x, v=y;
+        for (let n=start; n>=0 && n<frames.length; n+=dir) {
+            if (n!==start && frames[n].id-frames[n-dir].id!==dir) break;
+            const a=frames[n].data;
+            let peak=0, at;
+            for (let i=-9; i<=9; i++) for (let k=-9; k<=9; k++) {
+                const px=u+i, py=v+k;
+                if (px<15 || px>=W-15 || py<15 || py>=H-15) continue;
+                const score=lum(a[0],0,px,py)/(1+0.07*(i*i+k*k));
+                if (score>peak) {peak=score; at=[px,py];}
+            }
+            if (peak<1) break;
+            [u,v]=at;
+            track[n]=measure(a,u,v);
+        }
+    }
+    return track;
+}
+function stop() {clearInterval(timer);timer=null;$("play").textContent="Play";}
+function chart(j,at) {
+    const cv=$("chart"+j), g=cv.getContext("2d");
+    const values=tracks.flatMap(t=>t.flatMap(p=>half(j) ? p.vals.slice(1,3) : [p.vals[j]]));
+    const max=j===3 ? 255 : Math.max(1,...values);
+    const pos=n=>50+(cv.width-60)*n/Math.max(1,frames.length-1);
+    g.clearRect(0,0,cv.width,cv.height);
+    g.font="15px system-ui";g.fillStyle="#adc1d1";
+    g.fillText(Math.ceil(max),4,17);g.fillText(0,4,cv.height-10);
+    g.fillRect(pos(at),0,1,cv.height);
+    tracks.forEach((tr,i)=>{
+        let drawing=false;
+        g.beginPath();g.strokeStyle=colors[i];g.lineWidth=2;
+        frames.forEach((f,n)=>{
+            const q=tr[n]?.vals[j];
+            if (q==null) {drawing=false;return;}
+            const y=10+(cv.height-20)*(1-q/max);
+            if (drawing) g.lineTo(pos(n),y); else g.moveTo(pos(n),y);
+            drawing=true;
+        });
+        g.stroke();
+    });
+    $("val"+j).textContent=tracks.map(t=>t[at]?.vals[j]?.toFixed(2) ?? "—").join("  /  ");
+}
+function draw() {
+    if (!frames.length) return;
+    const at=+$("at").value, f=frames[at], cv=$("view"), g=cv.getContext("2d");
+    let j=stages.indexOf($("stage").value);
+    if (!f.data[j]) {
+        g.clearRect(0,0,W,H);
+        $("number").textContent="Frame "+f.id+" · selected stage missing";
+        stages.forEach((_,k)=>{if (!$("panel"+k).hidden) chart(k,at);});
+        return;
+    }
+    const image=g.createImageData(W,H);
+    for(let i=0;i<W*H;i++) {
+        const index=half(j)?((i%W)>>1)+((i/W)>>1)*(W/2):i;
+        const c=pixel(f.data[j],j,index);
+        for(let k=0;k<3;k++) image.data[4*i+k]=j===3?c[k]:45*Math.log2(1+c[k]);
+        image.data[4*i+3]=255;
+    }
+    g.putImageData(image,0,0);
+    tracks.forEach((t,i)=>{
+        if (!t[at]) return;
+        g.strokeStyle=colors[i];g.lineWidth=1.5;
+        g.beginPath();const point=[t[at].x,t[at].y];
+        g.arc(...(j===3 ? project(f.data,...point) : point),12,0,Math.PI*2);g.stroke();
+    });
+    $("number").textContent="Frame "+f.id+" · "+(at+1)+"/"+frames.length;
+    stages.forEach((_,j)=>{if (!$("panel"+j).hidden) chart(j,at);});
+}
+$("files").onchange=async e=>{
+    const token=++request;
+    stop();frames=[];tracks=[];$("review").hidden=true;
+    const groups=new Map();
+    let folder;
+    for(const file of e.target.files) {
+        const m=/^(\d+)-(source-67|source-10|before-26|bloom-26|screen-28)-(\d+)x(\d+)\.bin$/.exec(file.name);
+        if (!m) continue;
+        const fp16=m[2]==="source-10", j=fp16 ? 0 : suffix.indexOf(m[2]);
+        if (file.size!==W*H*(half(j)?1:fp16?8:4)) continue;
+        if (+m[3]<(half(j)?W/2:W) || +m[4]<(half(j)?H/2:H) || +m[3]>16384 || +m[4]>16384) continue;
+        const id=Number(m[1]);
+        if (!Number.isSafeInteger(id)) continue;
+        const parent=file.webkitRelativePath?.split("/").slice(0,-1).join("/") ?? "";
+        folder ??= parent;
+        if (folder!==parent) {
+            $("status").textContent="Select one lamps-… folder, not the parent directory.";return;
+        }
+        if (!groups.has(id)) groups.set(id,[]);
+        const group=groups.get(id);
+        if (group[j] || groups.size>64) {
+            $("status").textContent="Select a single capture folder.";return;
+        }
+        group[j]={file,fp16,cols:+m[3],rows:+m[4]};
+    }
+    // An older experimental capture may also include the pre-correction glow.
+    const compatible=(src,glow)=>glow && glow.cols===Math.floor(src.cols/2) && glow.rows===Math.floor(src.rows/2);
+    const items=[...groups].filter(([,g])=>g[0] && compatible(g[0],g[2])
+        && (!g[1] || compatible(g[0],g[1]))).sort((a,b)=>a[0]-b[0]);
+    if (!items.length) {$("status").textContent="No complete frames. Check the directory and texture formats.";return;}
+    $("status").textContent="Reading frames…";
+    try {
+        const result=[];
+        for (const [id,files] of items) {
+            if (token!==request) return;
+            const data=await Promise.all(files.map(async ({file,fp16,cols,rows})=>{
+                const bytes=await file.arrayBuffer();
+                return Object.assign(fp16 ? new Uint16Array(bytes) : new Uint32Array(bytes),{cols,rows});
+            }));
+            result.push({id,data});
+        }
+        if (token!==request) return;
+        frames=result;
+        const prior=frames.some(f=>f.data[1]), screen=frames.some(f=>f.data[3]);
+        $("prior").hidden=$("panel1").hidden=!prior;
+        $("display").hidden=$("panel3").hidden=!screen;
+        $("stage").value=frames[0].data[3] ? "screen" : "source";
+        $("at").max=frames.length-1;$("at").value=0;
+        $("status").textContent=frames.length+" complete render frames at "+frames[0].data[0].cols+" × "+frames[0].data[0].rows+" · "+frames.filter(f=>f.data[3]).length+" displayed frames · "+(groups.size-frames.length)+" incomplete groups";
+        $("review").hidden=false;draw();
+    } catch { $("status").textContent="Could not read the trace. Try again after the capture finishes."; }
+};
+$("charts").innerHTML=names.map((name,j)=>'<article id="panel'+j+'">'+name+' <output id="val'+j+'"></output><canvas width="500" height="150" id="chart'+j+'"></canvas></article>').join("");
+$("view").onclick=e=>{
+    stop();
+    const n=+$("at").value;
+    if (!frames[n]?.data[stages.indexOf($("stage").value)]) return;
+    const point=[Math.floor(e.offsetX*W/e.target.clientWidth),Math.floor(e.offsetY*H/e.target.clientHeight)];
+    if (tracks.length===2) tracks=[];
+    tracks.push(follow(n,...($("stage").value==="screen" ? project(frames[n].data,...point,true) : point)));
+    draw();
+};
+$("clear").onclick=()=>{tracks=[];draw();};
+$("at").oninput=$("stage").onchange=()=>{stop();draw();};
+$("play").onclick=()=>{
+    if(timer){stop();return;}
+    if(+$("at").value===frames.length-1)$("at").value=0;
+    $("play").textContent="Pause";draw();
+    timer=setInterval(()=>{if(+$("at").value===frames.length-1)stop();else{$("at").stepUp();draw();}},100);
+};
+</script>
+</html>

@@ -51,7 +51,7 @@ const NON_FINITE_STEPS: u32 = 4;
 const BITS_STEPS: u32 = 4;
 
 /// What [`Module`] keeps for `JAXE_FAST_FP`.
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub(super) struct FastState {
     /// The flags written on a float operation that may have them (0: none).
     pub(super) flags: u8,

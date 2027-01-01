@@ -139,13 +139,32 @@ fn last_error() -> HRESULT {
     (0x8007_0000 | (code & 0xffff)) as i32
 }
 
-// shortcut: screenshots fail as if capture were unavailable. Taking one needs
-// a hook in the GPU side: the last presented frame read back as BGRA8 (size,
-// row pitch, bytes) on request, e.g. `jaxe_gpu::last_frame() ->
-// Option<Frame>`, copied from the back buffer after `PresentX`.
-extern "system" fn take_screenshot(_: This, _user: *const c_void, _result: *mut c_void) -> HRESULT {
-    tracing::debug!("screenshot: not taken");
-    NOT_SUPPORTED
+/// `XAppCaptureTakeScreenshotResult`: nothing may be written past it.
+#[repr(C)]
+struct ScreenshotResult {
+    /// Ends in a NUL.
+    local_id: [u8; 250],
+    /// 1: SDR, 2: HDR.
+    formats: u16,
+}
+const _: () = assert!(size_of::<ScreenshotResult>() == 252);
+
+/// Photo mode's shutter: saves the next picture shown as Print Screen does.
+/// Does not wait for it, as the title may call on the thread that presents.
+// shortcut: the title cannot open the picture again by its name.
+extern "system" fn take_screenshot(_: This, _user: *const c_void, result: *mut c_void) -> HRESULT {
+    if result.is_null() {
+        return super::xasync::E_INVALIDARG;
+    }
+    let time = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default();
+    let id = format!("Jaxe-{}", time.as_nanos());
+    let mut local_id = [0; 250];
+    local_id[..id.len()].copy_from_slice(id.as_bytes());
+    jaxe_gpu::screenshot::request_file();
+    tracing::info!("photo mode: the next picture is saved as a PNG");
+    put(result.cast(), ScreenshotResult { local_id, formats: 1 })
 }
 
 static HDR_VTABLE: Methods<5> = Methods([
@@ -165,11 +184,40 @@ static SHELL_VTABLE: Methods<6> = Methods([
     close_deferral as *const (),   // 0x28
 ]);
 
-static CAPTURE_VTABLE: Methods<6> = Methods([
+static CAPTURE_VTABLE: Methods<18> = Methods([
     missing::<0> as *const (),
     add_ref as *const (),
     add_ref as *const (),
     missing::<3> as *const (),    // 0x18 diagnostic screenshot
     missing::<4> as *const (),    // 0x20 diagnostic clip
     take_screenshot as *const (), // 0x28
+    // Named in the log if the title goes on to open the picture.
+    missing::<6> as *const (),
+    missing::<7> as *const (),
+    missing::<8> as *const (),
+    missing::<9> as *const (),
+    missing::<10> as *const (),
+    missing::<11> as *const (),
+    missing::<12> as *const (),
+    missing::<13> as *const (),
+    missing::<14> as *const (),
+    missing::<15> as *const (),
+    missing::<16> as *const (),
+    missing::<17> as *const (),
 ]);
+
+#[test]
+fn photo_mode_gets_a_name_in_exactly_its_own_252_bytes() {
+    // The title keeps this on its stack: 0xa5a5 stands for what lies behind it.
+    let mut title = [0xa5a5u16; 126 + 8];
+    let answer = take_screenshot(std::ptr::null(), std::ptr::null(), title.as_mut_ptr().cast());
+    assert_eq!(answer, super::xgameruntime::S_OK);
+    let bytes: Vec<u8> = title.iter().flat_map(|w| w.to_le_bytes()).collect();
+    assert!(bytes.starts_with(b"Jaxe-"));
+    let end = bytes.iter().position(|&b| b == 0).unwrap();
+    assert!(end < 250 && bytes[end..250].iter().all(|&b| b == 0));
+    assert_eq!(title[125], 1);
+    assert_eq!(title[126..], [0xa5a5; 8]);
+    let nowhere = take_screenshot(std::ptr::null(), std::ptr::null(), std::ptr::null_mut());
+    assert_eq!(nowhere, super::xasync::E_INVALIDARG);
+}

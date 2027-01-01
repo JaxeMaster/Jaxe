@@ -69,6 +69,12 @@ const FRAMES: u64 = 3;
 /// some 2,800 a frame.
 const LIMIT: usize = 65_536;
 
+// An ordinary burst of 2,800 slots fits in eleven polls. Do not retain
+// extra ready descriptors in the absence of known memory headroom.
+const BATCH: usize = 256;
+const MAX_CARRY: usize = 3072;
+const MIN_ROOM: u64 = 512 << 20;
+
 struct Waiting {
     slot: u64,
     /// The frame of the free.
@@ -85,6 +91,8 @@ struct Queue {
     /// Advancing this cursor avoids rescanning thousands of already-stamped
     /// entries on every `defer` / `send`.
     stamped: usize,
+    /// The frame when a poll left ready slots in the stamped prefix.
+    split_at: Option<u64>,
 }
 
 impl Queue {
@@ -92,6 +100,7 @@ impl Queue {
         Self {
             entries: VecDeque::new(),
             stamped: 0,
+            split_at: None,
         }
     }
 
@@ -103,8 +112,8 @@ impl Queue {
         });
     }
 
-    /// Stamps newly eligible entries starting at `self.stamped` and drains all
-    /// entries whose wait is over (or that exceed `LIMIT`).
+    /// Stamp eligible entries starting at `self.stamped`, then drain the
+    /// ready prefix. A limited poll leaves its tail in the original queue.
     fn take_ready(
         &mut self,
         frame: u64,
@@ -124,12 +133,50 @@ impl Queue {
             w.stamp = stamp_value;
             self.stamped += 1;
         }
+        let budget =
+            if self.stamped > BATCH && !allow_early && crate::native_trials::options().slots {
+                self.return_limit(frame, crate::cardmem::room().1)
+            } else {
+                usize::MAX
+            };
+        self.drain_ready(frame, finished, allow_early, budget)
+    }
+
+    // Only spread a burst within this frame. Only already-eligible slots
+    // are delayed, and a queue under pressure keeps the original drain.
+    fn return_limit(&self, frame: u64, room: Option<u64>) -> usize {
+        if self.split_at.is_some_and(|earlier| earlier != frame)
+            || self.entries.len() >= LIMIT / 4
+            || room.is_none_or(|bytes| bytes < MIN_ROOM)
+        {
+            return usize::MAX;
+        }
+        // Some of the stamped prefix may still be in flight. Counting it
+        // too can only reduce the number of eligible slots held back.
+        BATCH.max(self.stamped.saturating_sub(MAX_CARRY))
+    }
+
+    fn drain_ready(
+        &mut self,
+        frame: u64,
+        finished: u64,
+        allow_early: bool,
+        budget: usize,
+    ) -> (Vec<u64>, u64, u64) {
+        self.split_at = None;
         let mut ready = Vec::new();
         let mut early = 0u64;
         let mut waited_frames = 0u64;
         while let Some(w) = self.entries.front() {
             let over = allow_early && self.entries.len() > LIMIT;
             if !over && (w.stamp == 0 || finished < w.stamp) {
+                break;
+            }
+            if ready.len() == budget {
+                // Check eligibility before counting a split. The next
+                // poll must see these same entries and their original fences.
+                self.split_at = Some(frame);
+                SPLITS.fetch_add(1, Relaxed);
                 break;
             }
             let was_stamped = w.stamp != 0;
@@ -235,7 +282,7 @@ pub fn defer(slot: u64) {
         out
     };
     if push != 0 {
-        finish_send(push, ready, early, waited_frames);
+        finish_send(push, ready, early, waited_frames, &FREE_RETURNS);
     }
 }
 
@@ -267,10 +314,58 @@ pub(crate) fn send() {
         }
         out
     };
-    finish_send(push, ready, early, waited_frames);
+    finish_send(push, ready, early, waited_frames, &SUBMIT_RETURNS);
 }
 
-fn finish_send(push: usize, ready: Vec<u64>, early: u64, waited_frames: u64) {
+struct Returns {
+    batches: AtomicU64,
+    count: AtomicU64,
+    micros: AtomicU64,
+    largest: AtomicU64,
+    slowest: AtomicU64,
+}
+
+static SPLITS: AtomicU64 = AtomicU64::new(0);
+static FREE_RETURNS: Returns = Returns::new();
+static SUBMIT_RETURNS: Returns = Returns::new();
+
+impl Returns {
+    const fn new() -> Self {
+        Self {
+            batches: AtomicU64::new(0),
+            count: AtomicU64::new(0),
+            micros: AtomicU64::new(0),
+            largest: AtomicU64::new(0),
+            slowest: AtomicU64::new(0),
+        }
+    }
+
+    fn record(&self, n: u64, us: u64) {
+        self.batches.fetch_add(1, Relaxed);
+        self.count.fetch_add(n, Relaxed);
+        self.micros.fetch_add(us, Relaxed);
+        self.largest.fetch_max(n, Relaxed);
+        self.slowest.fetch_max(us, Relaxed);
+    }
+}
+
+pub(crate) fn report() {
+    for (caller, stats) in [("submit", &SUBMIT_RETURNS), ("free", &FREE_RETURNS)] {
+        tracing::info!(
+            caller,
+            batches = stats.batches.load(Relaxed),
+            returned = stats.count.load(Relaxed),
+            return_us = stats.micros.load(Relaxed),
+            peak_slots = stats.largest.swap(0, Relaxed),
+            peak_us = stats.slowest.swap(0, Relaxed),
+            splits = SPLITS.load(Relaxed),
+            early = FRAME[EARLY].load(Relaxed),
+            "view slot returns"
+        );
+    }
+}
+
+fn finish_send(push: usize, ready: Vec<u64>, early: u64, waited_frames: u64, stats: &Returns) {
     if waited_frames > 0 {
         FRAME[WAITED_FRAMES].fetch_add(waited_frames, Relaxed);
     }
@@ -286,7 +381,10 @@ fn finish_send(push: usize, ready: Vec<u64>, early: u64, waited_frames: u64) {
     if ready.is_empty() {
         return;
     }
-    FRAME[PUSHED].fetch_add(ready.len() as u64, Relaxed);
+    let n = ready.len() as u64;
+    let started = (crate::native_trials::profile() || crate::native_trials::options().slots)
+        .then(std::time::Instant::now);
+    FRAME[PUSHED].fetch_add(n, Relaxed);
     if let Some(w) = WAITING.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
         for &slot in &ready {
             w.remove(&slot);
@@ -301,6 +399,9 @@ fn finish_send(push: usize, ready: Vec<u64>, early: u64, waited_frames: u64) {
         // on another thread is made at once and must find no hold.
         crate::descriptor::view_slot_returning(slot);
         push(slot);
+    }
+    if let Some(at) = started {
+        stats.record(n, at.elapsed().as_micros() as u64);
     }
 }
 
@@ -433,6 +534,57 @@ pub(crate) fn line(frames: f64) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sliced_returns_catch_up_after_a_frame_and_keep_inflight_stamps() {
+        let mut q = Queue::new();
+        for n in 0..600 {
+            q.push(n, 1);
+        }
+        assert!(q.take_ready(4, 17, 16, false).0.is_empty());
+        q.push(600, 4);
+        assert!(q.take_ready(7, 42, 16, false).0.is_empty());
+        let limit = q.return_limit(7, Some(MIN_ROOM));
+        let (first, early, waited) = q.drain_ready(7, 17, false, limit);
+        assert_eq!(first, (0..256).collect::<Vec<_>>());
+        assert_eq!((early, waited), (0, 256 * 6));
+        assert_eq!(q.split_at, Some(7));
+        assert_eq!(q.stamped, 345);
+        assert_eq!(q.return_limit(7, Some(MIN_ROOM)), 256);
+        let next = q.return_limit(8, Some(MIN_ROOM));
+        assert_eq!(next, usize::MAX);
+        assert_eq!(
+            q.drain_ready(8, 41, false, next).0,
+            (256..600).collect::<Vec<_>>()
+        );
+        assert_eq!(q.split_at, None);
+        assert_eq!(q.entries.front().unwrap().stamp, 42);
+        assert_eq!(q.take_ready(8, 80, 42, false).0, [600]);
+        assert!(q.entries.is_empty());
+    }
+
+    #[test]
+    fn sliced_returns_keep_the_carry_bounded_and_bypass_pressure() {
+        let mut q = Queue::new();
+        for i in 0..5000 {
+            q.push(i, 2);
+        }
+        assert!(q.take_ready(5, 27, 16, false).0.is_empty());
+        assert_eq!(q.return_limit(5, None), usize::MAX);
+        assert_eq!(q.return_limit(5, Some(MIN_ROOM - 1)), usize::MAX);
+        let limit = q.return_limit(5, Some(MIN_ROOM));
+        assert_eq!(q.drain_ready(5, 27, false, limit).0.len(), 5000 - MAX_CARRY);
+        assert_eq!(q.entries.len(), MAX_CARRY);
+        while q.entries.len() < LIMIT / 4 {
+            q.push(5001, 5);
+        }
+        let limit = q.return_limit(5, Some(MIN_ROOM));
+        assert_eq!(limit, usize::MAX);
+        assert_eq!(q.drain_ready(5, 27, false, limit).0.len(), MAX_CARRY);
+        assert_eq!(q.stamped, 0);
+        assert_eq!(q.split_at, None);
+        assert!(q.take_ready(6, 28, 27, false).0.is_empty());
+    }
 
     fn ref_take_ready(
         q: &mut VecDeque<Waiting>,
@@ -625,5 +777,131 @@ mod tests {
             new_dt.as_secs_f64() * 1e3,
             old_dt.as_secs_f64() / new_dt.as_secs_f64(),
         );
+    }
+}
+
+// In an isolated process the callback stands in for the title's pool push.
+// Keep the real queue, registry, descriptor heap and D3D12 clear.
+#[cfg(test)]
+mod burst_tests {
+    use super::*;
+    use std::cell::RefCell;
+    use std::time::Instant;
+
+    thread_local! {
+        static RETURNED: RefCell<Vec<u64>> = const { RefCell::new(Vec::new()) };
+    }
+
+    extern "system" fn returned(handle: u64) -> u64 {
+        RETURNED.with_borrow_mut(|v| v.push(handle));
+        0
+    }
+
+    #[test]
+    #[ignore = "isolated AMD D3D12 heap and slot pool"]
+    fn native_ready_burst_preserves_held_slots_and_fifo_order() {
+        crate::native_trials::start();
+        let split = std::env::var("JAXE_NATIVE_SLOTS").as_deref() == Ok("1");
+        const N: usize = 2800;
+        let heap = crate::descriptor::test_view_heap_records(N as u32);
+        let host = heap.host().unwrap();
+        assert!(jaxe_shader::emit::host_is_amd_vendor());
+        let h = crate::host::host().unwrap();
+        let backing = h.uav_buffer(crate::hostmem::Pool::Copies, 65536).unwrap();
+        let handles: Vec<_> = (0..N).map(|i| heap.handle(i as u32).unwrap()).collect();
+        let list = h.new_list().unwrap();
+        list.note_gpu_work();
+        list.close();
+        h.execute(&[&list]);
+        let fence = crate::host::finished();
+        assert!(fence > 0);
+        placed(returned as *const () as usize);
+        RETURNED.with_borrow_mut(|v| v.reserve(N));
+        let repeats = if std::env::var_os("SLOT_TEST_TIMING").is_some() {
+            48
+        } else {
+            0
+        };
+        for size in [32, N] {
+            for pass in 0..=repeats {
+                RETURNED.with_borrow_mut(Vec::clear);
+                for (i, &slot) in handles[..size].iter().enumerate() {
+                    host.test_keep_returning_slot(i as u32, &backing);
+                    defer(slot);
+                }
+                // A registry texture must also remain held until that exact slot returns.
+                let held = (pass == 0)
+                    .then(|| crate::texevents::hold_returning_test_slot(handles[size - 1]));
+                {
+                    // Advance just the queue's frame clock to stamp the batch.
+                    // Production send() below observes a real completed fence.
+                    let mut queue = QUEUE.lock().unwrap();
+                    let f = crate::frame::current();
+                    assert!(queue.take_ready(f + 2, fence, fence, false).0.is_empty());
+                    assert_eq!(queue.stamped, 0);
+                    assert!(
+                        queue
+                            .take_ready(f + 3, fence, fence - 1, false)
+                            .0
+                            .is_empty()
+                    );
+                    assert_eq!(queue.stamped, size);
+                }
+                crate::cardmem::set_room(Some(1024 << 20));
+                let mut total = 0u128;
+                let mut peak = 0;
+                let mut sent = 0;
+                let mut calls = 0;
+                while sent < size {
+                    let begin = Instant::now();
+                    send();
+                    let ns = begin.elapsed().as_nanos();
+                    total += ns;
+                    peak = peak.max(ns);
+                    calls += 1;
+                    let n = RETURNED.with_borrow(Vec::len) - sent;
+                    assert_eq!(n, (size - sent).min(if split { 256 } else { usize::MAX }));
+                    sent += n;
+                    assert_eq!(HAS_WAITING.load(Acquire), sent < size);
+                    if pass == 0 {
+                        assert!(!waits(handles[sent - 1]));
+                        assert!(!host.keeps((sent - 1) as u32));
+                        assert_eq!(held.as_ref().unwrap().upgrade().is_some(), sent < size);
+                        if sent < size {
+                            assert!(host.keeps(sent as u32));
+                            assert!(waits(handles[sent]));
+                        }
+                    }
+                }
+                assert_eq!(QUEUE.lock().unwrap().stamped, 0);
+                assert!(QUEUE.lock().unwrap().entries.is_empty());
+                assert_eq!(FRAME[EARLY].load(Relaxed), 0);
+                RETURNED.with_borrow(|v| assert_eq!(&v[..], &handles[..size]));
+                assert!((0..size as u32).all(|i| !host.keeps(i)));
+                if pass != 0 {
+                    eprintln!(
+                        "burst size={size} pass={pass} calls={calls} peak_ns={peak} total_ns={total}"
+                    );
+                }
+            }
+        }
+        assert_eq!(
+            SPLITS.load(Relaxed),
+            if split { 10 * (repeats + 1) } else { 0 }
+        );
+        if crate::native_trials::profile() || split {
+            assert_eq!(
+                SUBMIT_RETURNS.count.load(Relaxed),
+                (repeats + 1) * (32 + N as u64)
+            );
+            assert_eq!(
+                SUBMIT_RETURNS.largest.load(Relaxed),
+                if split { 256 } else { N as u64 }
+            );
+            assert_eq!(FREE_RETURNS.count.load(Relaxed), 0);
+        }
+        // SAFETY: the isolated test still owns the live device.
+        unsafe { h.device.GetDeviceRemovedReason() }.unwrap();
+        assert_eq!(h.log_messages(), None);
     }
 }

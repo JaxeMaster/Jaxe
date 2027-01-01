@@ -3,7 +3,7 @@ use super::*;
 use super::super::activity;
 use jaxe_core::i18n::text;
 
-fn items(s: &State) -> Vec<(String, String)> {
+pub(super) fn controls(s: &State) -> Vec<(String, String)> {
     let mut list = vec![(text("quick.mark").into(), String::new())];
     for slot in 1..=PROFILE_SLOTS {
         list.push((
@@ -34,9 +34,36 @@ fn items(s: &State) -> Vec<(String, String)> {
             crate::screenfx::Effect::Vignette,
         ))),
     ));
+    list.push((
+        text("quick.translators").into(),
+        jaxe_core::config::translation_choice()
+            .map_or_else(|| text("quick.default").to_owned(), |v| v.to_string()),
+    ));
+    list
+}
+
+fn items(s: &State) -> Vec<(String, String)> {
+    let mut list = controls(s);
     list.extend(activity::rows());
     list
 }
+
+pub(super) fn reset() -> Result<(), &'static str> {
+    let old = jaxe_core::config::translation_choice();
+    if old.is_some() {
+        jaxe_core::config::save_translation_choice(0).map_err(|_| text("quick.write_failed"))?;
+    }
+    if jaxe_core::config::reset_recording_choice().is_err() {
+        if let Some(n) = old {
+            let _ = jaxe_core::config::save_translation_choice(n);
+        }
+        return Err(text("quick.write_failed"));
+    }
+    jaxe_gpu::frame_work::reset_inspection();
+    crate::screenfx::reset_vignette();
+    Ok(())
+}
+
 pub(super) fn act(s: &mut State, act: u32) {
     let n = items(s).len();
     let at = s.menu.cursor[TAB_QUICK].min(n - 1);
@@ -53,11 +80,17 @@ pub(super) fn act(s: &mut State, act: u32) {
     } else if act & (RIGHT | NEXT_PAGE) != 0 {
         s.menu.page = (TAB_QUICK + 1) % PAGE_COUNT;
     } else if act & CONFIRM != 0 {
-        let first_scene = PROFILE_SLOTS + 7;
-        if at > PROFILE_SLOTS && at < PROFILE_SLOTS + 6 {
+        let first_scene = controls(s).len() + 1;
+        if at > PROFILE_SLOTS && at < PROFILE_SLOTS + 7 {
             match at - PROFILE_SLOTS {
                 1 => {
                     if jaxe_core::config::next_recording_choice().is_err() {
+                        s.menu.note = Some(text("quick.write_failed").into());
+                    }
+                }
+                6 => {
+                    let next = (jaxe_core::config::translation_choice().unwrap_or_default() + 1) % 33;
+                    if jaxe_core::config::save_translation_choice(next).is_err() {
                         s.menu.note = Some(text("quick.write_failed").into());
                     }
                 }
@@ -81,8 +114,8 @@ pub(super) fn act(s: &mut State, act: u32) {
             .to_owned()
         } else if at <= PROFILE_SLOTS {
             load_profile(s, at)
-        } else if at >= first_scene && at - first_scene < activity::scene_count() {
-            text(if activity::replay(at - first_scene) {
+        } else if at >= first_scene && activity::can_pick(at - first_scene) {
+            text(if activity::pick(at - first_scene) {
                 "quick.queued"
             } else {
                 "quick.failed"

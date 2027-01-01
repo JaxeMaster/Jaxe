@@ -870,6 +870,14 @@ pub fn unlocking(lock: Lock) {
     if !crate::regions::meets_wc_heap(lock.ptr, lock.size) {
         return;
     }
+    // A read lock is never noted open ([`locked`]), so its unlock must not
+    // count off a write lock open at the same pointer: that lock's own
+    // unlock then found nothing open and left the GPU with old bytes.
+    if lock.mode == 1 {
+        #[cfg(feature = "diagnostics")]
+        counts::add(counts::NOT_FINAL + NotFinal::NotWrite as usize, 1);
+        return;
+    }
     let seen = {
         let mut open = open();
         match open.get_mut(&lock.ptr) {
@@ -886,7 +894,7 @@ pub fn unlocking(lock: Lock) {
     };
     // A taken buffer: no final range; the whole buffer goes up from title
     // memory to its copy ahead of the next submission.
-    if seen.is_some() && lock.mode != 1 && is_taken(&resource) {
+    if seen.is_some() && is_taken(&resource) {
         let now = crate::shadow::taken_written(resource.memory as u64);
         if registry_on()
             && let Some(b) = registry().get_mut(&resource.memory)
@@ -1724,5 +1732,35 @@ pub(crate) mod check {
             CHANGED.load(Relaxed),
             UNREADABLE.load(Relaxed),
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_read_unlock_leaves_a_write_lock_at_its_pointer_open() {
+        const AT: usize = 0x7a51_0000_0000;
+        crate::regions::test_wc_heap(AT, 0x1000);
+        let resource = Resource {
+            mem_flags: 0,
+            bind: 0,
+            memory: AT,
+            len: 0x100,
+        };
+        let lock = |mode| Lock {
+            ptr: AT,
+            size: 0x100,
+            mode,
+            resource: Some(resource),
+        };
+        locked(lock(2));
+        locked(lock(1));
+        unlocking(lock(1));
+        let left = open().get(&AT).map(|o| o.openers);
+        assert_eq!(left, Some(1), "the write lock is still open");
+        unlocking(lock(2));
+        assert!(!open().contains_key(&AT));
     }
 }

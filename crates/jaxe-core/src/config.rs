@@ -88,6 +88,17 @@ pub fn next_recording_choice() -> Result<()> {
         Some(_) => 0,
         None => 5,
     };
+    save_recording_choice(n)
+}
+
+pub fn reset_recording_choice() -> Result<()> {
+    if recording_choice().is_some() {
+        save_recording_choice(0)?;
+    }
+    Ok(())
+}
+
+fn save_recording_choice(n: usize) -> Result<()> {
     let root = Config::load()?.data_dir;
     std::fs::create_dir_all(&root)?;
     std::fs::write(root.join("recording-workers.txt"), n.to_string())?;
@@ -95,6 +106,40 @@ pub fn next_recording_choice() -> Result<()> {
         .get()
         .unwrap()
         .store(n, std::sync::atomic::Ordering::Relaxed);
+    Ok(())
+}
+
+/// Independent next-start setting for the host's list translators.
+static TRANSLATORS: std::sync::OnceLock<std::sync::atomic::AtomicUsize> =
+    std::sync::OnceLock::new();
+fn translators() -> &'static std::sync::atomic::AtomicUsize {
+    TRANSLATORS.get_or_init(|| std::sync::atomic::AtomicUsize::new(read_translators().unwrap_or(0)))
+}
+
+pub fn translation_choice() -> Option<usize> {
+    let n = translators().load(std::sync::atomic::Ordering::Relaxed);
+    (n != 0).then_some(n)
+}
+
+fn read_translators() -> Option<usize> {
+    let path = Config::load()
+        .ok()?
+        .data_dir
+        .join("translation-workers.txt");
+    std::fs::read_to_string(path)
+        .ok()?
+        .trim()
+        .parse()
+        .ok()
+        .filter(|n| (1..=32).contains(n))
+}
+
+pub fn save_translation_choice(n: usize) -> Result<()> {
+    anyhow::ensure!(n <= 32, "invalid translation pool size");
+    let dir = Config::load()?.data_dir;
+    std::fs::create_dir_all(&dir)?;
+    std::fs::write(dir.join("translation-workers.txt"), n.to_string())?;
+    translators().store(n, std::sync::atomic::Ordering::Relaxed);
     Ok(())
 }
 
@@ -145,4 +190,60 @@ fn streaming_defaults_on_and_individual_choices_override_the_group() {
     assert!(stream_choice(on, off));
     assert!(!stream_choice(off, on));
     assert!(!stream_choice(Some("invalid".as_ref()), on));
+}
+
+/// Travel settings default on. Keep the selection fixed across
+/// prewarming and play. Unknown names never enable a feature.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Driving {
+    pub detail: bool,
+    pub barriers: bool,
+    pub blas: bool,
+    pub history: bool,
+    pub reads: bool,
+    pub radeon: bool,
+    pub trees: bool,
+    pub predict: bool,
+    pub memory: bool,
+}
+
+impl Driving {
+    fn parse(value: Option<&str>) -> Self {
+        let value = value.unwrap_or("all").trim();
+        let has = |name| {
+            matches!(value, "1" | "all" | "auto") || value.split(',').any(|s| s.trim() == name)
+        };
+        Self {
+            detail: has("detail"),
+            barriers: has("barriers"),
+            blas: has("blas"),
+            history: has("history"),
+            reads: has("reads"),
+            radeon: has("radeon"),
+            trees: has("trees"),
+            predict: has("predict"),
+            memory: has("memory"),
+        }
+    }
+}
+
+pub fn driving() -> &'static Driving {
+    static OPTIONS: std::sync::OnceLock<Driving> = std::sync::OnceLock::new();
+    OPTIONS.get_or_init(|| Driving::parse(std::env::var("JAXE_DRIVING_TRIALS").ok().as_deref()))
+}
+
+#[test]
+fn driving_trials_require_whole_names() {
+    let names = "detail,barriers,blas,history,reads,radeon,trees,predict,memory";
+    let all = Driving::parse(Some(names));
+    for setting in [None, Some("1"), Some("all"), Some("auto")] {
+        assert_eq!(Driving::parse(setting), all);
+    }
+    for s in ["", "0", "small", "details"] {
+        let off = Driving::parse(Some(s));
+        assert!(!off.detail && !off.barriers && !off.blas && !off.history && !off.reads);
+        assert!(!off.radeon && !off.trees && !off.predict && !off.memory);
+    }
+    let trial = Driving::parse(Some("detail, reads"));
+    assert!(trial.detail && trial.reads && !trial.trees);
 }

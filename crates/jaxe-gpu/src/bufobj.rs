@@ -1009,12 +1009,18 @@ pub(crate) enum Sent {
 /// `object`'s bytes, `bytes` (read from title memory now), go up to its
 /// copy for `why` (counted; the check takes their hash).
 pub(crate) fn sent(object: &Object, why: Sent, bytes: &[u8]) {
+    sent_range(object, why, bytes, bytes.len());
+}
+
+/// Diagnostics hash the complete object. Count only the bytes actually sent.
+pub(crate) fn sent_range(object: &Object, why: Sent, bytes: &[u8], transferred: usize) {
+    debug_assert!(transferred <= bytes.len());
     let (n, b) = match why {
         Sent::First => (FIRST_USES, FIRST_BYTES),
         Sent::Close => (CLOSES, CLOSE_BYTES),
     };
     add(n, 1);
-    add(b, bytes.len() as u64);
+    add(b, transferred as u64);
     #[cfg(feature = "diagnostics")]
     check::sent(object, bytes);
     #[cfg(not(feature = "diagnostics"))]

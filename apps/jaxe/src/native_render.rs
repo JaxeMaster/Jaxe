@@ -7,6 +7,8 @@ use std::cell::Cell;
 use std::ffi::OsStr;
 use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 
+pub(crate) mod commands;
+
 static BASE: AtomicUsize = AtomicUsize::new(0);
 static ORIGINAL: [AtomicUsize; abi::SITES.len()] =
     [const { AtomicUsize::new(0) }; abi::SITES.len()];
@@ -52,6 +54,35 @@ fn buffer_offset(flags: u16, start: u32, offset: u32) -> u64 {
     } else {
         offset
     })
+}
+
+// The title supplies a shared index buffer for each primitive. Only
+// convert complete primitives with a representable index count.
+fn converted_draw(
+    topology: u8,
+    vertices: u32,
+    instances: u32,
+    first: u32,
+) -> Option<(usize, Call, native::DrawPath)> {
+    use native::DrawPath;
+    let (buffer, count, path) = match topology {
+        6 if vertices >= 3 => (
+            abi::FAN_INDICES,
+            (vertices - 2).checked_mul(3)?,
+            DrawPath::Fan,
+        ),
+        19 if vertices != 0 && vertices.is_multiple_of(4) => (
+            abi::QUAD_INDICES,
+            vertices.checked_mul(6)? / 4,
+            DrawPath::Quads,
+        ),
+        _ => return None,
+    };
+    Some((
+        buffer,
+        Call::Indices(count, instances, 0, first as i32),
+        path,
+    ))
 }
 
 // All access is restricted to this module's checked title entry points. The
@@ -104,20 +135,32 @@ impl Context {
     }
 
     fn set<T: Copy>(self, offset: usize, value: T) {
-        // SAFETY: the title's current recorder owns its dirty masks and active flag.
+        // SAFETY: the current recorder owns these binding fields on this thread.
         unsafe { ((self.0 + offset) as *mut T).write_unaligned(value) };
+    }
+
+    fn helper(self, rva: usize) -> usize {
+        #[cfg(test)]
+        {
+            coverage_tests::helper(rva)
+        }
+        #[cfg(not(test))]
+        {
+            self.0 + rva
+        }
     }
 
     fn bind_graphics(self, image: Context, rva: usize, bits: u64) {
         // SAFETY: the two graphics state binders take the context and dirty mask.
-        let bind: extern "system" fn(usize, u64) = unsafe { std::mem::transmute(image.0 + rva) };
+        let bind: extern "system" fn(usize, u64) =
+            unsafe { std::mem::transmute(image.helper(rva)) };
         bind(self.0, bits);
     }
 
     fn call(self, image: Context, block: usize, rva: usize) {
         // SAFETY: the compute binders take only the context. Barrier and
         // list acquisition functions take only the appropriate subobject.
-        let f: extern "system" fn(usize) = unsafe { std::mem::transmute(image.0 + rva) };
+        let f: extern "system" fn(usize) = unsafe { std::mem::transmute(image.helper(rva)) };
         f(self.0 + block);
     }
 
@@ -276,6 +319,58 @@ impl Context {
         }
     }
 
+    fn finish_draw(self, image: Context, dirty: Binding, mesh: bool, list: usize) -> Option<usize> {
+        self.bind_draw(dirty.current, |binder, bits| {
+            self.bind_graphics(image, binder, bits)
+        });
+        if dirty.initial & abi::SHARED != 0 {
+            self.set(
+                abi::COMPUTE_DIRTY,
+                self.get::<u64>(abi::COMPUTE_DIRTY) | abi::SHARED,
+            );
+        }
+        let selected = self.flush_draw(
+            mesh,
+            list,
+            || self.call(image, abi::GRAPHICS_BLOCK, abi::FLUSH_BARRIERS),
+            || self.call(image, abi::GRAPHICS_BLOCK, abi::ACQUIRE_GRAPHICS),
+        );
+        if selected.is_none() {
+            native::masked();
+        }
+        selected
+    }
+
+    fn set_index(self, index: usize) {
+        if self.get::<usize>(abi::INDEX_BUFFER) != index {
+            self.set(abi::INDEX_BUFFER, index);
+            self.set(
+                abi::GRAPHICS_DIRTY,
+                self.get::<u64>(abi::GRAPHICS_DIRTY) | abi::INDEX_DIRTY,
+            );
+        }
+    }
+
+    // Only the binding is temporary. A callback can change the current
+    // index, so compare again even when it matched on entry.
+    fn with_index(
+        self,
+        index: usize,
+        draw: impl FnOnce() -> Result<(), Fallback>,
+    ) -> Result<(), Fallback> {
+        let saved = self.get::<usize>(abi::INDEX_BUFFER);
+        let dirty = self.get::<u64>(abi::GRAPHICS_DIRTY);
+        self.set_index(index);
+        let result = draw();
+        self.set_index(saved);
+        if result.is_err() {
+            // Callback rejected before prepare consumed any state. The
+            // original entry must see exactly its incoming dirty mask.
+            self.set(abi::GRAPHICS_DIRTY, dirty);
+        }
+        result
+    }
+
     // An error hands the entire call back to the original function. After
     // consuming state, never re-enter it and apply bindings or queries twice.
     fn issue(self, queue: Queue, call: Call, site: usize) -> Result<(), Fallback> {
@@ -288,24 +383,74 @@ impl Context {
         } else {
             abi::GRAPHICS_BLOCK
         };
-        let list = self.get::<usize>(block + abi::LIST);
+        let mut list = self.get::<usize>(block + abi::LIST);
         if list == 0 {
-            return Err(Fallback::NoList);
+            let mode = native::extended_draw_mode().ok_or(Fallback::NoList)?;
+            if let Call::Mesh(n) = call {
+                // A direct mesh dispatch selects its list only after the
+                // callback, binder and barrier flush. Masked work needs none.
+                let site = (mode == Mode::WorkerCallbacks).then_some(site);
+                let dirty = self.prepare(image, site, Queue::Draw)?;
+                if let Some(selected) = self.finish_draw(image, dirty, true, 0) {
+                    // SAFETY: the title just selected its mesh list.
+                    unsafe { native::mesh_after_flush(selected, n) };
+                }
+                native::draw_path(native::DrawPath::LateMesh);
+                return Ok(());
+            }
+            // All other entries acquire before even reading the dirty mask.
+            let acquire = if queue == Queue::Async {
+                abi::ACQUIRE_ASYNC
+            } else {
+                abi::ACQUIRE_GRAPHICS
+            };
+            self.call(image, block, acquire);
+            list = self.get(block + abi::LIST);
+            if list == 0 {
+                return Err(Fallback::NoList);
+            }
+            native::draw_path(native::DrawPath::Acquired);
         }
-        if matches!(call, Call::Vertices(..)) && matches!(self.get::<u8>(abi::TOPOLOGY), 6 | 19) {
-            return Err(Fallback::Topology);
-        }
-        // SAFETY: the context owns this list. Direct mesh may replace it
-        // during the flush, in which case we discard the original target.
+        // SAFETY: the title owns the live list. If a direct mesh flush
+        // changes it, record() discards the original target.
         let target = unsafe { native::target(list) }.ok_or(Fallback::UnsupportedList)?;
         let site = target.handles_callbacks().then_some(site);
+        if let Call::Vertices(n, count, first) = call {
+            let topology = self.get::<u8>(abi::TOPOLOGY);
+            if matches!(topology, 6 | 19) {
+                native::extended_draw_mode().ok_or(Fallback::Topology)?;
+                let (buffer, indexed, path) =
+                    converted_draw(topology, n, count, first).ok_or(Fallback::Topology)?;
+                let index = image.get::<usize>(buffer);
+                if index == 0 {
+                    return Err(Fallback::Topology);
+                }
+                self.with_index(index, || {
+                    self.record(image, queue, indexed, site, list, target)
+                })?;
+                native::draw_path(path);
+                return Ok(());
+            }
+        }
+        self.record(image, queue, call, site, list, target)
+    }
+
+    fn record(
+        self,
+        image: Context,
+        queue: Queue,
+        call: Call,
+        site: Option<usize>,
+        list: usize,
+        target: native::Target,
+    ) -> Result<(), Fallback> {
         let dirty = if queue == Queue::Async {
             let bits = self.async_dirty(
                 image,
                 site,
                 matches!(call, Call::Indirect(_, Source::Buffer(..))),
                 || {
-                    self.call(image, block, abi::FLUSH_ASYNC);
+                    self.call(image, abi::ASYNC_BLOCK, abi::FLUSH_ASYNC);
                 },
             )?;
             Binding {
@@ -318,22 +463,9 @@ impl Context {
 
         match queue {
             Queue::Draw => {
-                self.bind_draw(dirty.current, |binder, bits| {
-                    self.bind_graphics(image, binder, bits)
-                });
-                if dirty.initial & abi::SHARED != 0 {
-                    self.set(
-                        abi::COMPUTE_DIRTY,
-                        self.get::<u64>(abi::COMPUTE_DIRTY) | abi::SHARED,
-                    );
-                }
-                let Some(current) = self.flush_draw(
-                    matches!(call, Call::Mesh(_)),
-                    list,
-                    || self.call(image, block, abi::FLUSH_BARRIERS),
-                    || self.call(image, block, abi::ACQUIRE_GRAPHICS),
-                ) else {
-                    native::masked();
+                let Some(current) =
+                    self.finish_draw(image, dirty, matches!(call, Call::Mesh(_)), list)
+                else {
                     return Ok(());
                 };
                 if current != list
@@ -418,7 +550,7 @@ entries! {
 }
 
 fn fits(size: usize) -> bool {
-    size >= abi::MESH + size_of::<usize>()
+    size >= abi::FAN_INDICES + size_of::<usize>()
         && abi::SITES
             .iter()
             .all(|(at, code)| *at < size && code.len() <= size - *at)
@@ -481,6 +613,11 @@ pub(crate) unsafe fn install(hash: &str, base: usize, size: usize) -> anyhow::Re
         }
         return Ok(());
     }
+    if native::commands_requested() {
+        // SAFETY: startup remains single-threaded and no title code runs
+        // before ALL of the requested sites have been installed.
+        unsafe { commands::install(base, size) }?;
+    }
     BASE.store(base, Ordering::Release);
     for (i, &(at, code)) in abi::SITES.iter().enumerate() {
         // SAFETY: verified entry, whole position-independent register saves.
@@ -497,8 +634,56 @@ pub(crate) unsafe fn install(hash: &str, base: usize, size: usize) -> anyhow::Re
 }
 
 #[cfg(test)]
+mod coverage_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn native_render_converted_draw_keeps_instances_and_signed_vertex_base() {
+        for (topology, vertices, index, expected) in [
+            (6, 3, abi::FAN_INDICES, 3),
+            (6, 5, abi::FAN_INDICES, 9),
+            (19, 4, abi::QUAD_INDICES, 6),
+            (19, 12, abi::QUAD_INDICES, 18),
+        ] {
+            let Some((field, Call::Indices(n, count, first, base), _)) =
+                converted_draw(topology, vertices, 4, u32::MAX - 2)
+            else {
+                panic!("expected an indexed draw");
+            };
+            assert_eq!(field, index);
+            assert_eq!((n, count, first, base), (expected, 4, 0, -3));
+        }
+        for (topology, n) in [
+            (4, 3),
+            (6, 0),
+            (6, 2),
+            (6, u32::MAX),
+            (19, 0),
+            (19, 5),
+            (19, u32::MAX - 3),
+        ] {
+            assert!(converted_draw(topology, n, 2, 0).is_none());
+        }
+    }
+
+    #[test]
+    fn native_render_restores_a_binding_changed_during_a_converted_draw() {
+        let mut storage = vec![0_u64; 0x33000 / 8];
+        let ctx = Context(storage.as_mut_ptr() as usize);
+        ctx.set(abi::INDEX_BUFFER, 22usize);
+        ctx.with_index(22, || {
+            assert_eq!(ctx.get::<u64>(abi::GRAPHICS_DIRTY), 0);
+            ctx.set(abi::INDEX_BUFFER, 33usize);
+            ctx.set(abi::GRAPHICS_DIRTY, 8u64);
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(ctx.get::<usize>(abi::INDEX_BUFFER), 22);
+        assert_eq!(ctx.get::<u64>(abi::GRAPHICS_DIRTY), 8 | abi::INDEX_DIRTY);
+    }
 
     #[test]
     fn native_render_mask_keeps_local_state_and_splits_shared_changes() {
@@ -548,8 +733,8 @@ mod tests {
 
     #[test]
     fn native_render_refuses_missing_context_and_incomplete_images() {
-        assert!(!fits(abi::MESH + 7));
-        assert!(fits(abi::MESH + 8));
+        assert!(!fits(abi::FAN_INDICES + 7));
+        assert!(fits(abi::FAN_INDICES + 8));
         assert!(handlers().iter().all(|h| *h != 0));
         assert_eq!(
             Context(0).issue(Queue::Compute, Call::Groups(1, 1, 1), 10),
@@ -567,7 +752,7 @@ mod tests {
 
     #[test]
     fn native_render_rejects_wrong_build_overflow_or_any_mismatched_entry() {
-        let size = abi::MESH + size_of::<usize>();
+        let size = abi::FAN_INDICES + size_of::<usize>();
         assert!(supports(abi::BUILD, 1, size));
         assert!(!supports("other", 1, size));
         assert!(!supports(abi::BUILD, 0, size));

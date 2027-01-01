@@ -52,7 +52,7 @@ fn folder() -> Option<String> {
     if storage.as_os_str().is_empty() {
         return None;
     }
-    super::files::mount(&storage).map(|letter| format!("{letter}:\\"))
+    super::xgamesave::sessions::drive(&storage).map(|letter| format!("{letter}:\\"))
 }
 
 extern "system" fn path_size(_: This, out: *mut usize) -> HRESULT {
@@ -121,11 +121,12 @@ pub(crate) fn disk_free(dir: &Path) -> u64 {
 
 fn space() -> SpaceInfo {
     let title = runtime::title();
-    let used = used_bytes(&title.storage);
+    let storage = super::xgamesave::sessions::storage(&title.storage);
+    let used = used_bytes(&storage);
     let free = title.storage_bytes.saturating_sub(used);
     SpaceInfo {
         // Writable now: the quota's rest, as far as the host disk allows.
-        available_free: free.min(disk_free(&title.storage)),
+        available_free: free.min(disk_free(&storage)),
         total_free: free,
         used,
         total: title.storage_bytes,

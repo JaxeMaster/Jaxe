@@ -815,7 +815,7 @@ fn listed(body: &[u8]) -> Option<Listed> {
 
 /// The records of a file's bytes, and the length up to the last whole one
 /// (0 for a file of another tag, or none).
-fn parse(bytes: &[u8]) -> (Vec<Listed>, u64) {
+pub(super) fn parse(bytes: &[u8]) -> (Vec<Listed>, u64) {
     let mut records = Vec::new();
     if !bytes.starts_with(TAG) {
         return (records, 0);

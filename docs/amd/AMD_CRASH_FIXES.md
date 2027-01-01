@@ -38,6 +38,14 @@ For an indirect compute stop at `6d7fe7745ab9c6d8`, see [Radeon GPU hangs at ray
 | RX 7000 / RDNA 3 | mesh counts, float max/min, precompile, removed-device report |
 | RX 9000 / RDNA 4 | wave32 mesh, ray tracing, precompile, removed-device report |
 
+## Direct mesh ordering for Pay ’n’ Spray reports
+
+On native Windows with enhanced barriers, Jaxe checks the selected Radeon adapter's name and PCI ID. RX 7600, 7600 XT, 7900 GRE, 7900 XT and 7900 XTX automatically order mesh and pixel work before each direct draw with mesh `04b9be3756e8f41c` and pixel `1af4a50c7fb40c97`. This applies wherever that pair runs. It keeps both original shaders and the draw. Replacements, compute emulation, indirect calls and other shader pairs keep their existing behavior.
+
+The [RX 7900 GRE reports](https://github.com/JaxeMaster/Jaxe/issues/258#issuecomment-8231354839) lack draw breadcrumbs. [An RX 7900 XT trace](https://github.com/JaxeMaster/Jaxe/issues/3#issuecomment-7885605852) names this pair. Crash prevention and the frame cost of ordering these draws remain unverified.
+
+Look for `ordered direct shop mesh draw` once per process. With DRED enabled, ordered direct draws include `mesh_barrier=1`. To compare, set `JAXE_RDNA3_SHOP_BARRIER=0` in Advanced and restart. Remove the override or use `auto` to restore automatic selection. Even `1` requires a matching adapter. No cache reset is needed. The indirect guard and cable profile below are independent.
+
 ## RX 7900 XT and XTX profile
 
 On the current Windows engine, the launcher selects the following settings when **Indirect mesh dispatch guard** is set to **Profile** on an RX 7900 XT or XTX. Preparation and Play use the same settings. Other models keep their existing defaults. Saved Off, Auto and On choices and individual Advanced overrides take precedence.
@@ -60,6 +68,16 @@ Lightweight checks preserve empty draws and reject oversized X counts. A sequenc
 - To isolate a difference, change one setting at a time and repeat the same save after restarting. `JAXE_MESH_GUARD_LITE=0` alone restores counters. `JAXE_CABLE_BARRIER=full` orders every cable call at full thickness. The older `1` option still requests ordering alone. Clear overrides and choose **Profile** to return to the new defaults.
 
 The ordering options use Jaxe's existing barrier. See [KXR 1.8.7](https://github.com/AGVibecoder/KXR/releases/tag/v1.8.7), [LARP-AMD #1447](https://git.gtahub.st/iceboerg00/larp-amd/pulls/1447) and [#1460](https://git.gtahub.st/iceboerg00/larp-amd/pulls/1460) for background.
+
+## Waxman Island mesh as compute (automatic on RDNA 3)
+
+On an RX 7900 XT the card stops at Waxman Island in mesh `4e12d1e7c112dfc2`, also with its arguments checked and its draws ordered ([#158](https://github.com/JaxeMaster/Jaxe/issues/158)). `JAXE_MESH_COMPUTE=reported` runs that one program as compute and draws its triangles with an ordinary vertex shader, the path every mesh takes on cards without mesh shaders. Every other mesh keeps the mesh stage. Check that the object and its shadows remain visible.
+
+- Automatic on detected RDNA 3 and 3.5 adapters with native mesh support under Windows. No switch is needed. The existing `reported` setting still works.
+- The first draw allocates up to 256 MiB of VRAM. That program and its pipelines compile once more.
+- Look for `JAXE_MESH_COMPUTE: this mesh program runs as compute` in the log. Remove any `JAXE_LEAVE_OUT` entry for this mesh first, or it is not drawn at all.
+- The combined [Waxman test](../../README.md) accepts `JAXE_RDNA3_WAXMAN=auto` for this path. An explicit `JAXE_MESH_COMPUTE=0` blocks Auto. The pair-only `depth` and `compute` trials take precedence over `reported`.
+- Set `JAXE_RDNA3_WAXMAN=0` in **System → Diagnostics → Advanced switches** and restart for native rendering. Clearing both switches restores Auto.
 
 ## Verification
 

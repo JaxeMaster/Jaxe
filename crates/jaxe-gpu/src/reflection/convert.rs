@@ -136,7 +136,7 @@ const DEFAULT_HEAP: D3D12_HEAP_PROPERTIES = D3D12_HEAP_PROPERTIES {
 };
 
 /// A guide texture, counted in the memory account until it is destroyed.
-pub(super) fn create_texture(
+pub(crate) fn create_texture(
     device: &ID3D12Device,
     size: [u32; 2],
     format: DXGI_FORMAT,

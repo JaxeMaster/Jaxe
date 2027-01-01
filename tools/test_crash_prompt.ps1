@@ -6,7 +6,7 @@ $errors = $null
 $ast = [Management.Automation.Language.Parser]::ParseFile($source, [ref]$null, [ref]$errors)
 if ($errors) { throw $errors[0] }
 $names = 'Ask-CrashUpload','Invoke-CrashCheck','Get-LaunchDiagnosis','Write-CrashDecision','Read-CrashRunTail','Send-CrashReport','Get-ReportResultText','Update-GameRunning','Save-Settings'
-$names += 'Write-PlayHistory','Select-CrashHistory'
+$names += 'Write-PlayHistory','Select-CrashHistory','Get-BlockedFile'
 foreach ($node in $ast.FindAll({param($n)
     $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -in $names
 }, $true)) { . ([scriptblock]::Create($node.Extent.Text)) }
@@ -99,18 +99,21 @@ try {
     $pe32 = 'Error: unsupported image: expected PE32+, found Pe32'
     $write = 'Error: writing C:\Users\Private User\cache\jaxe-image-1234abcdef567890.tmp'
     $full = "$write`r`n`r`nCaused by:`r`n    Speicherplatz fehlt. (os error 112)"
+    $noPage = "Error: no page near the image`r`n`r`nCaused by:`r`n    Auslagerungsdatei zu klein."
     foreach ($other in 'Error: unsupported image: expected PE32+, found Elf64',
                        'Error: writing C:\data\save.tmp (os error 112)',
                        "Error: creating D:\data\storage`n`nCaused by:`n    Disk full (os error 112)",
                        "Error: writing D:\data\save.tmp`n`nCaused by:`n    Disk full (os error 112)",
                        "Error: reading a file`nwarning: write failed (os error 112)",
                        "$write`n`nCaused by:`n    Access denied (os error 5)`nwarning: (os error 112)",
-                       "$write (os error 1455)", "warning: $write (os error 112)") {
+                       "$write (os error 1455)", "warning: $write (os error 112)",
+                       'Error: no free page near the image', "$noPage (os error 87)`nwarning: (os error 1455)") {
         if (Get-LaunchDiagnosis $other) { throw "Unrelated launch error misclassified: $other" }
     }
     foreach ($case in @(
         @{ Log=$pe32; Match='64-bit.*game' },
         @{ Log=$full; Match='cache.*112' },
+        @{ Log="$noPage (os error 1455)"; Match='commit limit.*1455' },
         @{ Log='Error: unknown'; Match='0x00000001' }
     )) {
         $known = $case.Log -ne 'Error: unknown'
@@ -131,6 +134,19 @@ try {
                        'Error: Jaxe requires D3D12 enhanced barriers (0x887A0005).') {
         if (Get-LaunchDiagnosis $other) { throw "Incorrect barrier diagnosis for $other" }
     }
+    # Only a refused folder of the cache itself, with its own cause. The data folder has other names.
+    $denied = "Error: creating C:\Users\Private User\cache\images`r`n`r`nCaused by:`r`n    Zugriff verweigert (os error 5)"
+    $missing = $denied.Replace('(os error 5)', '(os error 3)')
+    foreach ($other in $denied.Replace('cache\images', 'images\0123ABCD\storage'), $missing,
+                       "$missing`r`nwarning: (os error 5)", "warning: $denied") {
+        if (Get-LaunchDiagnosis $other) { throw "Incorrect cache access diagnosis for $other" }
+    }
+    $summary = ''
+    foreach ($folder in 'images','shaders','dstorage','pipelines') {
+        $text = Get-LaunchDiagnosis $denied.Replace('cache\images', "cache\$folder") '' ([ref]$summary)
+        if ($text -notmatch "\b$folder\b.*error 5\b.*Shader Cache Folder" -or $summary -notmatch "\b$folder\b.*error 5\b" -or
+            "$text $summary" -match 'Private User') { throw "Missing cache access diagnosis for $folder. Got '$text' and '$summary'" }
+    }
     $commit = 'streamed memory: the host refused to commit pages of the arena; the hand-out is refused error=Windows (os error 1455)'
     foreach ($case in @(
         @{ Log="$unsupported (build 0123456789abcdef)"; Match='unsupported.*0123456789abcdef' },
@@ -138,6 +154,7 @@ try {
         @{ Log=$full; Match='cache.*112' },
         @{ Log="${write}: Disk full (os error 112)"; Match='cache.*112' },
         @{ Log=$barriers; Match='enhanced barriers.*driver' },
+        @{ Log=$denied; Match='images.*error 5' },
         @{ Log='Error: Jaxe could not initialize Direct3D 12 (0x887E0003).'; Match='bin\\D3D12' },
         @{ Log='jaxe: host GPU failure: no compatible hardware adapter selected; D3D12 returned a software adapter'; Match='hardware GPU' },
         @{ Log='Error: no replacement shaders: none of these folders exists: bin\shader-replace'; Match='shader-replace' },
@@ -405,14 +422,21 @@ try {
     $breakpoint = "jaxe: unhandled exception 0x80000003 at $image+0x4dcbc9d"
     $access = 'jaxe: unhandled exception 0xc0000005 at jaxe.exe+0x45 (write 0xdead)'
     $timeout = 'drive bench: the done file is written (STOP: the world was not reached in 600 s)'
-    Reset-Case @()
-    [IO.File]::WriteAllText($log, $timeout)
-    $script:playProcess = [pscustomobject]@{HasExited=$true;ExitCode=-1;JaxeRunLog=$log;StartTime=(Get-Date).AddSeconds(-1)}
-    1..5 | ForEach-Object { Update-GameRunning }
-    if ($dialogs.Count -or $s.CrashSeen) { throw 'Benchmark timeout prompted for a crash' }
+    $lap = 'drive bench: the done file is written (drive benchmark done)'
+    # bench-watch closes the game with -1 a few seconds after any marker. The game logs on until then.
+    foreach ($marker in $timeout, $lap, $lap.Replace('drive benchmark done', 'STOP: the route has no length')) {
+        Reset-Case @()
+        [IO.File]::WriteAllText($log, "$marker`nINFO jaxe_gpu::host: 60.0 fps")
+        $script:playProcess = [pscustomobject]@{HasExited=$true;ExitCode=-1;JaxeRunLog=$log;StartTime=(Get-Date).AddSeconds(-1)}
+        1..5 | ForEach-Object { Update-GameRunning }
+        if ($dialogs.Count -or $s.CrashSeen) { throw "Benchmark shutdown prompted for a crash: $marker" }
+    }
     foreach ($case in @(
         @{ Code=-1; Tail="$timeout`njaxe: panic on thread main" }
         @{ Code=-1073741819; Tail=$timeout }
+        @{ Code=-1; Tail="$lap`njaxe: panic on thread main" }
+        @{ Code=-1073741819; Tail=$lap }
+        @{ Code=-1; Tail='INFO jaxe_gpu::host: 60.0 fps' }
     )) {
         Reset-Case @('Cancel')
         [IO.File]::WriteAllText($log, $case.Tail)
@@ -440,6 +464,37 @@ try {
         if (!$lastText.Contains([IO.Path]::GetFileName($log)) -or !$lastText.Contains(('0x{0:X8}' -f $case.Code)) -or
             ($case.Site -and !$lastText.Contains($case.Site)) -or (!$case.Site -and $lastText.Contains('+0x')) -or
             $lastText.Contains($Root) -or $lastText -match 'Private|0xdead') { throw "Wrong exception details: $lastText" }
+    }
+
+    # Windows refused a file before the engine could write a line (#1016).
+    function Get-WinEvent {
+        $script:eventReads++
+        if ($case.NoEvent) { throw 'No events were found that match the specified selection criteria.' }
+        foreach ($block in @(@('other.dll','other.exe'), @('dxgi.dll','jaxe.exe'), @('older.dll','jaxe.exe'))) {
+            $values = 1, "\Device\HarddiskVolume3\Private User\$($block[0])", 1, "\Device\HarddiskVolume3\Private User\$($block[1])"
+            [pscustomobject]@{ Properties = @($values | ForEach-Object { [pscustomobject]@{ Value = $_ } }) }
+        }
+    }
+    foreach ($case in @(
+        @{ Code=-1058471934; Text='^Windows blocked a file.*\(dxgi\.dll\)$'; Summary='Application Control.*\(0xC0E90002\) dxgi\.dll$' },
+        @{ Code=-1058471934; NoEvent=$true; Text='^Windows blocked a file.*browser control\.$'; Summary='Application Control.*\(0xC0E90002\)$' },
+        @{ Code=-1058471934; NoLog=$true; Text='^Windows blocked a file.*\(dxgi\.dll\)$'; Summary='Application Control.*\(0xC0E90002\) dxgi\.dll$' },
+        @{ Code=-1073741502; Summary='^Game exited unexpectedly \(0xC0000142\)$' }
+    )) {
+        if ($case.Text) { Reset-Case @('OK') @('') } else { Reset-Case @() @('') }
+        $s.CrashReports = 'Always'
+        $script:eventReads = 0
+        $script:lastText = ''
+        [IO.File]::WriteAllText($log, '')
+        $path = if ($case.NoLog) { "$log.missing" } else { $log }
+        $script:playProcess = [pscustomobject]@{HasExited=$true;ExitCode=$case.Code;JaxeRunLog=$path;StartTime=(Get-Date).AddSeconds(-1)}
+        1..5 | ForEach-Object { Update-GameRunning }
+        if ($case.Text) { Check-Case 'OK' 1 0 } else { Check-Case '' 1 0 }
+        if (($case.Text -and $lastText -notmatch $case.Text) -or $exitSummary -notmatch $case.Summary -or
+            "$lastText $exitSummary" -match 'Private|Harddisk|other\.|older' -or $withoutLogs -ne [bool]$case.NoLog -or
+            $eventReads -ne [int][bool]$case.Text) {
+            throw "Blocked start explained wrongly: '$lastText' / '$exitSummary' / without logs $withoutLogs / $eventReads reads"
+        }
     }
 
     # Keep a process handle alive the way the launcher must on Windows PowerShell.

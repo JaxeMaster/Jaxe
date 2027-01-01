@@ -120,7 +120,46 @@ fn order<T>(items: &mut [T], scores: &Scores, key: impl Fn(&T) -> Option<&str>) 
     }
 }
 
-pub(super) fn prioritize(items: &mut [super::created::Prepared]) {
+// Move previously drawn state variants of expensive pipelines just
+// behind the recorded misses. Never synthesize a descriptor or add work
+// to the queue. A shared pixel shader alone is too weak a predictor.
+fn predict(items: &mut [super::created::Prepared], used: &std::collections::HashSet<String>, scores: &Scores) -> usize {
+    let seeds: std::collections::HashSet<_> = items.iter()
+        .filter(|p| p.shaders.len() >= 2 && scores.get(&p.key).is_some_and(|&us| us >= 8_000))
+        .map(|p| p.shaders.clone()).collect();
+    if seeds.is_empty() {
+        return 0;
+    }
+    let mut count = 0;
+    let mut next = items.iter().take_while(|p| scores.contains_key(&p.key)).count();
+    for i in next..items.len() {
+        if used.contains(&items[i].key) && seeds.contains(&items[i].shaders) {
+            items[next..=i].rotate_right(1);
+            next += 1;
+            count += 1;
+            if count == 32 { break; }
+        }
+    }
+    count
+}
+
+#[test]
+fn expensive_draw_predicts_only_used_matching_variants_and_preserves_wait_order() {
+    let item = |key: &str, vs: &str| super::created::Prepared {
+        shaders: vec![("vertex", vs.to_owned()), ("pixel", "p".to_owned())],
+        graphics: None,
+        key: key.to_owned(),
+    };
+    let mut list = [item("slow", "v"), item("other", "x"), item("unused", "v"), item("peer", "v")];
+    let used = ["other".to_owned(), "peer".to_owned()].into_iter().collect();
+    let mut scores = Scores::from([("slow".to_owned(), 7999)]);
+    assert_eq!(predict(&mut list, &used, &scores), 0);
+    scores.insert("slow".to_owned(), 8000);
+    assert_eq!(predict(&mut list, &used, &scores), 1);
+    assert_eq!(list.map(|p| p.key), ["slow", "peer", "other", "unused"]);
+}
+
+pub(super) fn prioritize(items: &mut [super::created::Prepared], used: &std::collections::HashSet<String>) {
     if enabled()
         && let Some(dir) = super::blobs::dir()
     {
@@ -137,7 +176,12 @@ pub(super) fn prioritize(items: &mut [super::created::Prepared]) {
             }
             matched += 1;
         }
-        tracing::info!(matched, "pipeline waits: listed graphics prioritized");
+        let predicted = if jaxe_core::config::driving().predict {
+            predict(items, used, &scores)
+        } else {
+            0
+        };
+        tracing::info!(matched, predicted, "pipeline waits: listed graphics prioritized");
     }
 }
 

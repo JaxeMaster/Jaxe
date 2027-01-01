@@ -172,6 +172,48 @@ pub(crate) fn with_state_now(
     with_state(this, f);
 }
 
+/// Keep the ANR bridge at the end of a dedicated list. Its queue hooks
+/// split work after evaluation. Retain the title's waits and normal list
+/// retirement order, including for a fallback recorded on the last part.
+pub(crate) fn with_upscaler(
+    this: This,
+    isolate: bool,
+    f: impl FnOnce(
+        &crate::host::HostList,
+        Option<(&crate::host::HostList, &crate::host::HostList)>,
+        &mut crate::draw::State,
+    ),
+) {
+    if !isolate {
+        return with_state_now(this, |list, state| f(list, None, state));
+    }
+    noted::drain(this);
+    let Some(kind) = host_list(this).map(|h| h.kind) else { return };
+    let Some(pass) = fresh_list(kind) else {
+        return with_state(this, |list, state| f(list, None, state));
+    };
+    let Some(next) = fresh_list(kind) else {
+        pass.close();
+        return with_state(this, |list, state| f(list, None, state));
+    };
+    with_state(this, |current, state| {
+        f(current, Some((&pass, &next)), state);
+    });
+    // SAFETY: as in cut(), only this thread owns the recording. The
+    // callback no longer borrows the active part or its draw state.
+    let list = unsafe { &mut *this.cast_mut().cast::<List>() };
+    let current = list.host.replace(next).expect("recording a title list");
+    let open = crate::query::hand_over(&current);
+    current.close();
+    pass.close();
+    list.earlier.push(Part { waits: std::mem::take(&mut list.gate), host: current });
+    list.earlier.push(Part { waits: Vec::new(), host: pass });
+    if let Some(host) = list.host.as_ref() {
+        list.state.lock().replay(host);
+        crate::query::take_over(host, open);
+    }
+}
+
 /// Runs `f` with the host list and draw state of a title list, if there
 /// is a host GPU.
 #[inline(always)]
@@ -281,6 +323,7 @@ pub(crate) fn with_recording<R>(
     if !ours.into_iter()
         .chain(noted::COMPACT.iter().flatten())
         .chain(noted::BATCHED.iter().flatten())
+        .chain(noted::packet::methods())
         .any(|f| table == f.0.as_ptr().cast())
     {
         return None;
@@ -309,6 +352,31 @@ impl Detached {
     pub(crate) fn host(&self) -> &crate::host::HostList {
         &self.host
     }
+}
+
+#[test]
+#[ignore = "uses an isolated D3D12 adapter and submission queue"]
+fn prepared_detached_copies_preserve_execution_order() {
+    let h = crate::host::host().unwrap();
+    let mut dst = [0u8; 16];
+    let a = [0x33u8; 16];
+    let b = [0x55u8; 16];
+    let mut lists = Vec::new();
+    for src in [&a, &b] {
+        let host = h.new_list().unwrap();
+        host.defer_copy(dst.as_mut_ptr(), src.as_ptr(), src.len(), crate::host::StepFrom::CopyRegion);
+        host.close();
+        lists.push(Detached { host, _uploads: Vec::new(), _state: None });
+    }
+    let order = vec![1, 0, 1];
+    let inputs = crate::host::prepare_card_inputs(&lists, &order);
+    // Move the detached recordings after preparation as a queued job does.
+    let moved: Vec<_> = lists.into_iter().rev().collect();
+    let order = vec![0, 1, 0];
+    inputs.check_steps(&moved, &order);
+    h.execute_prepared(moved, order, crate::queues::GRAPHICS, [0; 2], Some(inputs));
+    h.execute(&[]);
+    assert_eq!(dst, b);
 }
 
 /// A host list that has run and waits to be used again, and the bytes of
@@ -779,6 +847,8 @@ where
             chunks.append(&mut slot.chunks);
             leases.append(&mut slot.leases);
         }
+        #[cfg(feature = "bench")]
+        crate::producer_trace::since("recycle_join", t_join, workers as u64);
         LAND_PARTS[3].fetch_add(
             t_join.elapsed().as_micros() as u64,
             std::sync::atomic::Ordering::Relaxed,
@@ -1175,6 +1245,8 @@ fn taking(list: &List, host: &crate::host::HostList) {
 /// writes ([`end_at_write`]) gives its parts in order, its upload memory and
 /// draw state going with the last.
 pub(crate) fn detach(lists: &[This]) -> (Vec<Detached>, Vec<usize>) {
+    #[cfg(feature = "bench")]
+    let _producer = crate::producer_trace::time(crate::producer_trace::Kind::Detach);
     let mut taken: Vec<Detached> = Vec::new();
     // The lists taken, with the places of their host lists in `taken`.
     let mut seen: Vec<(This, Vec<usize>)> = Vec::new();
@@ -1345,13 +1417,19 @@ extern "system" fn list_query(this: This, iid: *const Iid, out: *mut This) -> HR
     object::answer(LIST, iid, object::is(iid, &LIST_IIDS).then_some(this), out)
 }
 extern "system" fn list_release(this: This) -> u32 {
-    object::release_boxed::<List>(this)
+    object::release_boxed_held::<List, ()>(this, || {
+        crate::host::screen_light::discard(this as usize);
+    })
 }
 extern "system" fn list_type(this: This) -> u32 {
     // SAFETY: `this` is one of our lists.
     unsafe { (*this.cast::<List>()).kind }
 }
 extern "system" fn close(this: This) -> HRESULT {
+    #[cfg(feature = "bench")]
+    let _producer = crate::producer_trace::time(crate::producer_trace::Kind::Close);
+    #[cfg(feature = "diagnostics")]
+    let _timing = crate::mip_trace::span(crate::mip_trace::Kind::CloseList, 0);
     crate::frame_lab::note(crate::frame_lab::Op::Close);
     let _zone = jaxe_tracy::zone!("list: close");
     if let Some(host) = host_list(this) {
@@ -1360,6 +1438,8 @@ extern "system" fn close(this: This) -> HRESULT {
     S_OK
 }
 extern "system" fn reset(this: This, allocator: This, pipeline: This) -> HRESULT {
+    #[cfg(feature = "bench")]
+    let _producer = crate::producer_trace::time(crate::producer_trace::Kind::Reset);
     crate::frame_lab::note(crate::frame_lab::Op::Reset);
     if allocator.is_null() {
         return E_INVALIDARG;
@@ -1370,6 +1450,7 @@ extern "system" fn reset(this: This, allocator: This, pipeline: This) -> HRESULT
     // SAFETY: the title passes one of our lists.
     let uploads = unsafe { &(*this.cast::<List>()).uploads };
     uploads.lock().unwrap_or_else(|e| e.into_inner()).clear();
+    crate::host::screen_light::discard(this as usize);
     // The parts of a recording that was cut and never submitted go with it
     // (a submission takes the parts it runs).
     {
@@ -1496,7 +1577,12 @@ extern "system" fn barrier(this: This, count: u32, barriers: *const Barrier) -> 
     if let Some(list) = host_list(this)
         && !barriers.is_null()
     {
-        crate::cardzones::title(list, crate::cardzones::TITLE_BARRIERS);
+        let zone = if crate::native_trials::profile() {
+            crate::cardzones::LEGACY_BARRIERS
+        } else {
+            crate::cardzones::TITLE_BARRIERS
+        };
+        crate::cardzones::title(list, zone);
         // SAFETY: the title passes `count` barriers.
         let barriers = unsafe { std::slice::from_raw_parts(barriers, count as usize) };
         let mut host: Vec<Barrier> = barriers
@@ -3362,7 +3448,6 @@ extern "system" fn barrier_groups(this: This, count: u32, groups: *const u8) {
     if count > 0
         && let Some(list) = host_list(this)
     {
-        crate::cardzones::title(list, crate::cardzones::TITLE_BARRIERS);
         let _orders = crate::barriers::title_groups(list, count, groups);
         #[cfg(feature = "diagnostics")]
         if _orders {

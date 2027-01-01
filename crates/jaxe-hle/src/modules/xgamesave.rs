@@ -135,6 +135,19 @@ pub fn written() {
     wait_before(next);
 }
 
+/// [`written`] for a process that ends at once, a lost card's: for `limit` at most, as a
+/// save can be stuck. False if one is still being written then.
+pub fn written_within(limit: std::time::Duration) -> bool {
+    let t = turns();
+    let next = t.next;
+    let (_t, wait) = TURN_ENDED
+        .wait_timeout_while(t, limit, |t| {
+            t.waiting.first().is_some_and(|&first| first < next)
+        })
+        .unwrap_or_else(|e| e.into_inner());
+    !wait.timed_out()
+}
+
 /// Acquires [`saves_lock`] once every previously queued update is on disk.
 fn settled() -> std::sync::MutexGuard<'static, ()> {
     written();
@@ -298,7 +311,8 @@ fn latest(dir: &Path, prune: bool) -> std::io::Result<Option<Version>> {
         let file = entry.file_name();
         let file = file.to_string_lossy();
         if prune && file.ends_with(".new") {
-            std::fs::remove_dir_all(entry.path())?;
+            // Another program may hold a file of it: that hides no save.
+            let _ = std::fs::remove_dir_all(entry.path());
         } else if let Some(n) = file.strip_prefix('v').and_then(|n| n.parse::<u64>().ok())
             && n > 0
             && file == format!("v{n}")
@@ -360,7 +374,8 @@ fn latest(dir: &Path, prune: bool) -> std::io::Result<Option<Version>> {
                 });
             } else if !linked {
                 for (old, _) in committed {
-                    std::fs::remove_dir_all(dir.join(format!("v{old}")))?;
+                    // As above; what is left goes at a later look.
+                    let _ = std::fs::remove_dir_all(dir.join(format!("v{old}")));
                 }
             }
             return Ok(Some(version));
@@ -469,10 +484,17 @@ fn containers(root: &Path) -> Vec<(String, PathBuf)> {
         if file.ends_with(".gone") {
             let _ = std::fs::remove_dir_all(&path);
         } else if file.contains('~') {
-            if let Ok(Some(v)) = current(&path) {
+            // A copy made by hand has the manifest of the save it was made
+            // from, which is only ever read under its own folder name.
+            if let Ok(Some(v)) = current(&path)
+                && container_dir(root, &v.name)
+                    .as_os_str()
+                    .eq_ignore_ascii_case(path.as_os_str())
+            {
                 out.push((v.name, path));
             }
         } else if let Some(name) = decode(&file)
+            && !made_by_hand(root, &name, &path)
             && let Some(dir) = migrate(root, &name, &path)
         {
             out.push((name, dir));
@@ -480,6 +502,31 @@ fn containers(root: &Path) -> Vec<(String, PathBuf)> {
     }
     out.sort();
     out
+}
+
+/// Whether a folder is the player's own, not a container of the old layout:
+/// it has no `.display` file, and it is empty, holds something that layout
+/// never had (a folder, another kind of name, a version's manifest), or is
+/// named like a save there is. Moving it would delete it.
+fn made_by_hand(root: &Path, name: &str, folder: &Path) -> bool {
+    if folder.join(".display").is_file() {
+        return false;
+    }
+    let taken = !matches!(current_named(&container_dir(root, name), name), Ok(None));
+    let own = taken
+        || std::fs::read_dir(folder).is_ok_and(|entries| {
+            let mut empty = true;
+            let foreign = entries.flatten().any(|e| {
+                empty = false;
+                let file = e.file_name();
+                e.path().is_dir() || file == MANIFEST || file.to_str().and_then(decode).is_none()
+            });
+            empty || foreign
+        });
+    if own {
+        tracing::warn!(folder = %folder.display(), "game save: not a save's folder, left alone");
+    }
+    own
 }
 
 /// Moves a container of the old layout (blob files named by encoded name,
@@ -542,6 +589,9 @@ fn used_bytes(root: &Path) -> u64 {
         .sum()
 }
 
+pub(crate) mod sessions;
+
+#[derive(Clone)]
 struct Provider {
     root: PathBuf,
     startup: StartupProfile,
@@ -553,6 +603,7 @@ struct Container {
 }
 #[derive(Clone)]
 struct Update {
+    generation: u64,
     name: String,
     dir: PathBuf,
     startup: StartupProfile,
@@ -644,6 +695,9 @@ impl Update {
     /// Applies the update as one new version of the container.
     fn submit(&self) -> HRESULT {
         let _saves = saves_lock();
+        if !sessions::can_write(&self.dir, self.generation) {
+            return NO_ACCESS;
+        }
         let current = match retry_commit(|| current(&self.dir), std::thread::sleep) {
             Ok(v) => v,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
@@ -785,6 +839,9 @@ fn a_blob_that_cannot_be_read_is_not_lost_when_the_old_layout_is_moved() {
 fn delete(provider: &Provider, name: &str) -> HRESULT {
     let _saves = settled();
     let dir = container_dir(&provider.root, name);
+    if !sessions::can_delete(&dir) {
+        return NO_ACCESS;
+    }
     match current_named(&dir, name) {
         Ok(Some(_)) => {}
         Ok(None) => {
@@ -810,18 +867,31 @@ impl Container {
     }
 }
 
-/// Reads the named blobs (all of them for `None`) of a container.
+/// Read without acknowledging delivery to a title in the fixture.
+#[cfg(test)]
 fn read(c: &Container, names: Option<Vec<String>>) -> Result<Vec<(String, Vec<u8>)>, HRESULT> {
+    read_for_delivery(c, names).map(|(blobs, _)| blobs)
+}
+
+fn read_for_delivery(
+    c: &Container,
+    names: Option<Vec<String>>,
+) -> Result<(Vec<(String, Vec<u8>)>, Option<u64>), HRESULT> {
     let _saves = settled();
+    let (current, epoch) = sessions::route(c);
+    let c = current.as_ref().unwrap_or(c);
     let version = c
         .version()
         .map_err(|e| io_error(&c.dir, &e))?
         .ok_or(BLOB_NOT_FOUND)?;
     let blobs = read_version(&version, names)?;
+    let delivery = (epoch != 0 && c.name.starts_with("SARC")
+        && blobs.iter().any(|(key, data)| key == "Save Game Data" && !data.is_empty()))
+        .then_some(epoch);
     if c.name.starts_with("SARC") && blobs.iter().any(|(name, _)| name == "Save Game Header") {
         crate::settings::story_read(&c.dir, &c.name);
     }
-    Ok(blobs)
+    Ok((blobs, delivery))
 }
 
 fn read_version(
@@ -962,7 +1032,10 @@ extern "system" fn initialize_async(
     let result = if saves.parent().is_none_or(|p| p.as_os_str().is_empty()) {
         Err(NO_ACCESS)
     } else {
-        Provider::open(&saves, text(config).as_deref()).map(|p| xasync::bytes(give(p)))
+        Provider::open(&saves, text(config).as_deref()).map(|p| {
+            sessions::register(&p);
+            xasync::bytes(give(p))
+        })
     };
     xasync::finished_with(block, (&raw const INIT).cast(), result)
 }
@@ -984,7 +1057,7 @@ extern "system" fn quota_async(
 ) -> HRESULT {
     let result = get(provider)
         .ok_or(E_INVALIDARG)
-        .map(|p| xasync::bytes(p.remaining() as i64));
+        .map(|p| xasync::bytes(sessions::active(p).remaining() as i64));
     xasync::finished_with(block, (&raw const QUOTA_CALL).cast(), result)
 }
 extern "system" fn quota_result(_: This, block: *mut AsyncBlock, out: *mut i64) -> HRESULT {
@@ -998,7 +1071,7 @@ extern "system" fn delete_async(
     block: *mut AsyncBlock,
 ) -> HRESULT {
     let hr = match (get(provider), text(name)) {
-        (Some(p), Some(name)) if valid_container(&name) => delete(p, &name),
+        (Some(p), Some(name)) if valid_container(&name) => delete(&sessions::active(p), &name),
         (Some(_), Some(_)) => INVALID_CONTAINER_NAME,
         _ => E_INVALIDARG,
     };
@@ -1024,7 +1097,7 @@ extern "system" fn container_info(
     if !valid_container(&name) {
         return INVALID_CONTAINER_NAME;
     }
-    report(p, |n| n == name, context, callback);
+    report(&sessions::active(p), |n| n == name, context, callback);
     S_OK
 }
 
@@ -1037,7 +1110,7 @@ extern "system" fn enumerate_containers(
     let (Some(p), Some(callback)) = (get(provider), callback) else {
         return E_INVALIDARG;
     };
-    report(p, |_| true, context, callback);
+    report(&sessions::active(p), |_| true, context, callback);
     S_OK
 }
 
@@ -1054,7 +1127,7 @@ extern "system" fn create_container(
     if !valid_container(&name) {
         return INVALID_CONTAINER_NAME;
     }
-    put(out, give(p.container(&name)))
+    put(out, give(sessions::active(p).container(&name)))
 }
 extern "system" fn close_container(_: This, container: *mut Container) {
     take(container);
@@ -1073,7 +1146,8 @@ extern "system" fn enumerate_blobs(
     let prefix = text(prefix).unwrap_or_default();
     let blobs = {
         let _saves = settled();
-        let version = c.version().ok().flatten();
+        let (current, _) = sessions::route(c);
+        let version = current.as_ref().unwrap_or(c).version().ok().flatten();
         version.map(|v| v.sizes()).unwrap_or_default()
     };
     for (name, size) in blobs.into_iter().filter(|(n, _)| n.starts_with(&prefix)) {
@@ -1102,7 +1176,7 @@ extern "system" fn read_blobs(
     };
     // SAFETY: the title passes its count.
     let wanted = unsafe { count.as_ref() }.copied().unwrap_or(0);
-    let blobs = match read(c, names(blob_names, wanted)) {
+    let (blobs, delivery) = match read_for_delivery(c, names(blob_names, wanted)) {
         Ok(blobs) => blobs,
         Err(hr) => return hr,
     };
@@ -1112,7 +1186,13 @@ extern "system" fn read_blobs(
     }
     // SAFETY: the buffer holds `size` bytes, checked above.
     unsafe { out.copy_from_nonoverlapping(bytes.as_ptr(), bytes.len()) };
-    put(count, blobs.len() as u32)
+    let hr = put(count, blobs.len() as u32);
+    if hr == S_OK {
+        if let Some(epoch) = delivery {
+            sessions::loaded(epoch);
+        }
+    }
+    hr
 }
 
 /// Read at once; the result holds the layout with pointers relative to the
@@ -1124,11 +1204,17 @@ extern "system" fn read_async(
     count: u32,
     block: *mut AsyncBlock,
 ) -> HRESULT {
+    let mut delivered: Option<Box<dyn FnOnce() + Send>> = None;
     let result = match get(container) {
-        Some(c) => read(c, names(blob_names, count)).map(|blobs| layout(&blobs, 0)),
+        Some(c) => read_for_delivery(c, names(blob_names, count)).map(|(blobs, delivery)| {
+            if let Some(epoch) = delivery {
+                delivered = Some(Box::new(move || sessions::loaded(epoch)));
+            }
+            layout(&blobs, 0)
+        }),
         None => Err(E_INVALIDARG),
     };
-    xasync::finished_with(block, (&raw const READ).cast(), result)
+    xasync::finished_with_delivery(block, (&raw const READ).cast(), result, delivered)
 }
 extern "system" fn read_result(
     _: This,
@@ -1175,9 +1261,12 @@ extern "system" fn create_update(
     let Some(c) = get(container) else {
         return E_INVALIDARG;
     };
+    let (current, generation) = sessions::route(c);
+    let c = current.as_ref().unwrap_or(c);
     put(
         out,
         give(Update {
+            generation,
             name: c.name.clone(),
             dir: c.dir.clone(),
             startup: c.startup.clone(),
@@ -1363,6 +1452,7 @@ mod recovery_tests {
 
     fn update(slot: &Container) -> HRESULT {
         Update {
+            generation: 0,
             name: slot.name.clone(),
             dir: slot.dir.clone(),
             startup: slot.startup.clone(),
@@ -1606,6 +1696,93 @@ mod recovery_tests {
         });
     }
 
+    #[test]
+    fn a_folder_made_by_hand_among_the_saves_is_left_alone() {
+        with_slot(|slot| {
+            let root = slot.dir.parent().unwrap();
+            let backup = root.join("Backup");
+            fs::create_dir_all(backup.join("SARC0001/v6")).unwrap();
+            fs::write(backup.join("SARC0001/v6/0"), b"copy").unwrap();
+            fs::write(backup.join("notes.txt"), b"mine").unwrap();
+            fs::write(backup.join("notes"), b"mine").unwrap();
+            assert_eq!(containers(root), [(slot.name.clone(), slot.dir.clone())]);
+            assert_eq!(fs::read(backup.join("SARC0001/v6/0")).unwrap(), b"copy");
+            assert!(backup.join("notes.txt").is_file() && backup.join("notes").is_file());
+
+            // Nor a copied version, an empty folder, or one named like a save.
+            for (folder, files) in [
+                ("v6", &["0", "manifest"][..]),
+                ("New", &[]),
+                (slot.name.as_str(), &["story"]),
+            ] {
+                let own = root.join(folder);
+                fs::create_dir(&own).unwrap();
+                for file in files {
+                    fs::write(own.join(file), b"mine").unwrap();
+                }
+                assert_eq!(containers(root), [(slot.name.clone(), slot.dir.clone())]);
+                assert!(own.is_dir() && files.iter().all(|f| own.join(f).is_file()));
+            }
+
+            // A save of the old layout is still taken, with `.display` or without.
+            for (name, display) in [("OLD0001", true), ("OLD0002", false)] {
+                let old = root.join(name);
+                fs::create_dir(&old).unwrap();
+                fs::write(old.join("story"), b"old").unwrap();
+                if display {
+                    fs::write(old.join(".display"), b"Slot").unwrap();
+                }
+                assert!(containers(root).iter().any(|(n, _)| n == name));
+                let moved = current(&container_dir(root, name)).unwrap().unwrap();
+                assert_eq!(fs::read(moved.blob(0)).unwrap(), b"old");
+                assert!(!old.exists());
+            }
+        });
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn leftovers_held_by_another_program_do_not_hide_the_save() {
+        use std::os::windows::fs::OpenOptionsExt as _;
+        with_slot(|slot| {
+            let dir = &slot.dir;
+            let story = [("story", Source::Data(b"latest"))];
+            commit(dir, 7, &slot.name, "latest", &story).unwrap();
+            fs::create_dir(dir.join("v5.new")).unwrap();
+            fs::write(dir.join("v5.new/0"), b"partial").unwrap();
+            let held = ["v6/0", "v5.new/0"].map(|file| {
+                fs::OpenOptions::new()
+                    .read(true)
+                    .share_mode(0)
+                    .open(dir.join(file))
+                    .unwrap()
+            });
+            assert_eq!(containers(dir.parent().unwrap()).len(), 1);
+            assert_eq!(read(slot, None).unwrap()[0].1, b"latest");
+            assert_eq!(update(slot), S_OK);
+            drop(held);
+            assert_eq!(current(dir).unwrap().unwrap().dir, dir.join("v8"));
+            assert!(!dir.join("v6").exists() && !dir.join("v5.new").exists());
+        });
+    }
+
+    #[test]
+    fn a_copied_save_folder_is_not_a_second_save() {
+        with_slot(|slot| {
+            let root = slot.dir.parent().unwrap();
+            let folder = slot.dir.file_name().unwrap().to_str().unwrap();
+            let copy = root.join(format!("{folder} - Copy"));
+            fs::create_dir_all(copy.join("v6")).unwrap();
+            for file in [MANIFEST, "0"] {
+                let from = slot.dir.join("v6").join(file);
+                fs::copy(from, copy.join("v6").join(file)).unwrap();
+            }
+            assert_eq!(containers(root), [(slot.name.clone(), slot.dir.clone())]);
+            assert_eq!(used_bytes(root), 3);
+            assert!(copy.join("v6/0").is_file());
+        });
+    }
+
     #[cfg(windows)]
     #[test]
     fn locked_manifest_stops_recovery_until_it_can_be_read() {
@@ -1639,6 +1816,64 @@ mod async_save_tests {
     use super::*;
     use std::sync::Arc;
     use std::time::Duration;
+
+    /// The save the title handed over before the card was lost is there afterwards.
+    #[test]
+    fn a_lost_card_ends_the_process_after_the_save_being_written() {
+        const ROOT: &str = "JAXE_TEST_LOST_CARD";
+        let slot = |root: &Path| Container {
+            name: "slot".into(),
+            dir: container_dir(root, "slot"),
+            startup: StartupProfile::default(),
+        };
+        if let Some(root) = std::env::var_os(ROOT) {
+            let Container { name, dir, startup } = slot(Path::new(&root));
+            let update = Update {
+                generation: 0,
+                name,
+                dir,
+                startup,
+                display: None,
+                changes: vec![("blob".into(), Some(b"last".to_vec()))],
+            };
+            let turn = Turn::take();
+            // What `submit_async` leaves to its worker, on a slow disk.
+            std::thread::spawn(move || {
+                turn.wait();
+                std::thread::sleep(Duration::from_millis(300));
+                write(&update);
+                drop(turn);
+            });
+            crate::modules::d3d12x::host_gpu_failed("test");
+        }
+        let root = std::env::temp_dir().join(format!("jaxe-lost-card-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let test = "modules::xgamesave::async_save_tests::\
+                    a_lost_card_ends_the_process_after_the_save_being_written";
+        let child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", test])
+            .env(ROOT, &root)
+            .output()
+            .unwrap();
+        let blobs = read(&slot(&root), None);
+        let _ = std::fs::remove_dir_all(&root);
+        assert_eq!(
+            child.status.code(),
+            Some(0x887A_0005_u32 as i32),
+            "{child:?}"
+        );
+        assert_eq!(blobs, Ok(vec![("blob".to_string(), b"last".to_vec())]));
+    }
+
+    /// A save that never ends does not hold the process.
+    #[test]
+    fn a_stuck_save_is_waited_for_no_longer_than_asked() {
+        let stuck = Turn::take();
+        assert!(!written_within(Duration::from_millis(20)));
+        drop(stuck);
+        assert!(written_within(Duration::from_secs(60)));
+    }
 
     #[test]
     fn updates_are_written_in_order_and_seen_by_what_follows() {
@@ -1677,6 +1912,7 @@ mod async_save_tests {
         let mut blocks: Vec<Box<AsyncBlock>> = Vec::new();
         for value in [b"first".as_slice(), b"second"] {
             let update = give(Update {
+                generation: 0,
                 name: "slot".into(),
                 dir: container_dir(&root, "slot"),
                 startup: StartupProfile::default(),

@@ -503,6 +503,7 @@ pub(crate) struct Hosted {
     // level changes use a separate texture, even if a clear is still queued.
     paint_selected: AtomicBool,
     pub(crate) bound_at: AtomicU64,
+    pub(crate) sampled_at: Option<Arc<AtomicU64>>,
     /// The kind of event that made it (not [`AGAIN`]), or [`MIP_HANDLE`].
     kind: usize,
     /// It has had a drain: it is in the shader-read state.
@@ -598,6 +599,8 @@ impl Hosted {
             first_tiled: 0,
             paint_selected: AtomicBool::new(false),
             bound_at: AtomicU64::new(0),
+            sampled_at: (kind == MIP_HANDLE && crate::mip_samples::requested())
+                .then(|| Arc::new(AtomicU64::new(0))),
             kind,
             ready: AtomicBool::new(false),
             sent: AtomicU64::new(0),
@@ -662,6 +665,7 @@ impl Hosted {
             first_tiled: 0,
             paint_selected: AtomicBool::new(false),
             bound_at: AtomicU64::new(0),
+            sampled_at: self.sampled_at.as_ref().map(|_| Arc::new(AtomicU64::new(0))),
             kind: self.kind,
             ready: AtomicBool::new(false),
             sent: AtomicU64::new(0),
@@ -1210,6 +1214,8 @@ fn abandoned_texture_read_preserves_cancellation_and_results() {
 /// `by_drain`: a drain reads what the texture thread has not reached; the
 /// texture thread leaves an upload over the upload bound to the drain.
 fn read_late(late: &Late, by_drain: bool) {
+    #[cfg(feature = "bench")]
+    let _read = crate::producer_trace::activity(if by_drain { "drain_read" } else { "async_read" }, None);
     {
         let mut state = late.state();
         if by_drain && matches!(*state, Bytes::Reading(_)) {
@@ -1450,21 +1456,45 @@ impl std::hash::Hash for ReadyKey {
     }
 }
 
+mod hot_pages;
+
+struct CachedRow {
+    hits: u8,
+    data: Arc<Vec<u8>>,
+    recent: bool,
+    protected: bool,
+}
+
 #[derive(Default)]
 struct ReadyRows {
-    entries: std::collections::HashMap<Arc<ReadyKey>, (Arc<Vec<u8>>, bool)>,
+    entries: std::collections::HashMap<Arc<ReadyKey>, CachedRow>,
     clock: std::collections::VecDeque<Arc<ReadyKey>>,
+    protected: std::collections::VecDeque<Arc<ReadyKey>>,
+    protected_bytes: usize,
     bytes: usize,
 }
 
 impl ReadyRows {
-    fn lookup(&mut self, key: &ReadyKey, total: usize) -> Option<Arc<Vec<u8>>> {
-        let (data, recent) = self.entries.get_mut(key)?;
-        if data.len() != total {
+    fn shared_hit(cache: &Mutex<Self>, key: &ReadyKey, total: usize) -> Option<Arc<Vec<u8>>> {
+        let (bytes, hot) = cache.lock().unwrap_or_else(|e| e.into_inner()).lookup(key, total)?;
+        // Drop the cache guard before starting or notifying the page worker.
+        if hot {
+            hot_pages::hit(&bytes);
+        }
+        Some(bytes)
+    }
+
+    fn lookup(&mut self, key: &ReadyKey, total: usize) -> Option<(Arc<Vec<u8>>, bool)> {
+        let row = self.entries.get_mut(key)?;
+        if row.data.len() != total {
             return None;
         }
-        *recent = true;
-        Some(Arc::clone(data))
+        if row.protected {
+            crate::gpu_cost::gates::note(&crate::gpu_cost::gates::ROW_PROTECTED_HITS);
+        }
+        row.recent = true;
+        row.hits = row.hits.wrapping_add(1);
+        Some((Arc::clone(&row.data), row.hits % 4 == 0))
     }
 
     fn insert(&mut self, key: ReadyKey, bytes: Arc<Vec<u8>>) {
@@ -1472,24 +1502,55 @@ impl ReadyRows {
     }
 
     fn admit(&mut self, key: ReadyKey, bytes: Arc<Vec<u8>>, budget: usize, limit: usize) {
-        if bytes.len() > budget || limit == 0 || self.entries.contains_key(&key) {
+        use crate::gpu_cost::gates;
+        if bytes.len() > budget || limit == 0 {
             return;
         }
-        // Give a reused row one extra rotation ahead of a stream of one-off
-        // misses. A lookup never grows the queue and eviction is bounded.
+        if self.entries.contains_key(&key) {
+            gates::note(&gates::ROW_RACED);
+            return;
+        }
+        // Protect reused rows during long streams of single-use mips.
+        // With protection off, the clock gives a hit one extra turn.
+        // Never reserve more than half the bytes or slots for them.
+        static PROTECT: OnceLock<bool> = OnceLock::new();
+        let protect = *PROTECT.get_or_init(|| jaxe_core::config::frame_feature("JAXE_BC7_PROTECT"));
         while self.bytes + bytes.len() > budget || self.entries.len() >= limit {
-            let victim = self.clock.pop_front().unwrap();
-            let (_, recent) = self.entries.get_mut(&victim).unwrap();
-            if std::mem::take(recent) {
-                self.clock.push_back(victim);
+            let Some(victim) = self.clock.pop_front() else {
+                // A large incoming row may require space from both queues.
+                let key = self.protected.pop_front().unwrap();
+                let n = self.entries.remove(&key).unwrap().data.len();
+                self.protected_bytes -= n;
+                self.bytes -= n;
+                gates::note(&gates::ROW_EVICTED);
+                continue;
+            };
+            let row = self.entries.get_mut(&victim).unwrap();
+            let n = row.data.len();
+            if !std::mem::take(&mut row.recent) {
+                self.entries.remove(&victim);
+                self.bytes -= n;
+                gates::note(&gates::ROW_EVICTED);
+            } else if protect && limit >= 2 && n <= budget / 2 {
+                row.protected = true;
+                while self.protected.len() >= limit / 2 || self.protected_bytes + n > budget / 2 {
+                    let old = self.protected.pop_front().unwrap();
+                    let demoted = self.entries.get_mut(&old).unwrap();
+                    demoted.protected = false;
+                    self.protected_bytes -= demoted.data.len();
+                    self.clock.push_back(old);
+                }
+                gates::note(&gates::ROW_PROMOTED);
+                self.protected.push_back(victim);
+                self.protected_bytes += n;
             } else {
-                self.bytes -= self.entries.remove(&victim).unwrap().0.len();
+                self.clock.push_back(victim);
             }
         }
         self.bytes += bytes.len();
         let key = Arc::new(key);
         self.clock.push_back(key.clone());
-        self.entries.insert(key, (bytes, false));
+        self.entries.insert(key, CachedRow { data: bytes, recent: false, protected: false, hits: 0 });
     }
 }
 
@@ -1627,6 +1688,8 @@ impl ReadyKey {
         }
     }
 }
+mod disk_rows;
+
 fn cached_rows(
     key: ReadyKey,
     layout: &jaxe_formats::texture::Layout,
@@ -1637,14 +1700,28 @@ fn cached_rows(
     mip: bool,
 ) -> bool {
     static CACHE: OnceLock<Mutex<ReadyRows>> = OnceLock::new();
-    let lock = || {
-        CACHE
-            .get_or_init(Default::default)
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
+    let cache = CACHE.get_or_init(Default::default);
+    let lock = || cache.lock().unwrap_or_else(|e| e.into_inner());
+    let mut hit = ReadyRows::shared_hit(cache, &key, total as usize);
+    let disk = if hit.is_none() {
+        disk_rows::cache(&key, total)
+    } else {
+        None
     };
-    let hit = lock().lookup(&key, total as usize);
+    if let Some((worker, id)) = &disk {
+        if let Some((bytes, from_startup)) = worker.get(id, total as usize) {
+            if from_startup {
+                crate::work::ROW_RESTART_HITS.fetch_add(1, Relaxed);
+            }
+            hit = Some(bytes);
+        }
+    }
     let bytes = if let Some(b) = hit {
+        if disk.is_some() {
+            // The worker slot is direct-mapped. Keep this hit in the same
+            // bounded RAM cache as a detile before a collision replaces it.
+            lock().insert(key, Arc::clone(&b));
+        }
         if mip {
             crate::frame_work::note(crate::frame_work::RowsHit);
         }
@@ -1660,6 +1737,9 @@ fn cached_rows(
             return false;
         }
         let b = Arc::new(b);
+        if let Some((worker, id)) = disk {
+            worker.store(id, b.clone());
+        }
         lock().insert(key, b.clone());
         b
     };
@@ -2637,14 +2717,30 @@ fn find(r: &Registry, view: &View) -> Found {
         return Found::none(Miss::NoMemory, None);
     }
     let key = crate::resource::placed_desc_key(resource);
-    let e = match r.entries.get(&address) {
-        Some(e) if e.key == key => e,
-        Some(_) => return Found::none(Miss::Other, Some(NO_TEXTURE_OTHER)),
-        None if crate::mips::is_handle(address) => {
-            return Found::none(Miss::Creation, Some(CREATION_NULL));
-        }
-        None => return Found::none(Miss::NoEntry, Some(NO_TEXTURE_NONE)),
+    find_placed(r, address, &key, desc).0
+}
+
+/// A matching entry can still fail level conversion. Keep it available for
+/// the slot's hold decision even when the adjusted view would read null.
+fn find_placed<'r>(
+    r: &'r Registry,
+    address: u64,
+    key: &[u32; 14],
+    desc: &[u32; 16],
+) -> (Found, Option<&'r Entry>) {
+    let entry = r.entries.get(&address);
+    let matched = entry.filter(|e| &e.key == key);
+    let found = match matched {
+        _ if address == 0 => Found::none(Miss::NoMemory, None),
+        Some(e) => entry_view(e, desc),
+        None if entry.is_some() => Found::none(Miss::Other, Some(NO_TEXTURE_OTHER)),
+        None if crate::mips::is_handle(address) => Found::none(Miss::Creation, Some(CREATION_NULL)),
+        None => Found::none(Miss::NoEntry, Some(NO_TEXTURE_NONE)),
     };
+    (found, matched)
+}
+
+fn entry_view(e: &Entry, desc: &[u32; 16]) -> Found {
     let clamped = e.first != crate::resource::first_mip(desc);
     let Ok(mut words) = <[u32; 10]>::try_from(&desc[..10]) else {
         return Found {
@@ -3039,7 +3135,7 @@ pub(crate) fn hold(handle: u64, key: u64, view: &View, for_draw: bool) -> Hold {
     let (texture, found) = with_registry(|r| {
         // What the slot is made of if it is made: read under the lock the
         // decision is taken under.
-        let texture = find(r, view);
+        let (texture, entry) = find_placed(r, address, &new_key, desc);
         // What the slot shows: a texture of the registry, or one whose
         // memory the title released since (`released`), which the slot
         // shows until it is made again or its lists have finished.
@@ -3053,12 +3149,7 @@ pub(crate) fn hold(handle: u64, key: u64, view: &View, for_draw: bool) -> Hold {
             ),
             None => (r.lingering.get(&handle).map(|(s, old)| (s, old)), true),
         };
-        let Some(new) = r
-            .entries
-            .get(&address)
-            .filter(|e| e.key == new_key)
-            .map(|e| e.hosted.clone())
-        else {
+        let Some(new) = entry.map(|e| e.hosted.clone()) else {
             let released = released && showing.is_some();
             // (Kept on the released texture; else made null.)
             if !released {
@@ -5034,6 +5125,17 @@ fn independent_mips(ops: &[crate::mips::Op], uploads: &[Pending]) -> bool {
 
 pub(crate) fn ready_prefix(ops: &[crate::mips::Op]) -> Option<Drained> {
     let (pending, bytes) = with_queue(|q| {
+        use crate::gpu_cost::gates;
+        if gates::enabled() {
+            let category = if !q.uploads.is_empty() {
+                &gates::AHEAD_EVENTS
+            } else if ops.iter().any(|op| matches!(op, crate::mips::Op::Upload { .. })) {
+                &gates::AHEAD_MIPS_ALONE
+            } else {
+                &gates::AHEAD_EMPTY
+            };
+            gates::note(category);
+        }
         // An independent mip upload is already ready to record even when the
         // only texture event is still being detiled. Keep these separate from
         // the byte count for early event textures.
@@ -5111,6 +5213,14 @@ fn mixed_prefix_rejects_mip_aliases_on_either_end_of_a_copy() {
         buffer: buffer.clone(),
         copies: vec![(0, Default::default())],
     };
+    use crate::gpu_cost::gates;
+    assert!(ready_prefix(&[]).is_none());
+    assert!(ready_prefix(&[upload(&b)]).is_none());
+    if gates::enabled() {
+        assert_eq!(gates::AHEAD_EMPTY.load(Relaxed), 1);
+        assert_eq!(gates::AHEAD_MIPS_ALONE.load(Relaxed), 1);
+        assert_eq!(gates::AHEAD_EVENTS.load(Relaxed), 0);
+    }
     a.queued.store(1, Relaxed);
     with_queue(|q| q.uploads.extend(uploads));
     assert!(ready_prefix(&[upload(&a)]).is_none());
@@ -5134,6 +5244,9 @@ fn mixed_prefix_rejects_mip_aliases_on_either_end_of_a_copy() {
     assert_eq!(c.queued.load(Relaxed), 0);
     assert_eq!(a.queued.load(Relaxed), 1);
     assert_eq!(crate::work::AHEAD_BYTES.load(Relaxed), 256);
+    if gates::enabled() {
+        assert_eq!(gates::AHEAD_EVENTS.load(Relaxed), 4);
+    }
     assert_eq!(pending_bytes(), Some(0));
     with_queue(|q| {
         assert_eq!(q.uploads.len(), 1);
@@ -6602,12 +6715,14 @@ pub mod mips {
 }
 
 #[cfg(test)]
+mod lookup_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_BC5_UNORM;
 
-    #[test]
-    fn bc7_upload_rows_reuse_bytes_and_reject_a_changed_source() {
+    fn bc7_rows_fixture() -> (Shape, Footprints) {
         use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_BC7_UNORM;
         let mut key = [0; 14];
         key[0] = D3D12_RESOURCE_DIMENSION_TEXTURE2D.0 as u32;
@@ -6637,21 +6752,92 @@ mod tests {
             subresources: vec![0],
             total: 65536,
         };
+        (shape, f)
+    }
+
+    #[test]
+    #[ignore = "isolated process and empty private cache with JAXE_BC7_DISK=1"]
+    fn disk_hit_survives_replacement_of_the_worker_slot() {
+        let (shape, f) = bc7_rows_fixture();
+        let src = vec![31; shape.size];
+        let key = ReadyKey::new(
+            hash_runs(&src, &shape.runs),
+            &shape.layout,
+            shape.desc,
+            shape.base,
+            shape.held,
+            shape.levels,
+            shape.runs.clone(),
+            &f.parts,
+        );
+        disk_rows::seed_restart_row(&key, vec![31; f.total as usize]);
+        let (worker, id) = disk_rows::cache(&key, f.total).unwrap();
+        let wait_for = |key| {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            while worker.get(&key, f.total as usize).is_none() {
+                assert!(std::time::Instant::now() < deadline, "row was never published");
+                std::thread::sleep(std::time::Duration::from_millis(2));
+            }
+        };
+        wait_for(id);
+        let mut other = id;
+        other[0] ^= 64;
+        for expected in 1..=2 {
+            let mut out = vec![0; f.total as usize];
+            assert!(ready_rows(&shape, &f, &src, out.as_mut_ptr(), &mut None));
+            assert!(out.iter().all(|&b| b == 31));
+            assert_eq!(crate::work::ROW_HITS.load(Relaxed), expected);
+            assert_eq!(crate::work::ROW_RESTART_HITS.load(Relaxed), 1);
+            if expected == 1 {
+                worker.store(other, Arc::new(vec![77; f.total as usize]));
+                wait_for(other);
+                assert!(worker.get(&id, f.total as usize).is_none());
+            }
+        }
+    }
+
+    #[test]
+    fn bc7_upload_rows_reuse_bytes_and_reject_a_changed_source() {
+        let (shape, f) = bc7_rows_fixture();
+        let key = shape.desc;
         // Same digest and layout but different first mips must never alias.
         let make = |base| ReadyKey::new(
             blake3::hash(&[8; 8]), &shape.layout, key, base, 0, 1, vec![], &f.parts,
         );
+        // One repeatedly requested row followed by a cold traversal.
+        let mut scan = ReadyRows::default();
+        scan.admit(make(0), Arc::new(vec![42; 4]), 16, 4);
+        assert!(scan.lookup(&make(0), 4).is_some());
+        for base in 1..16 {
+            scan.admit(make(base), Arc::new(vec![0; 4]), 16, 4);
+        }
+        let protect = jaxe_core::config::frame_feature("JAXE_BC7_PROTECT");
+        assert_eq!(scan.lookup(&make(0), 4).is_some(), protect);
+        assert_eq!(scan.entries.len(), 4);
+        assert_eq!(scan.bytes, 16);
+        // Hot rows must yield to newer hits and to a single full-size row.
+        for base in 16..40 {
+            scan.admit(make(base), Arc::new(vec![0; 4]), 16, 4);
+            assert!(scan.lookup(&make(base), 4).is_some());
+            assert!(scan.protected_bytes <= 8 && scan.protected.len() <= 2);
+            assert_eq!(scan.entries.len(), scan.clock.len() + scan.protected.len());
+        }
+        assert!(scan.lookup(&make(0), 4).is_none());
+        scan.admit(make(40), Arc::new(vec![0; 16]), 16, 4);
+        assert_eq!((scan.bytes, scan.entries.len(), scan.protected_bytes), (16, 1, 0));
+
         let mut rows = ReadyRows::default();
         for base in [0, 1] {
             rows.admit(make(base), Arc::new(vec![base as u8; 4]), 8, 2);
         }
         assert!(rows.lookup(&make(0), 5).is_none());
-        let inflight = rows.lookup(&make(0), 4).unwrap();
+        let (inflight, hot) = rows.lookup(&make(0), 4).unwrap();
+        assert!(!hot);
         rows.admit(make(2), Arc::new(vec![2; 4]), 8, 2);
         assert!(rows.lookup(&make(1), 4).is_none());
-        assert_eq!(&**rows.lookup(&make(0), 4).unwrap(), &[0; 4]);
+        assert_eq!(&**rows.lookup(&make(0), 4).unwrap().0, &[0; 4]);
         rows.admit(make(2), Arc::new(vec![9; 4]), 8, 2);
-        assert_eq!(&**rows.lookup(&make(2), 4).unwrap(), &[2; 4]);
+        assert_eq!(&**rows.lookup(&make(2), 4).unwrap().0, &[2; 4]);
         rows.admit(make(3), Arc::new(vec![3; 8]), 8, 2);
         assert_eq!((rows.bytes, rows.entries.len(), rows.clock.len()), (8, 1, 1));
         assert_eq!(&**inflight, &[0; 4]);
@@ -6739,6 +6925,30 @@ mod tests {
             .tile(&mut written, 0, 0, &upload, 512, 32 * 512)
             .unwrap();
         assert!(written == source);
+    }
+
+    #[test]
+    fn a_partly_loaded_volume_has_the_slices_of_its_levels() {
+        // Eight levels of a 128 x 128 BC5 texture, loaded from level 2 on.
+        let of = |dimension, depth: u32| {
+            let mut key = [0; 14];
+            (key[0], key[4], key[6]) = (dimension, 128, 128);
+            (key[7], key[8], key[9]) = (depth | (8 << 16), DXGI_FORMAT_BC5_UNORM.0 as u32, 1);
+            key[11] = 0x105; // SW_4KB_S
+            let shape = make_shape(&key, 2, true).unwrap();
+            assert_eq!(shape.levels(), (2, 2));
+            let host = crate::resource::placed_host_desc(&shape.desc).unwrap();
+            (shape, u32::from(host.DepthOrArraySize))
+        };
+        for depth in [128, 19, 3, 1] {
+            let (shape, host) = of(D3D12_RESOURCE_DIMENSION_TEXTURE3D.0 as u32, depth);
+            for level in 0..6 {
+                let title = shape.layout.subresource_depth(2 + level);
+                assert_eq!((host >> level).max(1), title, "depth {depth}, level {}", 2 + level);
+            }
+        }
+        // An array keeps its layers.
+        assert_eq!(of(D3D12_RESOURCE_DIMENSION_TEXTURE2D.0 as u32, 19).1, 19);
     }
 }
 
@@ -6840,24 +7050,7 @@ pub(crate) fn check_stream_publication(mut submit: impl FnMut(&[(u64, Arc<Hosted
     key[9] = 1;
     key[11] = 0x105;
     let shape = Arc::new(make_shape(&key, 0, false).unwrap());
-    // Unmaterialized textures. No D3D device is required for publication.
-    let old = Arc::new(Hosted {
-        desc: Default::default(),
-        title: shape.desc,
-        made: OnceLock::new(),
-        first_tiled: 0,
-        paint_selected: AtomicBool::new(false),
-        bound_at: AtomicU64::new(0),
-        kind: MIP_HANDLE,
-        ready: AtomicBool::new(false),
-        sent: AtomicU64::new(0),
-        queued: Default::default(),
-        left: AtomicBool::new(false),
-        entries: Default::default(),
-        rest: SHADER_READ,
-        #[cfg(feature = "diagnostics")]
-        present: std::sync::atomic::AtomicU32::new(crate::texlevels::NEVER_READ),
-    });
+    let old = lookup_tests::unmaterialized(&shape);
     let (skipped, first, final_view, later) = (old.twin(), old.twin(), old.twin(), old.twin());
     let h = 0xffff_aaaa_0000_0000;
     for texture in [&old, &skipped, &first, &final_view, &later] {
@@ -6898,6 +7091,11 @@ pub(crate) fn check_stream_publication(mut submit: impl FnMut(&[(u64, Arc<Hosted
 
 #[cfg(test)]
 pub(crate) fn queued_bc7_fixture(byte: u8) -> Arc<Hosted> {
+    queued_bc7_with_size(byte).0
+}
+
+#[cfg(test)]
+pub(crate) fn queued_bc7_with_size(byte: u8) -> (Arc<Hosted>, u64) {
     let shape = Arc::new(bc7_handle_shape(0, 0));
     let image = Arc::new(Hosted::make(&shape, NEW).unwrap());
     let bytes = shape.footprints(image.desc()).unwrap().total;
@@ -6920,5 +7118,5 @@ pub(crate) fn queued_bc7_fixture(byte: u8) -> Arc<Hosted> {
             frame: crate::frame::current(),
         });
     });
-    image
+    (image, bytes)
 }

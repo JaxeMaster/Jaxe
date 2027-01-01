@@ -1,17 +1,15 @@
-# Community mods are off by default except the pinned Prone Firing package. Other mods are fetched
-# from its author's own GitHub release, checked against the SHA-256 GitHub lists for the file, and kept in
+# Community mods are off by default. Prone Firing uses the bundled archive. Other mods are fetched
+# from each author's own GitHub release, checked against the SHA-256 GitHub lists for the file, and kept in
 # addons\<key>\files. Its files are in mods\ or bin\ only while its toggle is on. Multiplayer takes them all out.
 #   Vise: 'Needed' (Mod menu must be on), 'Optional', or '' (loads by itself from the mods folder).
 #   Map: which files of the zip are installed, and where. Copies of VISE inside a mod's zip are never installed.
 #   Made: scripts the mod writes itself in play. They go with it.
-#   Pin: on by default and preinstalled: the package has its files in preinstalled\<key>.zip (Packed is that zip's hash).
-#   Without the zip Play fetches the author's file. Newer ones come only by Update or automatic updates.
+#   Pin: bundled only. No online lookup, even for an automatic update or reinstall.
 #   Loses: what a save made without the mod loses for good. Play asks before it leaves the mod out.
 $ModCatalog = [ordered]@{
-    AddProne       = @{ Name = 'Prone Firing'; Repo = 'StuartVoid/prone-firing'; Asset = '^prone-firing\.zip$'; Vise = ''; Map = @(
+    AddProne       = @{ Name = 'Prone Firing'; Vise = ''; Map = @(
         ,@('^(prone-firing\.asi)$', 'mods/$1'))
-        Pin = @{ Tag = 'v1.0.1'; Packed = 'b56308fc8ab9300ffd8663325ff6b0b0f85e2dcfbc77b383ddfccf621586662c'; Name = 'prone-firing.zip'; Url = 'https://github.com/StuartVoid/prone-firing/releases/download/v1.0.1/prone-firing.zip'
-            Sha = '77c0982ba3b8e202f4d345526f700cfc05ed74514e419c8d2c4aa8045f0384c4' } }
+        Pin = @{ Tag = 'v1.0.1'; Packed = 'b56308fc8ab9300ffd8663325ff6b0b0f85e2dcfbc77b383ddfccf621586662c' } }
     AddEmotes      = @{ Name = 'VI Emotes'; Repo = 'skicarver522/VI-Emotes'; Asset = '^VI-Emotes-v[\d.]+\.zip$'; Vise = 'Needed'; Map = @(
         ,@('^(plugins|scripts)/(.+)$', 'bin/$1/$2')) }
     AddContractor  = @{ Name = 'The Contractor'; Repo = 'ZazaTsar/the-contractor'; Asset = '^The-Contractor-by-ZazaTsar-.+\.zip$'; Pre = $true; Vise = 'Needed'; Map = @(
@@ -19,6 +17,8 @@ $ModCatalog = [ordered]@{
     AddProtagonist = @{ Name = 'Protagonist Swap'; Repo = 'Sweet-Victory/protagonist-swap-mod'; Asset = '^protagonist-swap\.dll$'; Vise = ''; Map = @(
         ,@('^(protagonist-swap\.dll)$', 'mods/$1')) }
     AddLeonida     = @{ Name = 'Leonida Exchange'; Repo = 'Geovannisz/leonida-exchange'; Asset = '^Leonida-Exchange-[\d.]+-win64\.zip$'; Vise = 'Needed'; Map = @(
+        @('^Leonida-Exchange/(LICENSE(?:-MIT)?)$', 'bin/LeonidaExchange/licenses/$1'),
+        @('^Leonida-Exchange/(?:native|runtime|i18n/licenses)/([A-Za-z0-9_-]+-(?:LICENSE|OFL)\.txt)$', 'bin/LeonidaExchange/licenses/$1'),
         @('^Leonida-Exchange/runtime/plugins/(LeonidaExchange\.asi)$', 'bin/plugins/$1'),
         @('^Leonida-Exchange/scripts/(leonida_exchange\.luau)$', 'bin/LeonidaExchange/$1'),
         @('^Leonida-Exchange/scripts/lib/(lx_[^/]+\.(luau|wav))$', 'bin/LeonidaExchange/lib/$1'),
@@ -154,16 +154,27 @@ function Set-Addon($key, $on) {
     $ok
 }
 # Returns '' on success, a security warning object on a block, or the ordinary failure text.
-function Install-Addon($key, [switch]$Pinned) {
+function Install-Addon($key) {
     $m = $ModCatalog[$key]
     if (!$m) { return 'Unknown community mod' }
-    $r = if ($Pinned -and $m.Pin) { [pscustomobject]$m.Pin } else { Invoke-Background $AddonCheck @($m.Repo, $m.Asset, [bool]$m.Pre) 25 }
-    if (!$r) { return 'GitHub did not answer in time' }
-    $packed = "$Root\preinstalled\$key.zip"
-    if ($Pinned -and $m.Pin -and [IO.File]::Exists($packed)) { $r.Url = $packed; $r.Sha = $m.Pin.Packed }
-    if ($r.Why) { return $r.Why }
     $dir = "$AddonDir\$key"; $have = Get-AddonVersion $key
-    if ($have -ne $r.Tag) {
+    if ($m.Pin) {
+        if ($have) { return '' }
+        $packed = "$Root\preinstalled\$key.zip"
+        if (![IO.File]::Exists($packed)) {
+            $text = 'Restore preinstalled\{0}.zip from the complete Jaxe release ZIP'
+            if (!$NoGui) { $text = TL 'msg.restoreBundledMod' $text }
+            return $text -f $key
+        }
+        $r = [pscustomobject]@{ Tag = $m.Pin.Tag; Name = "$key.zip"; Url = $packed; Sha = $m.Pin.Packed }
+    } else {
+        $r = Invoke-Background $AddonCheck @($m.Repo, $m.Asset, [bool]$m.Pre) 25
+        if (!$r) { return 'GitHub did not answer in time' }
+        if ($r.Why) { return $r.Why }
+    }
+    # Reinstall the same release once if an older launcher omitted the notices.
+    $missingLicense = $key -eq 'AddLeonida' -and ![IO.File]::Exists("$dir\files\bin\LeonidaExchange\licenses\LICENSE")
+    if ($have -ne $r.Tag -or $missingLicense) {
         $new = "$AddonDir\$key.new-$([guid]::NewGuid().ToString('N'))"
         try {
             $x = Invoke-Background $AddonFetch @($r.Url, $r.Sha, $r.Name, $m.Map, $new) 3600
@@ -182,6 +193,12 @@ function Install-Addon($key, [switch]$Pinned) {
             if ($x.Why) { return $x.Why }
             # Check the whole layout before removing a working installation.
             $files = "$new\files"
+            if ($key -eq 'AddLeonida' -and (
+                ![IO.File]::Exists("$files\bin\plugins\LeonidaExchange.asi") -or
+                ![IO.File]::Exists("$files\bin\LeonidaExchange\leonida_exchange.luau") -or
+                ![IO.File]::Exists("$files\bin\LeonidaExchange\licenses\LICENSE"))) {
+                return 'expected the Leonida Exchange plugin, script and license'
+            }
             if ($key -eq 'AddPandaMart' -and [IO.Directory]::Exists("$files\bin\plugins")) {
                 if ([IO.Directory]::Exists("$files\mods") -or
                     ![IO.File]::Exists("$files\bin\plugins\phonemod.asi") -or
@@ -294,7 +311,7 @@ function Set-Addons($s, $viseIn) {
         $have = Get-AddonVersion $key
         $stamp = [IO.FileInfo]::new("$AddonDir\$key\checked.txt")
         $due = !$stamp.Exists -or ([DateTime]::UtcNow - $stamp.LastWriteTimeUtc).TotalHours -ge $AddonCheckHours
-        $download = !$have -or ($s.AddAutoUpdate -eq 'On' -and $due)
+        $download = !$have -or (!$ModCatalog[$key].Pin -and $s.AddAutoUpdate -eq 'On' -and $due)
         # Keep a working legacy install when an automatic upgrade would require an unavailable loader.
         if ($key -eq 'AddPandaMart' -and $have -and (!$viseIn -or $script:activeViseVersion -lt [version]'0.9.8')) {
             $download = $false
@@ -304,14 +321,14 @@ function Set-Addons($s, $viseIn) {
             $download = $false
         }
         if ($download) {
-            $fail = Install-Addon $key -Pinned:(!$have)
+            $fail = Install-Addon $key
             Update-AddonButton $key
             if ($script:closing) { return $false }
             if ($fail.Blocked) {
                 Show-Msg $fail.Why 'OK' 'Warning' | Out-Null
                 if (!$have) { continue }
             }
-            # One that is on by default is not worth a message at every start without a connection.
+            # A missing optional bundle must not interrupt each Play. Install explains recovery.
             if ($fail -and !$have -and $ModCatalog[$key].Pin) { continue }
             if ($fail -and !$have) { $said += "$name could not be installed: $fail."; continue }
         }
@@ -354,7 +371,10 @@ function Update-Addon($key) {
     $name = $ModCatalog[$key].Name
     if (Test-AddonGameOpen) { Show-Msg "Close the game first, then update $name." 'OK' 'Warning' | Out-Null; return }
     $had = Get-AddonVersion $key
-    Show-Toast "$name`: looking for the newest release. A large mod can take a few minutes."
+    if ($had -and $ModCatalog[$key].Pin) { return }
+    if (!$ModCatalog[$key].Pin) {
+        Show-Toast "$name`: looking for the newest release. A large mod can take a few minutes."
+    }
     $fail = Install-Addon $key
     if ($script:closing) { return }
     Update-AddonButton $key
@@ -392,7 +412,13 @@ function Update-AddonButton($key) {
     if (!$b) { return }
     $have = Get-AddonVersion $key
     $script:deleteButtons[$key].Visibility = if ($have) { "Visible" } else { "Collapsed" }
-    $b.Label.Text = if ($have -or $ModCatalog[$key].Pin) { TL 'btn.update' 'Update' } else { TL 'btn.install' 'Install' }
+    if ($ModCatalog[$key].Pin) {
+        $b.Visibility = if ($have) { 'Collapsed' } else { 'Visible' }
+        $b.Label.Text = TL 'btn.install' 'Install'
+        $b.ToolTip = "preinstalled\$key.zip"
+        return
+    }
+    $b.Label.Text = if ($have) { TL 'btn.update' 'Update' } else { TL 'btn.install' 'Install' }
     $b.ToolTip = if ($have) { "$have, github.com/$($ModCatalog[$key].Repo)" } else { "github.com/$($ModCatalog[$key].Repo)" }
 }
 $script:addonButtons = @{}

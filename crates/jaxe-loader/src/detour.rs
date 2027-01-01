@@ -330,13 +330,12 @@ pub fn near_data(target: usize, len: usize) -> Result<usize, DetourError> {
         .map_err(|_| DetourError::NoRoom(target))
 }
 
-/// Writes `new` over the bytes `old` of title code at `target` (whole
-/// instructions of the same length). On an error the code is as it was.
+/// Writes `new` over an equal-length span at `target`. On error nothing changes.
 ///
 /// # Safety
-/// `target` is mapped code whose bytes `old` are whole instructions, and
-/// `new` is code that may stand there; no thread is executing those bytes
-/// (patches go in before the title runs).
+/// The mapped span must contain whole instructions or a dispatch pointer.
+/// The replacement must be valid there and no thread may use the span during
+/// the write. Install before the title runs.
 pub unsafe fn patch(target: usize, old: &[u8], new: &[u8]) -> Result<(), DetourError> {
     let len = old.len();
     if len == 0 || new.len() != len {

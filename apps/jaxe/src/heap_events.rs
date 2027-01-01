@@ -178,15 +178,26 @@ impl Marks {
     }
 }
 
+pub(crate) fn writeback_ready() -> bool {
+    ORIGINALS[WRITEBACK].load(Ordering::Acquire) != 0
+}
+
 /// In place of `xmem_cache_writeback_range(address, len)`: the range is
 /// final; a range from the current base of a heap the job writes back is
 /// the job's (no other writer starts there), and its end is that heap's
 /// mark. Then the function.
-extern "system" fn written_back(address: usize, len: usize) -> u64 {
-    // SAFETY: the function as it was.
-    let original: extern "system" fn(usize, usize) -> u64 = unsafe { original(WRITEBACK) };
+pub(crate) extern "system" fn written_back(address: usize, len: usize) -> u64 {
+    let finish = || {
+        if crate::native_render::commands::shared_active() {
+            crate::native_render::commands::writeback(address, len)
+        } else {
+            // SAFETY: installed writeback detour, with the original ABI.
+            let original: extern "system" fn(usize, usize) -> u64 = unsafe { original(WRITEBACK) };
+            original(address, len)
+        }
+    };
     if !heapfeed::on() {
-        return original(address, len);
+        return finish();
     }
     if let Some((t, image)) = TABLE.get() {
         if len > 0 {
@@ -201,7 +212,7 @@ extern "system" fn written_back(address: usize, len: usize) -> u64 {
             }
         }
     }
-    original(address, len)
+    finish()
 }
 
 /// In place of `frameheap_flip()`: before the function, the bottom-up

@@ -2,7 +2,10 @@
 //! the build is `jaxe_game::hooks`, the detours are the loader's, and
 //! what a hook learns goes to the graphics side.
 
+pub(crate) mod entry_types;
 pub(crate) mod loading_stream;
+pub(crate) mod script_objects;
+pub(crate) mod workers;
 
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
@@ -69,6 +72,8 @@ extern "system" fn fence_wait_detour(
     desc: *const FenceDesc,
     mode: u32,
 ) {
+    #[cfg(feature = "diagnostics")]
+    let _timing = jaxe_gpu::mip_trace::span(jaxe_gpu::mip_trace::Kind::Fence, 0);
     let fallback = || {
         FALLBACKS.fetch_add(1, Ordering::Relaxed);
         type Original = extern "system" fn(*const c_void, u64, *const FenceDesc, u32);
@@ -190,6 +195,135 @@ pub fn constant_uploads(blake3_hex: &str, base: usize) {
         "hook: {placed} of {} constant buffer uploads allocate on 256 bytes of the transient pool (bound in place)",
         hooks.constant_alignments.len()
     );
+}
+
+/// `mov edx, -2; rol edx, cl; movsxd rdx, edx`: every bit but that of event
+/// `cl`, made in 32 bits and widened with its sign.
+const EVENT_MASK_32: [u8; 10] = [0xBA, 0xFE, 0xFF, 0xFF, 0xFF, 0xD3, 0xC2, 0x48, 0x63, 0xD2];
+/// `mov rdx, -2; rol rdx, cl`: the same made in 64 bits.
+const EVENT_MASK_64: [u8; 10] = [0x48, 0xC7, 0xC2, 0xFE, 0xFF, 0xFF, 0xFF, 0x48, 0xD3, 0xC2];
+
+/// Keeps all 40 of the title's wait events in use
+/// (`jaxe_game::hooks::Hooks::wait_event_mask`), in the image at `base`.
+///
+/// For event 31 the title's mask is 0x7FFF_FFFF, which clears the bits of the
+/// free events 32 to 39 too. Nobody holds those, so nobody gives them back:
+/// 32 are left for the rest of the run, as many as the title has pooled
+/// batches. The next one to ask gets the address of place 64, which is one of
+/// the title's locks: its wait returns at once while its jobs still run, and
+/// giving it back frees event 0 under its holder.
+///
+/// Call before the title runs. The fault was found in larp #1403 (e87c0bd6,
+/// gamingwithhomie, GPL-3.0-or-later).
+pub fn wait_events(blake3_hex: &str, base: usize) -> bool {
+    let Some(rva) = jaxe_game::hooks::hooks(blake3_hex).and_then(|h| h.wait_event_mask) else {
+        tracing::debug!("hook: none for this build (wait events)");
+        return false;
+    };
+    // SAFETY: the table is for this exact image, mapped at `base`, and no
+    // title code runs yet; the bytes are compared first and both are whole
+    // instructions that set rdx from cl alone.
+    match unsafe { jaxe_loader::patch(base + rva, &EVENT_MASK_32, &EVENT_MASK_64) } {
+        Ok(()) => {
+            tracing::debug!("hook: all 40 of the title's wait events stay in use");
+            true
+        }
+        Err(e) => {
+            tracing::warn!("hook: the title can lose 8 of its 40 wait events: {e}");
+            false
+        }
+    }
+}
+
+#[cfg(test)]
+mod wait_event_tests {
+    use super::wait_events;
+    use windows_sys::Win32::System::Memory::{
+        MEM_COMMIT, MEM_RELEASE, MEM_RESERVE, PAGE_EXECUTE_READWRITE, PAGE_NOACCESS, VirtualAlloc,
+        VirtualFree,
+    };
+
+    /// The title's `take() -> event` and `give(event)`, whole, at their places
+    /// in a stand-in image, and the word of free events and the first event
+    /// their own operands name.
+    const TAKE: (usize, [u8; 48]) = (
+        0x55D_43A0,
+        [
+            0x48, 0x8B, 0x05, 0x59, 0x1B, 0xA1, 0x04, 0xF3, 0x48, 0x0F, 0xBC, 0xC8, 0xBA, 0xFE,
+            0xFF, 0xFF, 0xFF, 0xD3, 0xC2, 0x48, 0x63, 0xD2, 0x48, 0x21, 0xC2, 0xF0, 0x48, 0x0F,
+            0xB1, 0x15, 0x3E, 0x1B, 0xA1, 0x04, 0x75, 0xE3, 0x48, 0x8D, 0x05, 0xF5, 0x17, 0xA1,
+            0x04, 0x48, 0x8D, 0x04, 0xC8, 0xC3,
+        ],
+    );
+    const GIVE: (usize, [u8; 31]) = (
+        0x503_0CD0,
+        [
+            0x48, 0x8D, 0x05, 0xE9, 0x4E, 0xFB, 0x04, 0x29, 0xC1, 0xB8, 0x01, 0x00, 0x00, 0x00,
+            0xC1, 0xE9, 0x03, 0xC4, 0xE2, 0xF1, 0xF7, 0xC0, 0xF0, 0x48, 0x09, 0x05, 0x12, 0x52,
+            0xFB, 0x04, 0xC3,
+        ],
+    );
+    const FREE: usize = 0x9FE_5F00;
+    const FIRST: usize = 0x9FE_5BC0;
+    const ALL: u64 = (1 << 40) - 1;
+
+    #[test]
+    fn taking_event_31_leaves_the_eight_after_it_free() {
+        let hash = jaxe_game::KNOWN_BUILDS[0].blake3;
+        // SAFETY: address space of the test's own with the title's code above
+        // in it, which touches the one word and returns addresses.
+        unsafe {
+            let base = VirtualAlloc(std::ptr::null(), 0x9FE_6000, MEM_RESERVE, PAGE_NOACCESS);
+            assert!(!base.is_null());
+            let base = base as usize;
+            for (at, code) in [
+                (TAKE.0, &TAKE.1[..]),
+                (GIVE.0, &GIVE.1[..]),
+                (FREE, &[0; 8]),
+            ] {
+                let page = VirtualAlloc(
+                    (base + at) as *const _,
+                    code.len(),
+                    MEM_COMMIT,
+                    PAGE_EXECUTE_READWRITE,
+                );
+                assert!(!page.is_null());
+                std::ptr::copy_nonoverlapping(code.as_ptr(), (base + at) as *mut u8, code.len());
+            }
+            let take: extern "system" fn() -> usize = std::mem::transmute(base + TAKE.0);
+            let give: extern "system" fn(usize) = std::mem::transmute(base + GIVE.0);
+            let free = (base + FREE) as *mut u64;
+            // The events `n` holders get with all free before, and what is free after.
+            let held = |n: usize| {
+                free.write_volatile(ALL);
+                let got: Vec<_> = (0..n).map(|_| (take() - base - FIRST) / 8).collect();
+                (got, free.read_volatile())
+            };
+            let places = |n: usize| (0..n).collect::<Vec<_>>();
+
+            let as_the_title = || {
+                assert_eq!(held(31), (places(31), ALL << 31 & ALL));
+                assert_eq!(held(32), (places(32), 0), "the eight after it are gone");
+                assert_eq!(held(33).0[32], 64, "the address of no event");
+            };
+            as_the_title();
+            assert!(!wait_events("another build", base));
+            as_the_title();
+
+            assert!(wait_events(hash, base));
+            assert_eq!(held(31), (places(31), ALL << 31 & ALL), "as before");
+            assert_eq!(held(32), (places(32), 0xFF << 32));
+            assert_eq!(held(40), (places(40), 0));
+            for place in 0..40 {
+                give(base + FIRST + place * 8);
+                assert_eq!(free.read_volatile(), 1 << place);
+                assert_eq!(take(), base + FIRST + place * 8);
+                assert_eq!(free.read_volatile(), 0);
+            }
+            assert!(!wait_events(hash, base), "the code is ours by now");
+            VirtualFree(base as *mut _, 0, MEM_RELEASE);
+        }
+    }
 }
 
 /// Computes the 2 MiB-aligned UI memory pool size for two 3840x2160 legacy UI
@@ -684,6 +818,138 @@ mod console_preset_tests {
         std::fs::remove_dir(dir).unwrap();
         result.unwrap();
         assert_pro(&pick.unwrap());
+    }
+}
+
+/// The maker of the texture records' pool, as the title has it.
+static TEXTURE_RECORDS_MAKER: AtomicUsize = AtomicUsize::new(0);
+
+/// The records the pool is made with. An index is 16 bits, 0xFFFE marks an
+/// empty pool and the lookup table made after it has 0x1000 entries more, so
+/// twice the title's 40,000 would not fit.
+const TEXTURE_RECORDS: u32 = 60_000;
+const _: () = assert!(TEXTURE_RECORDS + 0x1000 < 0xFFFE);
+
+/// In place of the title's one call of the maker: the same with more room.
+extern "system" fn texture_records_made(pool: usize, asked: u32, size: u32) {
+    let count = asked.max(TEXTURE_RECORDS);
+    // SAFETY: the maker the table names, with the title's own arguments.
+    let maker: extern "system" fn(usize, u32, u32) =
+        unsafe { std::mem::transmute(TEXTURE_RECORDS_MAKER.load(Ordering::Acquire)) };
+    maker(pool, count, size);
+    tracing::info!(asked, count, "hook: the title's texture record pool made");
+}
+
+/// Gives the pool of the streaming's texture records more room
+/// (`jaxe_game::hooks::TextureRecords`), in the image at `base`: a long
+/// session or a mission change can take the last one, and the title stops
+/// itself at the next. Call before the title runs.
+///
+/// Adapted from larp #1396 (d5cb16a4, gamingwithhomie, GPL-3.0-or-later).
+pub fn texture_records(blake3_hex: &str, base: usize) -> bool {
+    texture_records_for(
+        blake3_hex,
+        base,
+        std::env::var("JAXE_TEXTURE_RECORDS").ok().as_deref(),
+    )
+}
+
+// Keep the original allocation unless explicitly testing the larger pool.
+// Series S has limited heap headroom. Never pass an arbitrary size to the title.
+fn texture_records_for(blake3_hex: &str, base: usize, request: Option<&str>) -> bool {
+    if request != Some("60000") {
+        return false;
+    }
+    let Some(t) = jaxe_game::hooks::hooks(blake3_hex).and_then(|h| h.texture_records) else {
+        tracing::debug!("hook: none for this build (texture records)");
+        return false;
+    };
+    TEXTURE_RECORDS_MAKER.store(base + t.maker, Ordering::Release);
+    // SAFETY: the table is for this exact image; the call's bytes are compared
+    // first, the hook has the maker's signature and no title code runs yet.
+    match unsafe {
+        jaxe_loader::call_site(
+            base + t.made.rva,
+            &t.made.bytes,
+            texture_records_made as *const () as usize,
+        )
+    } {
+        Ok(()) => true,
+        Err(e) => {
+            tracing::warn!("hook: the texture record pool keeps the title's size: {e}");
+            false
+        }
+    }
+}
+
+#[cfg(test)]
+mod texture_record_tests {
+    use super::texture_records_for;
+    use windows_sys::Win32::System::Memory::{
+        MEM_COMMIT, MEM_RELEASE, MEM_RESERVE, PAGE_EXECUTE_READWRITE, PAGE_NOACCESS, VirtualAlloc,
+        VirtualFree,
+    };
+
+    /// The title's call and a maker that says what it was given, at their
+    /// places in a stand-in image: 40,000 records before the hook, 60,000
+    /// after it, and the pool and the record size as the title passed them.
+    #[test]
+    fn the_title_makes_its_texture_record_pool_with_more_room() {
+        let hash = jaxe_game::KNOWN_BUILDS[0].blake3;
+        let t = jaxe_game::hooks::hooks(hash)
+            .and_then(|h| h.texture_records)
+            .unwrap();
+        // sub rsp, 28h | the call | add rsp, 28h; ret
+        let mut caller = vec![0x48, 0x83, 0xEC, 0x28];
+        caller.extend(t.made.bytes);
+        caller.extend([0x48, 0x83, 0xC4, 0x28, 0xC3]);
+        // mov [rcx], edx; mov [rcx+4], r8d; ret
+        let maker = [0x89, 0x11, 0x44, 0x89, 0x41, 0x04, 0xC3];
+        // SAFETY: address space of the test's own with the code above in it.
+        unsafe {
+            let size = t.made.rva.max(t.maker) + 0x1000;
+            let base = VirtualAlloc(std::ptr::null(), size, MEM_RESERVE, PAGE_NOACCESS) as usize;
+            assert_ne!(base, 0);
+            for (at, code) in [(t.made.rva - 4, &caller[..]), (t.maker, &maker[..])] {
+                let page = VirtualAlloc(
+                    (base + at) as *const _,
+                    code.len(),
+                    MEM_COMMIT,
+                    PAGE_EXECUTE_READWRITE,
+                );
+                assert!(!page.is_null());
+                std::ptr::copy_nonoverlapping(code.as_ptr(), (base + at) as *mut u8, code.len());
+            }
+            let make: extern "system" fn(*mut [u32; 2], u32, u32) =
+                std::mem::transmute(base + t.made.rva - 4);
+            let made = |asked| {
+                let mut pool = [0u32; 2];
+                make(&mut pool, asked, 16);
+                pool
+            };
+            assert_eq!(made(40_000), [40_000, 16]);
+            for request in [
+                None,
+                Some("0"),
+                Some("1"),
+                Some("59999"),
+                Some("65535"),
+                Some("invalid"),
+            ] {
+                assert!(!texture_records_for(hash, base, request));
+                assert_eq!(made(40_000), [40_000, 16]);
+            }
+            assert!(!texture_records_for("another build", base, Some("60000")));
+            assert_eq!(made(40_000), [40_000, 16]);
+            assert!(texture_records_for(hash, base, Some("60000")));
+            assert_eq!(made(40_000), [60_000, 16]);
+            assert_eq!(made(60_001), [60_001, 16]);
+            assert!(
+                !texture_records_for(hash, base, Some("60000")),
+                "the call is ours by now"
+            );
+            VirtualFree(base as *mut _, 0, MEM_RELEASE);
+        }
     }
 }
 
@@ -1393,6 +1659,154 @@ extern "system" fn readback_dest(item: *mut u8) -> u64 {
     }
 }
 
+/// How often the title was sent on past its stop ([`stream_stop`]).
+static STREAM_STOPS: AtomicU64 = AtomicU64::new(0);
+
+/// The title's update thread, at its own stop over streaming that stands still.
+extern "system" fn stream_stop_passed() {
+    let count = STREAM_STOPS.fetch_add(1, Ordering::Relaxed) + 1;
+    if count.is_power_of_two() {
+        tracing::warn!(
+            count,
+            "streamed memory: the title waits for streaming that stands still; its own stop is passed and it goes on waiting"
+        );
+    }
+}
+
+/// Has the title go on waiting where it would stop itself over streaming
+/// that stands still (`jaxe_game::hooks::StreamPager::stop`). The stop is an
+/// `int3` for the console's debugger: with one attached the title goes on
+/// behind it, where its function returns and looks again the next frame.
+/// Without one it ends the game, also after a single long frame in which
+/// nothing could come in. Call before the title runs.
+///
+/// The stop's place and what lies behind it: larp #1399 (2c2f3ef3,
+/// gamingwithhomie, GPL-3.0-or-later).
+fn stream_stop(base: usize, stop: usize) -> bool {
+    // cmp al, 1; ja say; test bl, 1; je out
+    let mut stub = vec![0x3C, 0x01, 0x77, 0x05, 0xF6, 0xC3, 0x01, 0x74, 0x14];
+    // say: sub rsp, 28h; mov rax, stream_stop_passed
+    stub.extend([0x48, 0x83, 0xEC, 0x28, 0x48, 0xB8]);
+    stub.extend((stream_stop_passed as *const () as usize).to_le_bytes());
+    // call rax; add rsp, 28h; out: ret
+    stub.extend([0xFF, 0xD0, 0x48, 0x83, 0xC4, 0x28, 0xC3]);
+    // Behind the stub's call, the jump the title has behind its int3.
+    let tail = [0xEB, 0x99];
+    // SAFETY: the table is for this exact image; the code is compared first,
+    // nothing behind it needs a register the stub changes, and no title code
+    // runs yet.
+    match unsafe {
+        jaxe_loader::call_stub_with_tail(base + stop, &jaxe_game::hooks::STREAM_STOP, &stub, &tail)
+    } {
+        Ok(()) => true,
+        Err(e) => {
+            tracing::warn!(
+                "hook: the title keeps its own stop over streaming that stands still: {e}"
+            );
+            false
+        }
+    }
+}
+
+#[cfg(test)]
+mod stream_stop_tests {
+    use super::{STREAM_STOPS, stream_stop};
+    use jaxe_game::hooks::STREAM_STOP;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use windows_sys::Win32::Foundation::EXCEPTION_BREAKPOINT;
+    use windows_sys::Win32::System::Diagnostics::Debug::{
+        AddVectoredExceptionHandler, EXCEPTION_POINTERS, RemoveVectoredExceptionHandler,
+    };
+    use windows_sys::Win32::System::Memory::{
+        MEM_COMMIT, MEM_RELEASE, MEM_RESERVE, PAGE_EXECUTE_READWRITE, VirtualAlloc, VirtualFree,
+    };
+
+    /// The `int3` of the stand-in image, and how often it was run.
+    static STOP: AtomicUsize = AtomicUsize::new(0);
+    static BREAKS: AtomicUsize = AtomicUsize::new(0);
+
+    /// The console's debugger: goes on behind the title's `int3`.
+    unsafe extern "system" fn debugger(info: *mut EXCEPTION_POINTERS) -> i32 {
+        // SAFETY: the exception being dispatched on this thread.
+        let (record, context) = unsafe { (&*(*info).ExceptionRecord, &mut *(*info).ContextRecord) };
+        if record.ExceptionCode != EXCEPTION_BREAKPOINT
+            || record.ExceptionAddress as usize != STOP.load(Ordering::Relaxed)
+        {
+            return 0;
+        }
+        BREAKS.fetch_add(1, Ordering::Relaxed);
+        context.Rip = record.ExceptionAddress as u64 + 1;
+        -1
+    }
+
+    /// The title's check run at its offset with each value of the pause it
+    /// tests: before the hook its stop is an exception, after it none is
+    /// raised, the function returns and each pass is counted.
+    #[test]
+    fn the_title_goes_on_waiting_where_it_would_stop_itself() {
+        let hash = jaxe_game::KNOWN_BUILDS[0].blake3;
+        let stop = jaxe_game::hooks::hooks(hash)
+            .and_then(|h| h.stream_pager)
+            .unwrap()
+            .stop;
+        // Where the title's jumps out of the check go: add rsp, 20h; pop rbx; ret
+        let out = 0x227_9D41;
+        // push rbx; sub rsp, 20h; mov eax, ecx; mov ebx, edx
+        let mut check = vec![0x53, 0x48, 0x83, 0xEC, 0x20, 0x89, 0xC8, 0x89, 0xD3];
+        let entry = stop - check.len();
+        check.extend(STREAM_STOP);
+        // SAFETY: memory and code of the test's own.
+        unsafe {
+            let page = VirtualAlloc(
+                std::ptr::null(),
+                0x1000,
+                MEM_COMMIT | MEM_RESERVE,
+                PAGE_EXECUTE_READWRITE,
+            );
+            assert!(!page.is_null());
+            let base = (page as usize).wrapping_sub(0x227_9000);
+            let place = |at: usize, code: &[u8]| {
+                std::ptr::copy_nonoverlapping(
+                    code.as_ptr(),
+                    base.wrapping_add(at) as *mut u8,
+                    code.len(),
+                )
+            };
+            place(out, &[0x48, 0x83, 0xC4, 0x20, 0x5B, 0xC3]);
+            place(entry, &check);
+            STOP.store(base.wrapping_add(stop) + 9, Ordering::Relaxed);
+            let handler = AddVectoredExceptionHandler(1, Some(debugger));
+            assert!(!handler.is_null());
+            let look: extern "system" fn(u32, u32) = std::mem::transmute(base.wrapping_add(entry));
+            // The pause byte in al, bit 0 of the other flag in bl.
+            let run = || {
+                [(0, 0), (1, 0), (0, 1), (2, 0), (3, 1)].map(|(al, bl)| {
+                    let before = (
+                        BREAKS.load(Ordering::Relaxed),
+                        STREAM_STOPS.load(Ordering::Relaxed),
+                    );
+                    look(al, bl);
+                    (
+                        BREAKS.load(Ordering::Relaxed) - before.0,
+                        STREAM_STOPS.load(Ordering::Relaxed) - before.1,
+                    )
+                })
+            };
+            let title = run();
+            // Other code at the place is left alone.
+            place(stop + 1, &[0x02]);
+            assert!(!stream_stop(base, stop));
+            place(stop + 1, &[0x01]);
+            assert!(stream_stop(base, stop));
+            let ours = run();
+            RemoveVectoredExceptionHandler(handler);
+            VirtualFree(page, 0, MEM_RELEASE);
+            assert_eq!(title, [(0, 0), (0, 0), (1, 0), (1, 0), (1, 0)]);
+            assert_eq!(ours, [(0, 0), (0, 0), (0, 1), (0, 1), (0, 1)]);
+        }
+    }
+}
+
 /// Replaces the streaming pager's entry points in the image at `base` with
 /// the layer's allocator (`jaxe_gpu::pager`). All or none: every entry
 /// is compared before the first is written. The layer serves streamed
@@ -1480,6 +1894,7 @@ pub fn stream_pager(blake3_hex: &str, base: usize, budget: Option<u64>) -> Resul
             ),
         }
     }
+    stream_stop(base, p.stop);
     Ok(())
 }
 
@@ -2693,7 +3108,7 @@ extern "system" fn stream_band(d2: f32, thresholds: *const f32, n: u32, scale: f
         thresholds.iter().position(|&t| t > x).unwrap_or(n as usize)
     };
     let band = 3u32.saturating_sub(i as u32);
-    band.saturating_sub(jaxe_hle::cardmem::texture_drop_for_band(band))
+    jaxe_hle::cardmem::streaming_band(band)
 }
 
 /// Replaces the title's band choice of streamed textures in the image at
@@ -2729,6 +3144,218 @@ static SETTINGS_APPLY: AtomicUsize = AtomicUsize::new(0);
 static SETTINGS_UPDATE: AtomicUsize = AtomicUsize::new(0);
 /// `frame_settings_mgr_needs_update` as it was.
 static SETTINGS_ASK: AtomicUsize = AtomicUsize::new(0);
+
+static WORLD_INIT: AtomicUsize = AtomicUsize::new(0);
+static WORLD_DETAIL: AtomicUsize = AtomicUsize::new(0);
+
+extern "system" fn world_initialized() {
+    // SAFETY: installed only for the known no-argument world initializer.
+    let init: extern "system" fn() =
+        unsafe { std::mem::transmute(WORLD_INIT.load(Ordering::Acquire)) };
+    init();
+    let Some(distance) = jaxe_hle::settings::applied_object_distance() else {
+        return;
+    };
+    if distance == 1.0 {
+        return;
+    }
+    let scale = WORLD_DETAIL.load(Ordering::Acquire) as *mut f32;
+    // SAFETY: the matching image's initializer just set up the four writable
+    // scales, before returning to the world startup code. Only the first is
+    // lod_scale. Leave a non-default value supplied by the title intact.
+    unsafe {
+        if scale.read() == 1.0 {
+            scale.write(distance);
+            tracing::debug!("settings: restored object distance {distance} after world init");
+        }
+    }
+}
+
+// Settings, environment and hook targets are shared by all tests in a process.
+#[cfg(test)]
+fn settings_fixture(name: &str, pro_detail: bool, test: impl FnOnce(&std::path::Path)) {
+    const CHILD: &str = "JAXE_TEST_SETTINGS_FIXTURE_CHILD";
+    if std::env::var_os(CHILD).is_none() {
+        let mut cmd = std::process::Command::new(std::env::current_exe().unwrap());
+        for (k, _) in std::env::vars_os() {
+            if k.to_string_lossy().starts_with("JAXE_") {
+                cmd.env_remove(k);
+            }
+        }
+        if name == "hooks::travel_tree_settings_preserve_explicit_picks" && !pro_detail {
+            cmd.env("JAXE_DRIVING_TRIALS", "0");
+        }
+        let output = cmd
+            .args(["--exact", name])
+            .env(CHILD, "1")
+            .env("JAXE_PRO_DETAIL", if pro_detail { "1" } else { "0" })
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            output.status.success() && stdout.contains("1 passed"),
+            "{stdout} {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        return;
+    }
+    if std::env::var("JAXE_PRO_DETAIL").is_ok_and(|v| v == "1") != pro_detail {
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("jaxe-settings-fixture-{}", std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    let file = dir.join("settings.ini");
+    test(&file);
+    std::fs::remove_file(file).unwrap();
+    std::fs::remove_dir(dir.join("history")).unwrap();
+    std::fs::remove_dir(dir).unwrap();
+}
+
+#[test]
+fn pro_detail_uses_the_actual_preset_and_keeps_f10_choices() {
+    use jaxe_game::settings::{BLOCK_SIZE, PRESET_AT, PS5_PRO_PRESET};
+    for enabled in [false, true] {
+        settings_fixture(
+            "hooks::pro_detail_uses_the_actual_preset_and_keeps_f10_choices",
+            enabled,
+            |file| {
+                for preset in [0, PS5_PRO_PRESET] {
+                    for manual in [false, true] {
+                        let text = if manual {
+                            "[untested]\nped_max_texture_quality = medium\nvrs_enabled = on\n"
+                        } else {
+                            "[untested]\n"
+                        };
+                        std::fs::write(file, text).unwrap();
+                        jaxe_hle::settings::load(file.to_owned());
+                        let mut block = [0u8; BLOCK_SIZE];
+                        block[PRESET_AT..PRESET_AT + 4].copy_from_slice(&preset.to_le_bytes());
+                        block[0x619] = 1;
+                        let trial = enabled && preset == PS5_PRO_PRESET;
+                        let mut expected = block;
+                        // The normal fog grid also sets the title's unclamped flag.
+                        expected[0x5e8] = 1;
+                        // Normal settings raise the tree and its distant stand-in together.
+                        expected[0x5c8] = 2;
+                        expected[0x5d0] = 2;
+                        if trial {
+                            expected[0x57c] = 3;
+                            expected[0x580] = 3;
+                            expected[0x610] = 2;
+                            expected[0x619] = 0;
+                        }
+                        if manual {
+                            expected[0x57c] = 1;
+                            expected[0x619] = 1;
+                        }
+                        for _ in 0..2 {
+                            // SAFETY: this test owns a complete settings block.
+                            unsafe { jaxe_hle::settings::applying(block.as_mut_ptr()) };
+                            for (offset, (&got, want)) in block.iter().zip(expected).enumerate() {
+                                assert_eq!(
+                                    got, want,
+                                    "offset {offset:#x}, trial={trial}, manual={manual}"
+                                );
+                            }
+                        }
+                        assert_eq!(std::fs::read_to_string(file).unwrap(), text);
+                    }
+                }
+            },
+        );
+    }
+}
+
+#[test]
+fn travel_tree_settings_preserve_explicit_picks() {
+    for enabled in [false, true] {
+        settings_fixture("hooks::travel_tree_settings_preserve_explicit_picks", enabled, |file| {
+            for (manual, original) in [
+                (false, 1.0f32),
+                (false, 1.5),
+                (false, 0.75),
+                (false, 2.0),
+                (true, 1.0),
+            ] {
+                let text = if manual {
+                    "[untested]\ntree_quality = low\nimposter_quality = ultra\nlod_scale = 0.5\n"
+                } else {
+                    "[untested]\n"
+                };
+                std::fs::write(file, text).unwrap();
+                jaxe_hle::settings::load(file.to_owned());
+                let mut block = [0u8; jaxe_game::settings::BLOCK_SIZE];
+                block[0x524..0x528].copy_from_slice(&original.to_le_bytes());
+                block[0x5c8] = 1;
+                for _ in 0..2 {
+                    // SAFETY: the whole writable fixture block.
+                    unsafe { jaxe_hle::settings::applying(block.as_mut_ptr()) };
+                    let distance = f32::from_le_bytes(block[0x524..0x528].try_into().unwrap());
+                    let actual = (block[0x5c8], block[0x5d0], distance);
+                    let auto_distance = enabled && matches!(original, 1.0 | 1.5);
+                    let expected = if manual {
+                        (0, 3, 0.5)
+                    } else if enabled {
+                        (2, 2, if auto_distance { 1.5 } else { original })
+                    } else {
+                        (1, 0, original)
+                    };
+                    assert_eq!(actual, expected);
+                    assert_eq!(
+                        jaxe_hle::settings::applied_object_distance(),
+                        (manual || auto_distance).then_some(expected.2),
+                    );
+                }
+                assert_eq!(std::fs::read_to_string(file).unwrap(), text);
+            }
+        });
+    }
+}
+
+#[test]
+fn world_init_restores_only_the_applied_object_distance() {
+    settings_fixture(
+        "hooks::world_init_restores_only_the_applied_object_distance",
+        false,
+        |file| {
+            extern "system" fn reset() {
+                // SAFETY: the test puts a valid four-float array here before calling.
+                unsafe { (WORLD_DETAIL.load(Ordering::Acquire) as *mut [f32; 4]).write([1.0; 4]) };
+            }
+            extern "system" fn custom() {
+                // SAFETY: same array as in reset.
+                unsafe { (WORLD_DETAIL.load(Ordering::Acquire) as *mut f32).write(0.875) };
+            }
+            let mut world = [0.0f32; 4];
+            WORLD_DETAIL.store(world.as_mut_ptr() as usize, Ordering::Release);
+            for (pick, expected) in [
+                ("0.75", 0.75f32),
+                ("1.5", 1.5),
+                ("1", 1.0),
+                ("default", 1.5),
+                ("bad", 1.5),
+            ] {
+                let text = format!("[untested]\nlod_scale = {pick}\ngrass_lod = 0.5\n");
+                std::fs::write(file, &text).unwrap();
+                jaxe_hle::settings::load(file.to_owned());
+                WORLD_INIT.store(reset as *const () as usize, Ordering::Release);
+                world_initialized();
+                assert_eq!(world, [1.0; 4]);
+                let mut block = [0u8; jaxe_game::settings::BLOCK_SIZE];
+                block[0x524..0x528].copy_from_slice(&1.0f32.to_le_bytes());
+                // SAFETY: exclusive access to a complete settings block.
+                unsafe { jaxe_hle::settings::applying(block.as_mut_ptr()) };
+                assert_eq!(&block[0x524..0x528], &expected.to_le_bytes());
+                world_initialized();
+                assert_eq!(world, [expected, 1.0, 1.0, 1.0], "{pick}");
+                WORLD_INIT.store(custom as *const () as usize, Ordering::Release);
+                world_initialized();
+                assert_eq!(world[0], 0.875);
+                assert_eq!(std::fs::read_to_string(file).unwrap(), text);
+            }
+        },
+    );
+}
 
 /// In place of `frame_settings_mgr_apply(manager, settings, flag)`: the
 /// layer's settings go into the block (`jaxe_hle::settings`), then the
@@ -2901,6 +3528,20 @@ pub fn settings(blake3_hex: &str, base: usize) {
             );
             return;
         }
+    }
+    let f = &m.world_init;
+    WORLD_DETAIL.store(base + m.world_detail_at, Ordering::Release);
+    // SAFETY: same checked image and startup order as apply above.
+    if let Err(e) = unsafe {
+        jaxe_loader::detour(
+            base + f.rva,
+            f.entry,
+            f.rip_relative,
+            world_initialized as *const () as usize,
+            &WORLD_INIT,
+        )
+    } {
+        tracing::warn!("settings: world init hook unavailable: {e}; object distance may reset");
     }
     let f = &m.needs_update;
     // SAFETY: as above.
@@ -3160,6 +3801,174 @@ pub fn first_person(blake3_hex: &str, base: usize) {
     }
 }
 
+/// How often a set of names had no room ([`name_sets`]).
+static NAME_SETS_FULL: AtomicU64 = AtomicU64::new(0);
+/// Where the title's image is, for the log line's place in it.
+static NAME_SETS_BASE: AtomicUsize = AtomicUsize::new(0);
+
+/// What the title's insert tells its caller: the set's first group, its end,
+/// the name's place and whether the name is new there.
+#[repr(C)]
+#[derive(Debug, PartialEq)]
+struct NamePlace {
+    groups: usize,
+    end: u32,
+    at: u32,
+    new: bool,
+}
+
+/// The title's insert, at its own stop over a full set: tells the caller,
+/// whose code is at `caller`, what it tells of a name the set has already, so
+/// that it writes none and goes on to its next.
+unsafe extern "system" fn name_set_full(
+    place: *mut NamePlace,
+    groups: u32,
+    first: usize,
+    caller: usize,
+) -> *mut NamePlace {
+    let count = NAME_SETS_FULL.fetch_add(1, Ordering::Relaxed) + 1;
+    if count.is_power_of_two() {
+        let caller = caller.wrapping_sub(NAME_SETS_BASE.load(Ordering::Relaxed));
+        tracing::warn!(
+            count,
+            "a set of names of the title's is full: the name is left out, where the title would \
+             stop itself (for title+{caller:#x})"
+        );
+    }
+    // SAFETY: the caller supplies writable output storage. Its old contents
+    // need not be initialized, in particular the byte for the bool.
+    unsafe {
+        place.write(NamePlace {
+            groups: first,
+            end: groups * 16,
+            at: groups * 16,
+            new: false,
+        })
+    };
+    place
+}
+
+/// `int3; mov ebx, [rcx]; imul edx, ebx, 570h; mov rdi, rbx`: the title's stop
+/// over a full set, and the start of a growth that has no room to go to.
+const NAME_SET_STOP: [u8; 12] = [
+    0xCC, 0x8B, 0x19, 0x69, 0xD3, 0x70, 0x05, 0x00, 0x00, 0x48, 0x89, 0xDF,
+];
+
+/// Has the title leave a name out where it would stop itself over a full set
+/// (`jaxe_game::hooks::Hooks::name_set_stop`), in the image at `base`.
+///
+/// These sets are fixed, two groups of 16 places in their owner or on the
+/// stack, and take 27 names. The one function that puts names in them stops
+/// at the 28th with an `int3` for the console's debugger, which ends the game.
+/// Going on behind it is no way out: there the set grows over what lies after
+/// it. All five callers go on to their next name if this one is not new.
+///
+/// Call before the title runs.
+pub fn name_sets(blake3_hex: &str, base: usize) -> bool {
+    let Some(stop) = jaxe_game::hooks::hooks(blake3_hex).and_then(|h| h.name_set_stop) else {
+        tracing::debug!("hook: none for this build (sets of names)");
+        return false;
+    };
+    NAME_SETS_BASE.store(base, Ordering::Relaxed);
+    // rcx = rax, the place to fill in (rdx is the count of groups); r8 = r9, the
+    // first group; r9 = the caller, behind this return and eight registers.
+    let mut stub = vec![
+        0x48, 0x89, 0xC1, 0x4D, 0x89, 0xC8, 0x4C, 0x8B, 0x4C, 0x24, 0x48,
+    ];
+    // sub rsp, 20h; mov rax, name_set_full
+    stub.extend([0x48, 0x83, 0xEC, 0x20, 0x48, 0xB8]);
+    stub.extend((name_set_full as *const () as usize).to_le_bytes());
+    // call rax; add rsp, 20h; ret
+    stub.extend([0xFF, 0xD0, 0x48, 0x83, 0xC4, 0x20, 0xC3]);
+    // Behind the stub's call: on to the function's end, 15Dh after this jump.
+    let tail = [0xE9, 0x5D, 0x01, 0x00, 0x00];
+    // SAFETY: the table is for this exact image; the code is compared first,
+    // what follows it is reached by the stop alone, the function's end needs
+    // rax and the stack as they are, and no title code runs yet.
+    match unsafe { jaxe_loader::call_stub_with_tail(base + stop, &NAME_SET_STOP, &stub, &tail) } {
+        Ok(()) => true,
+        Err(e) => {
+            tracing::warn!("hook: the title keeps its own stop over a full set of names: {e}");
+            false
+        }
+    }
+}
+
+#[cfg(test)]
+mod name_set_tests {
+    use super::{NAME_SET_STOP, NamePlace, name_sets};
+    use windows_sys::Win32::System::Memory::{
+        MEM_COMMIT, MEM_RELEASE, MEM_RESERVE, PAGE_EXECUTE_READWRITE, PAGE_NOACCESS, VirtualAlloc,
+        VirtualFree,
+    };
+
+    /// From the function's own first pushes to its own end, with the stop
+    /// between: the caller learns that its name is not new, and gets its
+    /// registers back.
+    #[test]
+    fn a_name_too_many_is_left_out() {
+        const START: usize = 0x2B2_2560;
+        const STOP: usize = 0x2B2_258F;
+        const END: usize = 0x2B2_26F6;
+        // push r15, r14, r13, r12, rsi, rdi, rbp, rbx; rax = rdx; r9 = rcx + 10h;
+        // edx = [rcx]; ebx = esi = edi = ebp = 0; jmp STOP
+        let start = [
+            0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x56, 0x57, 0x55, 0x53, 0x48, 0x89,
+            0xD0, 0x4C, 0x8D, 0x49, 0x10, 0x8B, 0x11, 0x31, 0xDB, 0x31, 0xF6, 0x31, 0xFF, 0x31,
+            0xED, 0xEB, 0x10,
+        ];
+        assert_eq!(START + start.len() + 0x10, STOP);
+        // pop rbx, rbp, rdi, rsi, r12, r13, r14, r15; ret
+        let end = [
+            0x5B, 0x5D, 0x5F, 0x5E, 0x41, 0x5C, 0x41, 0x5D, 0x41, 0x5E, 0x41, 0x5F, 0xC3,
+        ];
+        let hash = jaxe_game::KNOWN_BUILDS[0].blake3;
+        // SAFETY: address space of the test's own with the code above in it.
+        unsafe {
+            let base = VirtualAlloc(std::ptr::null(), 0x2B2_3000, MEM_RESERVE, PAGE_NOACCESS);
+            assert!(!base.is_null());
+            let base = base as usize;
+            let page = VirtualAlloc(
+                (base + 0x2B2_2000) as *const _,
+                0x1000,
+                MEM_COMMIT,
+                PAGE_EXECUTE_READWRITE,
+            );
+            assert!(!page.is_null());
+            for (at, code) in [
+                (START, &start[..]),
+                (STOP, &NAME_SET_STOP[..]),
+                (END, &end[..]),
+            ] {
+                std::ptr::copy_nonoverlapping(code.as_ptr(), (base + at) as *mut u8, code.len());
+            }
+            let stop = || std::slice::from_raw_parts((base + STOP) as *const u8, 12);
+
+            assert!(!name_sets("another build", base));
+            assert_eq!(stop(), NAME_SET_STOP, "left as it was");
+            assert!(name_sets(hash, base));
+            let insert: extern "system" fn(*const u32, *mut NamePlace) -> usize =
+                std::mem::transmute(base + START);
+            let set = [2u32, 27];
+            let mut out = std::mem::MaybeUninit::<NamePlace>::uninit();
+            let ptr = out.as_mut_ptr();
+            assert_eq!(insert(set.as_ptr(), ptr), ptr as usize);
+            // The patched overflow path initialized the output in full.
+            let place = out.assume_init();
+            let left_out = NamePlace {
+                groups: set.as_ptr() as usize + 0x10,
+                end: 32,
+                at: 32,
+                new: false,
+            };
+            assert_eq!(place, left_out);
+            assert_eq!(set, [2, 27], "the set is as it was");
+            assert!(!name_sets(hash, base), "the code is ours by now");
+            VirtualFree(base as *mut _, 0, MEM_RELEASE);
+        }
+    }
+}
+
 /// `JAXE_TURN_LIMIT=0` removes the title's per-frame camera turn clamp (ported
 /// from SAS 1.4.2, GPL-3.0-or-later). Off by default since 2026.12.10: with it
 /// removed players saw the world smear while driving and turning (tail lights
@@ -3404,7 +4213,15 @@ extern "system" fn planes_written_back(player: u64, b: u64, c: u64, d: u64) -> u
     // SAFETY: the function as it was.
     let original: extern "system" fn(u64, u64, u64, u64) -> u64 =
         unsafe { std::mem::transmute(WRITEBACK.load(Ordering::Acquire)) };
-    let result = original(player, b, c, d);
+    let result = if crate::native_render::commands::shared_active() {
+        // Coherent PC memory needs the publication fence and texture
+        // notification below, without the console plane flush loop.
+        jaxe_gpu::list::native::command_recorded(19);
+        std::sync::atomic::fence(Ordering::SeqCst);
+        0
+    } else {
+        original(player, b, c, d)
+    };
     let field = |i: usize| VIDEO_FIELDS[i].load(Ordering::Relaxed);
     let [
         no_textures_at,
@@ -3454,6 +4271,10 @@ extern "system" fn planes_written_back(player: u64, b: u64, c: u64, d: u64) -> u
     }
     jaxe_hle::texevents::video_written(pager_windows(), player as usize, set, &present);
     result
+}
+
+pub(crate) fn native_recycling_ready() -> bool {
+    WRITEBACK.load(Ordering::Acquire) != 0 && VIEW_POOL_FREE.load(Ordering::Acquire) != 0
 }
 
 /// Detours the video player's write-back of a decoded frame's planes in

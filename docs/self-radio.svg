@@ -1,0 +1,32 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="1024" height="1024">
+  <title>Self Radio</title>
+  <defs>
+    <path id="self" d="M62 69 H46 V61 Q46 56 42 56 Q38 56 38 62 V65 C38 76 63 81 63 100 V104 Q63 124 42 124 Q21 124 21 104 V96 H38 V105 Q38 111 42 111 Q46 111 46 105 V101 C46 91 21 84 21 66 V62 Q21 42 42 42 Q62 42 62 61 Z
+      M67 44 H100 V59 H85 V75 H98 V89 H85 V107 H101 V122 H67 Z
+      M105 44 H123 V107 H136 V122 H105 Z
+      M140 44 H172 V59 H158 V76 H170 V91 H158 V122 H140 Z"/>
+    <path id="radio" d="M30 129 H50 Q73 129 73 148 V155 Q73 168 63 171 C72 174 72 178 72 191 V209 H54 V184 Q54 177 48 177 V209 H30 Z
+      M48 143 V164 Q55 164 55 158 V149 Q55 143 48 143 Z
+      M75 209 L85 129 H112 L123 209 H104 L103 194 H94 L93 209 Z M95 180 H102 L98.5 142 Z
+      M126 129 H145 Q170 129 170 150 V188 Q170 209 146 209 H126 Z M144 143 V195 Q152 195 152 188 V150 Q152 143 144 143 Z
+      M175 129 H193 V209 H175 Z
+      M198 150 Q198 127 220 127 Q242 127 242 150 V188 Q242 211 220 211 Q198 211 198 188 Z M216 147 V191 Q216 197 220 197 Q224 197 224 191 V147 Q224 141 220 141 Q216 141 216 147 Z"/>
+    <path id="disc" d="M245 87 A36 36 0 1 1 173 87 A36 36 0 1 1 245 87 Z M220 87 A11 11 0 1 0 198 87 A11 11 0 1 0 220 87 Z
+      M239 83 A30 30 0 0 1 207 117 A1.6 1.6 0 0 1 207 113.8 A27 27 0 0 0 235.8 83 A1.6 1.6 0 0 1 239 83 Z
+      M232 88 A23 23 0 0 1 212 110 A1.6 1.6 0 0 1 212 106.8 A20 20 0 0 0 228.8 88 A1.6 1.6 0 0 1 232 88 Z"/>
+    <path id="flash" d="M214 35 H238 L208 74 H232 L180 125 L202 86 H179 Z"/>
+  </defs>
+  <g transform="matrix(1 -.075 -.12 1 7 11)" fill-rule="evenodd" stroke-linejoin="round" fill="white">
+    <g fill="#111119" stroke="#111119" stroke-width="10">
+      <use href="#self"/>
+      <use href="#radio"/>
+      <use href="#disc"/>
+      <use href="#flash"/>
+    </g>
+    <use href="#self"/>
+    <use href="#radio"/>
+    <use href="#disc"/>
+    <use href="#flash" fill="#111119" stroke="#111119" stroke-width="9"/>
+    <use href="#flash" fill="#ffda30"/>
+  </g>
+</svg>

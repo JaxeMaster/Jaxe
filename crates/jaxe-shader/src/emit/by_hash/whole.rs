@@ -243,4 +243,8 @@
     // CS_TraceShadowRays_ScreenSpaceOnlyFullRes: one console wave per group, read wave-wide; also in
     // `idle_lds_reads.rs` (idea from larp, rewritten).
     (0xeb9a_057a_81d1_8c42, Rule::WaveWide),
+    // Larp #4059 via VGLALALA/vodka-rdna 0a516e6 (GPL-3.0). Both SSR ray
+    // prepasses need the full wave mask on wave32 at every reflection quality.
+    (0x7168_dd78_1ca7_efb9, Rule::WaveWide), // CS_RayPrePass_Opaque_SSR
+    (0xd2b1_69b8_2f67_ec5b, Rule::WaveWide), // CS_RayPrePass_Alpha
 ]

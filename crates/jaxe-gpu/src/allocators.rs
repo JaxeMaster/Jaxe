@@ -130,6 +130,13 @@ fn ensure_reset_worker() {
                         std::mem::take(&mut *q)
                     };
                     for pooled in batch {
+                        // Per-list allocation can spike during loading. Bound only
+                        // the idle reserve. In-flight allocators still own leases.
+                        if crate::host::intel::private_lists()
+                            && FREE_LEN[pooled.kind].load(Relaxed) >= 128
+                        {
+                            continue;
+                        }
                         // SAFETY: every list recorded from it since its reset gave its lease back.
                         if let Err(e) = unsafe { pooled.allocator.Reset() } {
                             crate::host::fail(format_args!(
@@ -279,7 +286,30 @@ fn open_with<T>(
     with: impl FnOnce(&ID3D12CommandAllocator) -> windows::core::Result<T>,
 ) -> windows::core::Result<(Lease, T)> {
     let frame = crate::queue::presented();
-    let pooled = TAKEN
+    let pooled = if crate::host::intel::private_lists() {
+        one(kind, frame)?
+    } else {
+        shared(kind, frame)?
+    };
+    let lease = Lease {
+        pooled,
+        recording: AtomicBool::new(true),
+    };
+    COUNTS[LISTS].fetch_add(1, Relaxed);
+    let made = with(&lease.pooled.allocator)?;
+    Ok((lease, made))
+}
+
+// A closed list can still be in flight. Leaving the allocator out of TAKEN
+// keeps it exclusive until its last lease returns through the normal reset pool.
+fn one(kind: usize, frame: u64) -> windows::core::Result<Arc<Pooled>> {
+    let p = take(kind, false)?;
+    claim(&p, frame);
+    Ok(p)
+}
+
+fn shared(kind: usize, frame: u64) -> windows::core::Result<Arc<Pooled>> {
+    TAKEN
         .try_with(|taken| -> windows::core::Result<Arc<Pooled>> {
             let mut taken = taken.borrow_mut();
             if taken.frame != frame {
@@ -300,19 +330,7 @@ fn open_with<T>(
                 }
             }
         })
-        .unwrap_or_else(|_| {
-            // The thread is ending: one allocator for this list alone.
-            let p = take(kind, false)?;
-            claim(&p, frame);
-            Ok(p)
-        })?;
-    let lease = Lease {
-        pooled,
-        recording: AtomicBool::new(true),
-    };
-    COUNTS[LISTS].fetch_add(1, Relaxed);
-    let made = with(&lease.pooled.allocator)?;
-    Ok((lease, made))
+        .unwrap_or_else(|_| one(kind, frame))
 }
 
 /// Claims `pooled` for a list to record on, if none is recording on it.
@@ -488,4 +506,32 @@ pub(crate) fn log(frames: f64) {
         skipped as f64 / frames,
         EMPTY.swap(0, Relaxed) as f64 / frames,
     );
+}
+
+#[test]
+#[ignore = "isolated D3D12 process on a non-Intel adapter"]
+fn intel_private_lists_are_exclusive_until_lease_return_and_reusable_afterwards() {
+    let h = crate::host::host().unwrap();
+    let closed = |kind| {
+        let (lease, list) = create(kind, &h.device).unwrap();
+        // SAFETY: this test owns a freshly opened, empty, unsubmitted list.
+        unsafe { list.Close().unwrap() };
+        lease.closed();
+        lease
+    };
+    let a = closed(DIRECT);
+    let b = closed(DIRECT);
+    assert!(Arc::ptr_eq(&a.pooled, &b.pooled));
+    drop((a, b));
+    crate::host::intel::simulate(0xe20b, false, true, true);
+    for kind in [DIRECT, COMPUTE, COPY] {
+        let a = closed(kind);
+        let b = closed(kind);
+        assert!(!Arc::ptr_eq(&a.pooled, &b.pooled));
+        let released = Arc::downgrade(&a.pooled);
+        drop(a);
+        let c = closed(kind);
+        assert!(Arc::ptr_eq(&c.pooled, &released.upgrade().unwrap()));
+        assert!(!Arc::ptr_eq(&c.pooled, &b.pooled));
+    }
 }

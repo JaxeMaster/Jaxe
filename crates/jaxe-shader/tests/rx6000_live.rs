@@ -237,3 +237,57 @@ fn rx6000_live_views_reach_the_driver() {
         host.compute_pipeline(&shader).unwrap();
     }
 }
+
+#[test]
+#[ignore = "isolated RX 6000 profile with JAXE_TEST_SHADER_CACHE and D3D12"]
+fn tuned_compute_changes_lighting_but_preserves_guarded_programs() {
+    let cache = fs::read(std::env::var_os("JAXE_TEST_SHADER_CACHE").unwrap()).unwrap();
+    let mut records = cache.strip_prefix(b"VICPSHD1").unwrap();
+    let lighting = ["776d835da5ffa646", "87df99711607dd60", "8a7b68076089f7a8", "39f0e9aeb156a61c"];
+    let mut samples = HashMap::new();
+    while let Some((size, rest)) = records.split_first_chunk::<4>() {
+        let (input, tail) = rest.split_at(u32::from_le_bytes(*size) as usize);
+        records = tail;
+        let hash = blake3::hash(input).to_hex();
+        let id = &hash[..16];
+        if lighting.contains(&id) || COMPUTE.contains(&id) || id == ALPHA[0] {
+            samples.insert(id.to_owned(), input);
+        }
+    }
+    emit::set_host_amd(true);
+    emit::set_host_rdna(true);
+    emit::set_host_rdna2(true);
+    emit::set_host_max_wave(64);
+    emit::set_host_native_16bit(true);
+    emit::set_view_heap_limit(999_999);
+    emit::set_view_title_limit(606_782);
+    emit::set_rx6000_gather_opt(true);
+    emit::set_rx6000_compute(true);
+    emit::set_host_rx6000(false);
+    assert!(emit::uniform_loads());
+    emit::set_host_rx6000(true);
+    assert!(emit::guard_pixel_lanes() && !emit::uniform_loads());
+    let host = Host::new().unwrap();
+    let mut validator = Validator::load(Validator::default_path().as_deref()).unwrap();
+    let mut changed = 0;
+    for id in lighting.into_iter().chain(COMPUTE).chain([ALPHA[0]]) {
+        let input = samples[id];
+        emit::set_rx6000_compute(false);
+        let mut baseline = emit::translate(input).unwrap();
+        emit::set_rx6000_compute(true);
+        let mut tuned = emit::translate(input).unwrap();
+        validator.validate(&mut tuned.dxil.clone()).unwrap();
+        if id != ALPHA[0] {
+            host.compute_pipeline(&tuned).unwrap();
+        }
+        let differs = std::mem::take(&mut baseline.dxil) != std::mem::take(&mut tuned.dxil);
+        assert_eq!(format!("{baseline:?}"), format!("{tuned:?}"), "{id}");
+        if lighting.contains(&id) {
+            changed += usize::from(differs);
+        } else {
+            assert!(!differs, "{id}");
+        }
+    }
+    eprintln!("{changed} lighting programs changed");
+    assert!(changed > 0);
+}

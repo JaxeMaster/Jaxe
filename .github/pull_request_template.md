@@ -6,7 +6,9 @@
 
 ## Change
 
-<!-- Explain the fix, affected systems and any changes to defaults. Credit upstream work. -->
+<!-- Explain the fix, affected systems and any changes to defaults. Credit upstream work here.
+     If you used someone else’s work or ideas, update THANKS.md in this PR with the original
+     author or team, a source link and what Jaxe used. Keep the original notices. -->
 
 ## Verification
 

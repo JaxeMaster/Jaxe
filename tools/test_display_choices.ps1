@@ -96,6 +96,37 @@ try {
         }
     }
     'All six fixed choices, legacy Auto, mode switches, FOV, F10 and restart passed'
+    # F10 can turn off what the launcher started as XeSS 3x. The linked AMD-NR row must follow,
+    # or the suite asks for 3x again at the next Play.
+    function Set-F10FrameGen($value) {
+        $text = [IO.File]::ReadAllText($path) -replace '(?m)^frame_gen[ \t]*=[^\r\n]*', "frame_gen = $value"
+        [IO.File]::WriteAllText($path, $text)
+    }
+    foreach ($suite in 'On','Off') {
+        $s.Upscaler = 'XeSS'; $s.FrameRate = '30'; $s.AmdNrEnabled = $suite
+        $s.FrameGen = 'XeSS 3x (OptiScaler)'; $s.AmdNrFgMode = 'XeFG 3x'
+        Save-Settings $s
+        Set-GameSettings (Get-Launch $hw $s).Game
+        if ((Sync-FromGameNow) -or $s.AmdNrFgMode -ne 'XeFG 3x' -or (Get-Launch $hw $s).Env.JAXE_XESS_FG -ne '3') {
+            throw "Frame generation changed without an F10 edit, suite $suite"
+        }
+        # A newer pick in the launcher wins over the edit in the game.
+        Set-F10FrameGen 'off'
+        $s.FrameGen = 'XeSS 4x (OptiScaler)'; $s.AmdNrFgMode = 'XeFG 4x'
+        if ((Sync-FromGameNow) -or $s.AmdNrFgMode -ne 'XeFG 4x') { throw "F10 replaced a newer launcher pick, suite $suite" }
+        Set-GameSettings (Get-Launch $hw $s).Game
+        foreach ($edit in @('off','Off',$null), @('xess 2x','XeSS 2x','2')) {
+            Set-F10FrameGen $edit[0]
+            if (!(Sync-FromGameNow)) { throw "Missed F10 frame generation $($edit[0]), suite $suite" }
+            $s = Load-Settings
+            $l = Get-Launch $hw $s
+            if ($s.FrameGen -ne $edit[1] -or $s.AmdNrFgMode -ne 'Off' -or $l.Env.JAXE_XESS_FG -ne $edit[2] -or $l.Env.JAXE_FRAME_GENERATION) {
+                throw "F10 $($edit[0]), suite ${suite}: rows '$($s.FrameGen)' and '$($s.AmdNrFgMode)', next Play requests '$($l.Env.JAXE_XESS_FG)'"
+            }
+            Set-GameSettings $l.Game
+        }
+    }
+    'F10 frame generation, linked AMD-NR row, newer launcher pick and switching back on passed'
 } finally {
     if ((Split-Path -Leaf $Root) -match '^jaxe-display-[0-9a-f-]{36}$' -and
         (Split-Path -Parent $Root) -eq [IO.Path]::GetTempPath().TrimEnd('\','/')) {

@@ -45,13 +45,17 @@ impl Loops {
 }
 
 impl Module {
-    /// The caller restricts this pass to the screen probe compute program.
+    /// The caller selects the probe or a budgeted lighting trial.
     /// No new optimizer or math flags are enabled by placement.
     pub(crate) fn place_probe_values(&mut self, passes: u32) -> bool {
+        self.place_values(passes, false)
+    }
+
+    fn place_values(&mut self, passes: u32, siblings: bool) -> bool {
         if passes & (REUSE | DEAD) != (REUSE | DEAD) {
             return false;
         }
-        let Some(together) = self.place_merged() else {
+        let Some(together) = self.place_merged(siblings) else {
             return false;
         };
         debug_assert!(self.reads_are_made());
@@ -63,6 +67,58 @@ impl Module {
         }
         debug_assert!(self.reads_are_made());
         true
+    }
+
+    /// For newly selected programs only, keep a smaller body if its peak
+    /// overlapping value ranges also fit the original budget. This is a
+    /// static pressure estimate in block order, not a physical VGPR count.
+    pub(crate) fn place_lighting_values(&mut self, passes: u32) {
+        let mut trial = self.clone();
+        if trial.place_values(passes, true) {
+            let (before, peak) = self.placement_cost();
+            let (after, trial_peak) = trial.placement_cost();
+            if after < before && trial_peak <= peak {
+                *self = trial;
+            }
+        }
+    }
+
+    fn placement_cost(&self) -> (usize, usize) {
+        let mut ranges = vec![(usize::MAX, 0); self.insts.len()];
+        let mut pos = 0;
+        for block in &self.blocks {
+            for &id in block.phis.iter().chain(&block.body) {
+                let mut visit = |v| {
+                    if let V::Inst(i) = v {
+                        let (lo, hi) = &mut ranges[i as usize];
+                        *lo = (*lo).min(pos);
+                        *hi = (*hi).max(pos);
+                    }
+                };
+                visit(V::Inst(id));
+                for_each_operand(&self.insts[id as usize].op, visit);
+                pos += 1;
+            }
+            if let Some(Term::CondBr(V::Inst(i), ..)) = block.term {
+                let (lo, hi) = &mut ranges[i as usize];
+                *lo = (*lo).min(pos);
+                *hi = (*hi).max(pos);
+            }
+        }
+        let mut changes = vec![0i32; pos + 2];
+        for (lo, hi) in ranges {
+            if lo < hi {
+                changes[lo] += 1;
+                changes[hi + 1] -= 1;
+            }
+        }
+        let mut live = 0;
+        let mut peak = 0;
+        for delta in changes {
+            live += delta;
+            peak = peak.max(live);
+        }
+        (pos, peak as usize)
     }
 
     fn loops(&self, tree: &Tree) -> Loops {
@@ -270,7 +326,7 @@ impl Module {
     /// Up, the sets, and every instruction of no set that stays together back where it was:
     /// see the module comment. Returns, per instruction, whether it is in a set that stays
     /// together (none: no set does, and the module is as it was).
-    fn place_merged(&mut self) -> Option<Vec<bool>> {
+    fn place_merged(&mut self, siblings: bool) -> Option<Vec<bool>> {
         if self.blocks.len() < 2 {
             return None;
         }
@@ -351,6 +407,17 @@ impl Module {
                 }
             }
         }
+        // The extra lighting trial also looks for pure, identical values
+        // in separate blocks that are consumed locally rather than by a
+        // single phi. Apply the same dominance, loop and operand tests.
+        if siblings {
+            for (s, set) in sets.iter().enumerate() {
+                if !wanted[s] && set.iter().any(|&i| was_in[i as usize] != was_in[set[0] as usize]) {
+                    wanted[s] = true;
+                    work.push(s);
+                }
+            }
+        }
         while let Some(s) = work.pop() {
             for &j in &sets[s] {
                 for_each_operand(&self.insts[j as usize].op, |v| {
@@ -407,7 +474,9 @@ impl Module {
                     let w = was_in[j as usize];
                     ok = ok
                         && Self::dominates(&tree.idom, to, w)
-                        && loops.inner[to] == loops.inner[w];
+                        && loops.inner[to] == loops.inner[w]
+                        // Deep moves keep values live across many unrelated branches.
+                        && (!siblings || tree.depth[w] - tree.depth[to] <= 4);
                 }
                 if ok {
                     keep[s] = true;

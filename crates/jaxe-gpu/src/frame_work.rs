@@ -9,7 +9,51 @@ pub(crate) fn enabled() -> bool {
     *ON.get_or_init(|| jaxe_core::config::frame_feature("JAXE_FRAME_WORK"))
 }
 
+// Keep the saved tier separate from environment overrides. A title relaunch must
+// read the new F10 choice instead of inheriting switches from the old process.
+static SCREEN_TIER: OnceLock<&'static str> = OnceLock::new();
+
+pub fn select_screen_lighting(tier: &'static str) {
+    if !matches!(tier, "low" | "medium" | "high") {
+        return;
+    }
+    if std::env::var("JAXE_RT").is_ok_and(|v| !v.trim().eq_ignore_ascii_case("off"))
+        || std::env::var("JAXE_SCREEN_LIGHT").is_ok_and(|v| v != "1")
+    {
+        tracing::info!(tier, "manual ray or screen lighting switch overrides saved lighting");
+        return;
+    }
+    if SCREEN_TIER.set(tier).is_ok() {
+        tracing::info!(tier, "experimental screen lighting selected with host ray tracing off");
+    }
+}
+
+pub(crate) fn screen_tier() -> Option<&'static str> {
+    SCREEN_TIER.get().copied()
+}
+
+/// The startup choice is shared by the loader, GPU policies and shader variants.
+pub fn ray_setting() -> Option<String> {
+    if screen_tier().is_some() {
+        Some("off".to_owned())
+    } else {
+        std::env::var("JAXE_RT").ok()
+    }
+}
+
 pub(crate) static PAUSE_RAYS: AtomicBool = AtomicBool::new(false);
+static RAY_HISTORY: AtomicBool = AtomicBool::new(false);
+
+/// A history discontinuity is consumed once by the active upscaler.
+pub(crate) fn take_ray_reset() -> bool {
+    RAY_HISTORY.load(Relaxed) && RAY_HISTORY.swap(false, std::sync::atomic::Ordering::AcqRel)
+}
+
+fn changed_rays() {
+    if crate::rt::standby_trial() {
+        RAY_HISTORY.store(true, std::sync::atomic::Ordering::Release);
+    }
+}
 pub(crate) static WIREFRAME: AtomicBool = AtomicBool::new(false);
 
 #[derive(Clone, Copy)]
@@ -93,7 +137,17 @@ pub fn toggle_wire() {
 pub fn toggle_rays() {
     if crate::rt::armed() {
         PAUSE_RAYS.fetch_xor(true, Relaxed);
+        changed_rays();
     }
+}
+
+/// Discard only the session overrides. The launch settings and RT capability still apply.
+pub fn reset_inspection() {
+    if PAUSE_RAYS.swap(false, Relaxed) {
+        changed_rays();
+    }
+    WIREFRAME.store(false, Relaxed);
+    crate::nodof::reset_depth_of_field();
 }
 
 pub(crate) fn feedback() -> bool {
@@ -103,6 +157,16 @@ pub(crate) fn feedback() -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    #[ignore = "isolated process with JAXE_RT_START_PAUSED=1"]
+    fn starting_paused_and_resetting_requests_one_fresh_history() {
+        crate::rt::start_standby();
+        assert!(super::PAUSE_RAYS.load(super::Relaxed));
+        super::reset_inspection();
+        assert!(!super::PAUSE_RAYS.load(super::Relaxed));
+        assert!(super::take_ray_reset());
+        assert!(!super::take_ray_reset());
+    }
     #[test]
     fn inspection_is_available_without_changing_normal_rendering() {
         assert_eq!(

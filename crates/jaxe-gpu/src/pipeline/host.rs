@@ -6,11 +6,16 @@
 //! the immediate samplers, and directly indexed heaps.
 
 pub(crate) mod ret_b;
+pub(crate) mod waxman;
 
+#[cfg(test)]
+mod depth_tests;
 #[cfg(test)]
 mod fog_tests;
 #[cfg(test)]
 mod rdna1_tests;
+#[cfg(test)]
+mod road_tests;
 
 use std::collections::HashMap;
 use std::ffi::{CStr, CString};
@@ -41,6 +46,8 @@ pub(crate) struct GraphicsState {
     pub(crate) topology: D3D12_PRIMITIVE_TOPOLOGY_TYPE,
     pub(crate) targets: D3D12_RT_FORMAT_ARRAY,
     depth_format: DXGI_FORMAT,
+    // Preserve the original precision even when the host format is D24.
+    promoted_depth: bool,
     samples: DXGI_SAMPLE_DESC,
 }
 
@@ -92,6 +99,7 @@ impl Default for GraphicsState {
             topology: D3D12_PRIMITIVE_TOPOLOGY_TYPE_UNDEFINED,
             targets: D3D12_RT_FORMAT_ARRAY::default(),
             depth_format: DXGI_FORMAT_UNKNOWN,
+            promoted_depth: false,
             samples: DXGI_SAMPLE_DESC {
                 Count: 1,
                 Quality: 0,
@@ -184,33 +192,64 @@ fn host_blend(blend: &D3D12_BLEND_DESC, targets: &D3D12_RT_FORMAT_ARRAY) -> D3D1
     host
 }
 
-// The selected device matters here. GRE shares a PCI id with XT and XTX.
-fn affected_adapter(name: &str) -> bool {
-    let model = name.split_ascii_whitespace().collect::<String>().to_ascii_uppercase();
-    model.ends_with("RX7900XT") || model.ends_with("RX7900XTX")
+fn rdna4_pair(mesh: &str, pixel: &str, replaced: bool, legacy: bool) -> bool {
+    !legacy && !replaced && mesh == "7036663534e997a7" && pixel == "e0a6962789823b4c"
 }
+
+#[test]
+fn rdna4_orders_only_the_unmodified_reported_direct_pair() {
+    let (mesh, pixel) = ("7036663534e997a7", "e0a6962789823b4c");
+    assert!(rdna4_pair(mesh, pixel, false, false));
+    assert!(!rdna4_pair(mesh, pixel, false, true));
+    assert!(!rdna4_pair(mesh, pixel, true, false));
+    assert!(!rdna4_pair(mesh, "other", false, false));
+    assert!(!rdna4_pair("other", pixel, false, false));
+}
+
+// The host and the environment are fixed for the lifetime of the pipeline cache.
+static MESH_TRIALS: std::sync::OnceLock<MeshTrials> = std::sync::OnceLock::new();
 
 struct MeshTrials {
     cables: MeshOrder,
     reported: bool,
+    shop: bool,
 }
 
 impl MeshTrials {
-    fn new(cables: &str, indirect: &str, supported: impl FnOnce() -> bool) -> Self {
+    fn for_adapter(ids: Option<(u32, u32)>, name: &str, legacy: bool, vkd3d: bool) -> Self {
+        let native = match ids {
+            Some((0x1002, device)) if !legacy && !vkd3d => Some((device, name)),
+            _ => None,
+        };
+        Self::new(
+            &std::env::var("JAXE_CABLE_BARRIER").unwrap_or_default(),
+            &std::env::var("JAXE_MESH_BARRIER").unwrap_or_default(),
+            &std::env::var("JAXE_RDNA3_SHOP_BARRIER").unwrap_or_default(),
+            native,
+        )
+    }
+
+    fn new(cables: &str, indirect: &str, shop: &str, native: Option<(u32, &str)>) -> Self {
+        // The GRE shares a PCI id with the XT and XTX, but only the latter
+        // two support the launcher's indirect and full cable profile.
+        let (device, name) = native.unwrap_or_default();
+        let model = name.split_ascii_whitespace().collect::<String>().to_ascii_uppercase();
+        let profile = model.ends_with("RX7900XT") || model.ends_with("RX7900XTX");
         let cables = match cables {
             "1" => MeshOrder::Cable,
-            _ if cables.trim() == "full" => MeshOrder::Full,
-            _ if cables.trim() == "full8" => MeshOrder::Full8,
+            _ if profile && cables.trim() == "full" => MeshOrder::Full,
+            _ if profile && cables.trim() == "full8" => MeshOrder::Full8,
             _ => MeshOrder::Off,
         };
-        let reported = indirect.trim() == "reported";
-        if (reported || matches!(cables, MeshOrder::Full | MeshOrder::Full8)) && !supported() {
-            return Self {
-                cables: if cables == MeshOrder::Cable { cables } else { MeshOrder::Off },
-                reported: false,
+        let reported = profile && indirect.trim() == "reported";
+        // The direct draw suspected in #258 has a separate hardware scope.
+        let shop = matches!(shop.trim().to_ascii_lowercase().as_str(), "" | "auto" | "1")
+            && match device {
+                0x744c => profile || model.ends_with("RX7900GRE"),
+                0x7480 => model.ends_with("RX7600") || model.ends_with("RX7600XT"),
+                _ => false,
             };
-        }
-        Self { cables, reported }
+        Self { cables, reported, shop }
     }
 
     // Decide the raster state and ordering together before naming the PSO.
@@ -235,12 +274,70 @@ impl MeshTrials {
             if self.cables == MeshOrder::Cable {
                 return MeshOrder::Cable;
             }
+        } else if self.shop && !replaced
+            && mesh == "04b9be3756e8f41c" && pixel == "1af4a50c7fb40c97"
+        {
+            // The same wrapped pixel shader name also occurs on b37565055f2f7d3b.
+            return MeshOrder::ShopDirect;
         } else if self.reported && !replaced
             && let Some(pair) = crate::indirect::ReportedPair::find(mesh, pixel)
         {
             return MeshOrder::Reported(pair);
         }
         MeshOrder::Off
+    }
+}
+
+#[test]
+fn gre_orders_the_reported_shop_pair_without_the_xt_profile() {
+    let mut raster = GraphicsState::default().rasterizer;
+    let gre = Some((0x744c, "AMD Radeon RX 7900 GRE"));
+    let trials = MeshTrials::new("", "", "", gre);
+    let order = trials.apply(&mut raster, "04b9be3756e8f41c", "1af4a50c7fb40c97", false, false);
+    assert_eq!(order, MeshOrder::ShopDirect);
+    let trials = MeshTrials::new("full8", "reported", "auto", gre);
+    assert!(trials.shop && !trials.reported);
+    assert_eq!(trials.cables, MeshOrder::Off);
+}
+
+#[test]
+fn shop_barrier_requires_original_pair_and_selected_native_adapter() {
+    let (mesh, pixel) = ("04b9be3756e8f41c", "1af4a50c7fb40c97");
+    for (device, name) in [
+        (0x744c, "RX 7900 XT"),
+        (0x744c, "AMD Radeon RX7900XTX"),
+        (0x744c, "radeon rx 7900 gre"),
+        (0x7480, "AMD Radeon RX 7600"),
+        (0x7480, "Radeon RX7600 XT"),
+    ] {
+        let native = Some((device, name));
+        let mut raster = GraphicsState::default().rasterizer;
+        for setting in ["", " auto ", "1"] {
+            let trials = MeshTrials::new("full8", "reported", setting, native);
+            assert_eq!(trials.apply(&mut raster, mesh, pixel, false, true), MeshOrder::ShopDirect);
+            for (ms, ps, replaced) in [
+                (mesh, pixel, true),
+                (mesh, "b37565055f2f7d3b", false),
+                ("ba8d52f4ea1a1bac", pixel, false),
+            ] {
+                assert_eq!(trials.apply(&mut raster, ms, ps, replaced, true), MeshOrder::Off);
+            }
+        }
+        for setting in ["0", "off", "false", "unknown"] {
+            let trials = MeshTrials::new("", "", setting, native);
+            assert_eq!(trials.apply(&mut raster, mesh, pixel, false, false), MeshOrder::Off);
+        }
+    }
+    let gre = "RX 7900 GRE";
+    for adapter in [
+        None, Some((0x7550, gre)), Some((0x744c, "Radeon PRO W7900")),
+        Some((0x7480, "RX 7600M XT")), Some((0x7480, "RX 7600 XT OC")),
+        Some((0x73bf, "RX 6800 XT")), Some((0x7550, "RX 9070 XT")),
+    ] {
+        assert!(!MeshTrials::new("", "", "1", adapter).shop);
+    }
+    for (vendor, legacy, vkd3d) in [(0x10de, false, false), (0x1002, true, false), (0x1002, false, true)] {
+        assert!(!MeshTrials::for_adapter(Some((vendor, 0x744c)), gre, legacy, vkd3d).shop);
     }
 }
 
@@ -253,7 +350,7 @@ fn full_cables_keep_the_original_conservative_raster() {
     let (mesh, pixel) = ("38ad582f523fd7cf", "d42a2d8a9d2c954a");
     for name in ["AMD Radeon RX 7900 XT", "Radeon RX7900XTX"] {
         for (setting, expected) in [("full", MeshOrder::Full), ("full8", MeshOrder::Full8)] {
-            let trials = MeshTrials::new(setting, "reported", || affected_adapter(name));
+            let trials = MeshTrials::new(setting, "reported", "", Some((0x744c, name)));
             assert_eq!(trials.apply(&mut raster, mesh, pixel, false, true), expected);
             assert_eq!(trials.apply(&mut raster, mesh, pixel, false, false), MeshOrder::Off);
             assert_eq!(trials.apply(&mut raster, mesh, pixel, true, true), MeshOrder::Off);
@@ -261,10 +358,12 @@ fn full_cables_keep_the_original_conservative_raster() {
         }
     }
     for name in ["RX 7900 GRE", "RX 7900 XTXM", "RX 7800 XT", "RX 9070 XT", ""] {
-        assert!(!affected_adapter(name));
+        let trials = MeshTrials::new("full8", "reported", "", Some((0x744c, name)));
+        assert_eq!(trials.cables, MeshOrder::Off);
+        assert!(!trials.reported);
     }
     for setting in ["", "0", "1", "full", "full8", "full9"] {
-        let trials = MeshTrials::new(setting, "reported", || false);
+        let trials = MeshTrials::new(setting, "reported", "", None);
         assert!(!trials.reported);
         let expected = if setting == "1" { MeshOrder::Cable } else { MeshOrder::Off };
         assert_eq!(trials.apply(&mut raster, mesh, pixel, false, true), expected);
@@ -278,7 +377,7 @@ fn reported_mesh_ordering_is_independent_of_cables_and_lod() {
     raster.ConservativeRaster = D3D12_CONSERVATIVE_RASTERIZATION_MODE_ON;
     let (mesh, pixel) = ("4e12d1e7c112dfc2", "a5650efaef2741c6");
     for cables in ["", "1", "full", "full8"] {
-        let trials = MeshTrials::new(cables, "reported", || true);
+        let trials = MeshTrials::new(cables, "reported", "", Some((0x744c, "RX 7900 XT")));
         for lod in [false, true] {
             let expected = MeshOrder::Reported(crate::indirect::ReportedPair::Waxman);
             assert_eq!(trials.apply(&mut raster, mesh, pixel, false, lod), expected);
@@ -288,7 +387,7 @@ fn reported_mesh_ordering_is_independent_of_cables_and_lod() {
         }
     }
     for setting in ["", "0", "1", "all"] {
-        let trials = MeshTrials::new("full8", setting, || true);
+        let trials = MeshTrials::new("full8", setting, "", Some((0x744c, "RX 7900 XT")));
         assert_eq!(trials.apply(&mut raster, mesh, pixel, false, true), MeshOrder::Off);
     }
     assert_eq!(raster.ConservativeRaster, D3D12_CONSERVATIVE_RASTERIZATION_MODE_ON);
@@ -301,7 +400,7 @@ fn cable_raster_preserves_other_materials_and_replacements() {
     raster.ConservativeRaster = D3D12_CONSERVATIVE_RASTERIZATION_MODE_ON;
     let original = g.describe_raster(raster);
     let (mesh, pixel) = ("38ad582f523fd7cf", "d42a2d8a9d2c954a");
-    let trials = MeshTrials::new("", "", || unreachable!());
+    let trials = MeshTrials::new("", "", "", None);
     trials.apply(&mut raster, mesh, "other", false, true);
     trials.apply(&mut raster, "other", pixel, false, true);
     trials.apply(&mut raster, mesh, pixel, true, true);
@@ -386,6 +485,7 @@ impl GraphicsState {
                 16 => {
                     let f = data.cast::<u32>().read_unaligned();
                     self.depth_format = DXGI_FORMAT(crate::resource::pc_format(f) as i32);
+                    self.promoted_depth = f == 118;
                 }
                 17 => self.samples = data.cast::<DXGI_SAMPLE_DESC>().read_unaligned(),
                 _ => return false,
@@ -394,10 +494,26 @@ impl GraphicsState {
         true
     }
 
+    /// Beer and LARP More Better identified the shadow bias mismatch.
+    /// One 16-bit UNORM step spans about 256 steps on the 24-bit host.
+    /// Keep the original descriptor intact across stream order and PSO retries.
+    fn raster_for_host(&self) -> D3D12_RASTERIZER_DESC {
+        let mut raster = self.rasterizer;
+        if self.promoted_depth && raster.DepthBias != 0 {
+            static ENABLED: LazyLock<bool> = LazyLock::new(|| {
+                std::env::var("JAXE_D16_BIAS").is_ok_and(|v| v.trim() == "1")
+            });
+            if *ENABLED {
+                raster.DepthBias = raster.DepthBias.saturating_mul(1 << (24 - 16));
+            }
+        }
+        raster
+    }
+
     /// Only migrate biased shadows in the depth formats checked against static rendering
     /// (ported from a fork of this layer, GPL-3.0-or-later). The common zero-bias path keeps its existing cache entry.
     fn host_raster(&self, dynamic_bias: bool) -> (D3D12_RASTERIZER_DESC, Option<[f32; 3]>) {
-        let r = self.rasterizer;
+        let r = self.raster_for_host();
         let bias = [r.DepthBias as f32, r.DepthBiasClamp, r.SlopeScaledDepthBias];
         if dynamic_bias
             && matches!(
@@ -425,7 +541,7 @@ impl GraphicsState {
     /// Everything the state holds, as text: part of a pipeline's name in
     /// its blob on disk and of the key a title pipeline has across runs.
     pub(crate) fn describe(&self) -> String {
-        self.describe_raster(self.rasterizer)
+        self.describe_raster(self.raster_for_host())
     }
 
     fn describe_raster(&self, raster: D3D12_RASTERIZER_DESC) -> String {
@@ -537,6 +653,7 @@ pub(crate) struct Stage {
     /// The root parameter of its user data, and its size in dwords.
     pub(crate) user_data: Option<(u32, u32)>,
     /// Root parameters of its root views: (title root parameter, ours).
+    pub(crate) native_reads: Box<[crate::draw::native_roots::Read]>,
     pub(crate) root_cbvs: Vec<(u8, u32)>,
     pub(crate) root_srvs: Vec<(u8, u32)>,
     /// Root UAVs: one-view tables.
@@ -760,6 +877,14 @@ impl Plan {
 }
 
 impl Stage {
+    fn prepare_reads(&mut self) {
+        if crate::native_trials::options().roots {
+            self.native_reads = crate::draw::native_roots::compile(
+                &self.root_cbvs, &self.root_srvs, |s| self.plan.biased(s),
+            );
+        }
+    }
+
     pub(crate) fn translated(&self) -> &Translated {
         if self.quad {
             self.shader.quad_translated()
@@ -896,6 +1021,16 @@ impl HostPipeline {
         g: Option<&GraphicsState>,
         quad: bool,
     ) -> Option<HostPipeline> {
+        if let Some(trial) = waxman::requested()
+            && let Some(state) = g
+            && let Some(pipeline) = waxman::build(shaders, state, quad, trial)
+        {
+            return Some(pipeline);
+        }
+        Self::ordinary(shaders, g, quad)
+    }
+
+    fn ordinary(shaders: &[Arc<Shader>], g: Option<&GraphicsState>, quad: bool) -> Option<HostPipeline> {
         let dynamic =
             g.is_some_and(|g| g.host_raster(true).1.is_some()) && host()?.dynamic_depth_bias;
         let made = Self::build(shaders, g, quad, dynamic);
@@ -1005,6 +1140,7 @@ impl HostPipeline {
                 let mut stage = Stage {
                     shader: shader.clone(),
                     user_data: None,
+                    native_reads: Box::default(),
                     root_cbvs: Vec::new(),
                     root_srvs: Vec::new(),
                     root_uavs: Vec::new(),
@@ -1119,6 +1255,7 @@ impl HostPipeline {
                         ShaderVisibility: visibility,
                     });
                 }
+                stage.prepare_reads();
                 Some(stage)
             };
 
@@ -1341,6 +1478,9 @@ impl HostPipeline {
                 }
             };
             crate::host::name(&gfx_pso, || format!("mesh-emu-gfx {shaders:?}"));
+            if !jaxe_shader::emit::emulate_mesh() {
+                tracing::info!(?shaders, "JAXE_MESH_COMPUTE: this mesh program runs as compute");
+            }
             let read_only = !quad && std::iter::once(&cs_stage).chain(&gfx_bound).all(|s| {
                 let t = s.translated();
                 !t.replaced && !t.stores && !t.stores_images && !t.stores_by_address
@@ -1412,6 +1552,7 @@ impl HostPipeline {
             let mut stage = Stage {
                 shader: shader.clone(),
                 user_data: None,
+                native_reads: Box::default(),
                 root_cbvs: Vec::new(),
                 root_srvs: Vec::new(),
                 root_uavs: Vec::new(),
@@ -1535,6 +1676,7 @@ impl HostPipeline {
                     ShaderVisibility: visibility,
                 });
             }
+            stage.prepare_reads();
             bound.push(stage);
         }
         let (root, root_blob) =
@@ -1685,20 +1827,22 @@ impl HostPipeline {
             && let Some(ps) = find("pixel")
             && bound.len() == 2
         {
-            static TRIALS: std::sync::OnceLock<MeshTrials> = std::sync::OnceLock::new();
-            let trials = TRIALS.get_or_init(|| {
-                MeshTrials::new(
-                    &std::env::var("JAXE_CABLE_BARRIER").unwrap_or_default(),
-                    &std::env::var("JAXE_MESH_BARRIER").unwrap_or_default(),
-                    || {
-                        !crate::barriers::legacy::enabled()
-                            && !crate::host::on_wine()
-                            && host.is_amd()
-                            && affected_adapter(&host.adapter_name())
-                    },
+            let trials = MESH_TRIALS.get_or_init(|| {
+                MeshTrials::for_adapter(
+                    host.adapter_ids(),
+                    &host.adapter_name(),
+                    crate::barriers::legacy::enabled(),
+                    jaxe_shader::emit::on_vkd3d(),
                 )
             });
-            trials.apply(&mut raster, &ms.hash, &ps.hash, replaced, jaxe_shader::emit::rdna3_lod_trial())
+            use jaxe_shader::emit::rdna4;
+            if rdna4::enabled(rdna4::MESH)
+                && rdna4_pair(&ms.hash, &ps.hash, replaced, crate::barriers::legacy::enabled())
+            {
+                MeshOrder::Rdna4Direct
+            } else {
+                trials.apply(&mut raster, &ms.hash, &ps.hash, replaced, jaxe_shader::emit::rdna3_lod_trial())
+            }
         } else {
             MeshOrder::Off
         };
@@ -1768,6 +1912,10 @@ impl HostPipeline {
                 slots: 0,
                 inputs: Vec::new(),
                 rects: false,
+                // Expose the exact blob-key descriptor to pipeline replay tests.
+                #[cfg(test)]
+                state,
+                #[cfg(not(test))]
                 state: String::new(),
                 coarse_geometry: false,
                 samples: g.samples.Count.max(1),
@@ -2393,6 +2541,242 @@ fn rx5000_legacy_barriers_keep_low_memory_serial_mesh() {
     check_compat_pipelines();
 }
 
+#[test]
+#[ignore = "isolated D3D12 process with JAXE_TEST_SHADER_CACHE and matching pipeline catalog"]
+fn shop_mesh_replays_with_simulated_gre() {
+    crate::shader_replace::open().unwrap();
+    host().unwrap();
+    let name = "AMD Radeon RX 7900 GRE";
+    jaxe_shader::emit::set_host_rdna3(0x744c, name);
+    let trials = MeshTrials::for_adapter(Some((0x1002, 0x744c)), name, false, false);
+    assert!(MESH_TRIALS.set(trials).is_ok());
+    let enabled = match std::env::var("JAXE_RDNA3_SHOP_BARRIER").as_deref() {
+        Err(_) | Ok("auto" | "1") => true,
+        Ok("0") => false,
+        _ => panic!("run with the default, auto, 1 or 0"),
+    };
+    check_shop_mesh(enabled);
+}
+
+#[test]
+#[ignore = "isolated RX 9070 XT process with JAXE_TEST_SHADER_CACHE and matching pipeline catalog"]
+fn shop_mesh_replays_on_native_rdna4_without_ordering() {
+    crate::shader_replace::open().unwrap();
+    assert_eq!(host().unwrap().adapter_ids(), Some((0x1002, 0x7550)));
+    check_shop_mesh(false);
+}
+
+#[cfg(test)]
+fn check_shop_mesh(enabled: bool) {
+    use super::{blobs, created};
+    use crate::barriers::MeshCall;
+    use std::sync::atomic::Ordering::Relaxed;
+    jaxe_core::logging::init();
+    let host = host().unwrap();
+    // Point successive isolated runs at the same disposable folder to test
+    // toggling the barrier with exactly the same driver blobs.
+    if let Some(cache) = std::env::var_os("JAXE_TEST_SHOP_CACHE") {
+        blobs::use_pipeline_cache(cache.into());
+    }
+    let path = std::path::PathBuf::from(std::env::var_os("JAXE_TEST_SHADER_CACHE").unwrap());
+    let data = std::fs::read(&path).unwrap();
+    let mut shaders = created::ListedShaders::new(&data);
+    let catalog = std::fs::read(path.with_file_name("created-pipelines.bin")).unwrap();
+    let (records, _) = created::parse(&catalog);
+    let list = host.new_list().unwrap();
+    for (mesh, pixel, target) in [
+        ("04b9be3756e8f41c", "1af4a50c7fb40c97", true),
+        ("a03ded4df6fa7f8e", "1af4a50c7fb40c97", false),
+        ("ba8d52f4ea1a1bac", "b37565055f2f7d3b", false),
+    ] {
+        let pair = [
+            shaders.resolve("mesh", mesh).unwrap(),
+            shaders.resolve("pixel", pixel).unwrap(),
+        ];
+        let mut checked = 0;
+        let loaded = blobs::LOADED.load(Relaxed);
+        for recipe in records.iter().filter(|r| {
+            r.shaders.len() == 2 && pair.iter().all(|s| {
+                r.shaders.iter().any(|(stage, hash)| *stage == s.stage && *hash == s.hash)
+            })
+        }) {
+            let g = recipe.graphics().unwrap();
+            for quad in [false, true] {
+                let p = HostPipeline::new(&pair, Some(&g), quad).unwrap();
+                assert!(p.mesh && p.mesh_emu.is_none());
+                let expected = enabled && target;
+                let order = if expected { MeshOrder::ShopDirect } else { MeshOrder::Off };
+                assert_eq!(p.mesh_order, order, "{}", p.name);
+                for _ in 0..2 {
+                    assert_eq!(p.mesh_order.record(&list, MeshCall::Direct, &p.name), expected);
+                }
+                assert!(!p.mesh_order.record(&list, MeshCall::indirect(12, 1, false), &p.name));
+                checked += 1;
+            }
+        }
+        assert!(checked > 0, "missing recipes for {mesh} / {pixel}");
+        let hits = blobs::LOADED.load(Relaxed) - loaded;
+        eprintln!("{mesh} / {pixel} checked {checked} pipelines, {hits} cached, ordered={}", enabled && target);
+    }
+    // The catalog has no live descriptor heaps. Submit only the barriers.
+    list.close();
+    host.execute(&[&list]);
+    assert_eq!(host.log_messages(), None);
+    // SAFETY: the device is live and the submission has finished.
+    unsafe { host.device.GetDeviceRemovedReason() }.unwrap();
+    blobs::finish_precompile().unwrap();
+}
+
+#[test]
+#[ignore = "isolated AMD D3D12 process with default or auto and JAXE_TEST_SHADER_CACHE"]
+fn auto_mesh_replays_with_simulated_rdna3_and_native_controls() {
+    crate::shader_replace::open().unwrap();
+    host().unwrap();
+    assert!(matches!(std::env::var("JAXE_RDNA3_WAXMAN").as_deref(), Err(_) | Ok("auto")));
+    assert!(std::env::var_os("JAXE_MESH_COMPUTE").is_none());
+    jaxe_shader::emit::set_host_rdna3(0x744c, "AMD Radeon RX 7900 XT");
+    check_reported_mesh();
+}
+
+#[test]
+#[ignore = "isolated process, RDNA3, JAXE_MESH_COMPUTE=reported and JAXE_TEST_SHADER_CACHE"]
+fn reported_mesh_builds_as_compute_beside_native_mesh_pipelines() {
+    crate::shader_replace::open().unwrap();
+    host().unwrap();
+    check_reported_mesh();
+}
+
+#[cfg(test)]
+fn check_reported_mesh() {
+    assert!(jaxe_shader::emit::mesh_compute_enabled());
+    assert!(!jaxe_shader::emit::emulate_mesh());
+    let data = std::fs::read(std::env::var_os("JAXE_TEST_SHADER_CACHE").unwrap()).unwrap();
+    let mut records = data.strip_prefix(b"VICPSHD1").unwrap();
+    let mut samples = HashMap::new();
+    while let Some((size, rest)) = records.split_first_chunk::<4>() {
+        let (input, tail) = rest.split_at(u32::from_le_bytes(*size) as usize);
+        records = tail;
+        samples.insert(blake3::hash(input).to_hex()[..16].to_owned(), input);
+    }
+    let mut state = GraphicsState::default();
+    state.depth_format = DXGI_FORMAT_D32_FLOAT;
+    state.targets.NumRenderTargets = 1;
+    state.targets.RTFormats[0] = DXGI_FORMAT_R8G8B8A8_UNORM;
+    state.topology = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
+    let build = |mesh: &str, pixel: &str| {
+        let stages = [super::shader("mesh", samples[mesh]), super::shader("pixel", samples[pixel])];
+        HostPipeline::new(&stages, Some(&state), false)
+            .unwrap_or_else(|| panic!("refused {mesh} / {pixel}"))
+    };
+    let made = build("4e12d1e7c112dfc2", "a5650efaef2741c6");
+    let emu = made.mesh_emu.as_ref().expect("the reported mesh as compute");
+    assert!(emu.cs_base_param.is_some() && !emu.indexed && !emu.pair_safe);
+    for (mesh, pixel) in [
+        ("38ad582f523fd7cf", "d42a2d8a9d2c954a"),
+        ("b09233175cb86373", "7fcfaebb1382fdc9"),
+    ] {
+        assert!(build(mesh, pixel).mesh_emu.is_none(), "{mesh}");
+    }
+    // Every group of the largest dispatch is drawn, in as many passes as it takes.
+    let scratch = crate::mesh_emu::Scratch::get().expect("mesh scratch");
+    let cap = scratch.draw_capacity(emu.info.group_bytes(), false);
+    let passes = scratch.passes(cap);
+    eprintln!("bytes a group {} groups a pass {cap} passes {passes}", emu.info.group_bytes());
+    assert!((cap & !3) * passes >= 65_535);
+}
+
+#[cfg(test)]
+fn check_legacy_device(card: crate::legacy_gpu::Card, bary: bool) {
+    crate::shader_replace::open().unwrap();
+    let _h = host().unwrap();
+    assert!(!crate::barriers::legacy::enabled());
+    crate::host::simulate_legacy_gpu(card, bary, false);
+    assert!(jaxe_shader::emit::legacy_gpu() && jaxe_shader::emit::ray_misses());
+    assert_eq!(jaxe_shader::emit::triangle_weights(), !bary);
+    assert_eq!(jaxe_shader::emit::polaris(), card == crate::legacy_gpu::Card::Vega);
+    assert_eq!(crate::mesh_emu::pairs::mode(), crate::mesh_emu::pairs::Mode::Off);
+    check_compat_pipelines();
+}
+
+#[test]
+#[ignore = "isolated non-Intel D3D12 process, replacement pack and JAXE_TEST_SHADER_CACHE"]
+fn intel_missing_barycentrics_creates_mesh_and_pixel_pipelines() {
+    crate::shader_replace::open().unwrap();
+    crate::host::intel::simulate(0x56a0, false, false, false);
+    assert!(!crate::barriers::legacy::enabled());
+    assert!(jaxe_shader::emit::emulate_mesh() && jaxe_shader::emit::triangle_weights());
+    assert!(!jaxe_shader::emit::polaris());
+    check_compat_pipelines();
+}
+
+#[test]
+#[ignore = "isolated non-Intel mesh-capable D3D12 process, replacement pack and JAXE_TEST_SHADER_CACHE"]
+fn intel_battlemage_binds_consecutive_native_mesh_pipelines_and_closes() {
+    crate::shader_replace::open().unwrap();
+    crate::host::intel::simulate(0xe20b, false, true, true);
+    assert!(!jaxe_shader::emit::emulate_mesh());
+    let data = std::fs::read(std::env::var_os("JAXE_TEST_SHADER_CACHE").unwrap()).unwrap();
+    let mut records = data.strip_prefix(b"VICPSHD1").unwrap();
+    let mut samples = HashMap::new();
+    while let Some((size, rest)) = records.split_first_chunk::<4>() {
+        let (input, tail) = rest.split_at(u32::from_le_bytes(*size) as usize);
+        records = tail;
+        samples.insert(blake3::hash(input).to_hex()[..16].to_owned(), input);
+    }
+    let mut state = GraphicsState::default();
+    state.depth_format = DXGI_FORMAT_D32_FLOAT;
+    state.targets.NumRenderTargets = 1;
+    state.targets.RTFormats[0] = DXGI_FORMAT_R8G8B8A8_UNORM;
+    state.topology = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
+    let ms = super::shader("mesh", samples["38ad582f523fd7cf"]);
+    let ps = super::shader("pixel", samples["d42a2d8a9d2c954a"]);
+    let p = HostPipeline::new(&[ms, ps], Some(&state), false).unwrap();
+    assert!(p.mesh && p.mesh_emu.is_none());
+    let list = host().unwrap().new_list().unwrap();
+    list.keep(&p.pso);
+    for _ in 0..2 {
+        let pending = crate::host::intel::PendingMesh::new(&p.pso, p.depth_bias).unwrap();
+        let _binding = pending.begin(&list);
+    }
+    list.close();
+}
+
+#[test]
+#[ignore = "isolated D3D12 process, replacement pack and JAXE_TEST_SHADER_CACHE"]
+fn pascal_mesh_and_missing_barycentrics_create_pipelines() {
+    check_legacy_device(crate::legacy_gpu::Card::Pascal, false);
+}
+
+#[test]
+#[ignore = "isolated D3D12 process, replacement pack and JAXE_TEST_SHADER_CACHE"]
+fn pascal_mesh_preserves_native_barycentrics() {
+    check_legacy_device(crate::legacy_gpu::Card::Pascal, true);
+}
+
+#[test]
+#[ignore = "isolated D3D12 process, replacement pack and JAXE_TEST_SHADER_CACHE"]
+fn vega_uses_wave64_compatible_replacements() {
+    check_legacy_device(crate::legacy_gpu::Card::Vega, false);
+}
+
+#[test]
+#[ignore = "isolated D3D12 process with native mesh, replacement pack and JAXE_TEST_SHADER_CACHE"]
+fn turing_gtx_replaces_rays_but_keeps_mesh_native() {
+    check_legacy_device(crate::legacy_gpu::Card::TuringGtx, true);
+}
+
+#[test]
+#[ignore = "isolated D3D12 process, replacement pack and JAXE_TEST_SHADER_CACHE"]
+fn polaris_experimental_keeps_legacy_barriers_with_exact_barycentrics() {
+    crate::shader_replace::open().unwrap();
+    let h = host().unwrap();
+    crate::barriers::legacy::enable(&h.device);
+    crate::host::simulate_legacy_gpu(crate::legacy_gpu::Card::Polaris, false, true);
+    assert!(jaxe_shader::emit::polaris() && jaxe_shader::emit::triangle_weights());
+    assert_eq!(crate::mesh_emu::pairs::mode(), crate::mesh_emu::pairs::Mode::Off);
+    check_compat_pipelines();
+}
+
 #[cfg(test)]
 fn check_compat_pipelines() {
     if !jaxe_shader::emit::rdna1() {
@@ -2400,7 +2784,10 @@ fn check_compat_pipelines() {
         jaxe_shader::emit::set_host_rdna(false);
     }
     jaxe_shader::emit::set_host_rdna2(false);
-    crate::mesh_emu::Scratch::get().expect("indirect preparation and signatures");
+    let emulation = jaxe_shader::emit::emulate_mesh();
+    if emulation {
+        crate::mesh_emu::Scratch::get().expect("indirect preparation and signatures");
+    }
     let pairs = [
         ("0a2ea81ca59d6510", "19acd330dacc8f32"),
         ("0a2ea81ca59d6510", "4b3d2c8f7a15e7a1"),
@@ -2474,6 +2861,10 @@ fn check_compat_pipelines() {
         let ps = super::shader("pixel", samples[pixel]);
         let pipeline = HostPipeline::new(&[ms, ps], Some(&state), false)
             .unwrap_or_else(|| panic!("refused {mesh} / {pixel}"));
+        if !emulation {
+            assert!(pipeline.mesh_emu.is_none());
+            continue;
+        }
         let emu = pipeline.mesh_emu.as_ref().unwrap();
         indexed += usize::from(emu.indexed);
         let safe = emu.pair_safe;
@@ -2490,5 +2881,114 @@ fn check_compat_pipelines() {
     }
     eprintln!("indexed pipelines {indexed}");
     assert_eq!(indexed > 0, crate::mesh_emu::fast_mesh());
-    assert_eq!(eligible, 8, "audited shader pairs changed");
+    assert_eq!(eligible, if emulation { 8 } else { 0 }, "audited shader pairs changed");
+}
+
+#[test]
+#[ignore = "isolated Radeon D3D12 process, fixed-parity pack and JAXE_TEST_SHADER_CACHE"]
+fn rt_off_indirect_reaches_both_gather_pipelines() {
+    // Exercise both the loader and the pipeline consumer. Restart per mode
+    // because shader replacement and the RT setting are process globals.
+    match std::env::var("JAXE_TEST_SCREEN_TIER").as_deref() {
+        Ok("high") => crate::frame_work::select_screen_lighting("high"),
+        Ok("medium") => crate::frame_work::select_screen_lighting("medium"),
+        Ok("low") => crate::frame_work::select_screen_lighting("low"),
+        _ => {}
+    }
+    crate::shader_replace::open().unwrap();
+    let _host = host().unwrap();
+    let active = std::env::var("JAXE_TEST_EXPECT_INDIRECT").as_deref() == Ok("1");
+    let root = std::path::PathBuf::from(std::env::var_os("JAXE_SHADER_REPLACE").unwrap());
+    let pack = if std::env::var("JAXE_RADEON_LIGHTING").as_deref() == Ok("1") {
+        root.join("radeon-lighting/finalgather-static")
+    } else {
+        root.join("fast-cs")
+    };
+    let mut ids = vec!["2dc364df5d3278b8", "940c2635dc1312f4"];
+    let data = std::fs::read(std::env::var_os("JAXE_TEST_SHADER_CACHE").unwrap()).unwrap();
+    let mut records = data.strip_prefix(b"VICPSHD1").unwrap();
+    while let Some((size, rest)) = records.split_first_chunk::<4>() {
+        let (input, tail) = rest.split_at(u32::from_le_bytes(*size) as usize);
+        records = tail;
+        let key = blake3::hash(input).to_hex();
+        let id = &key[..16];
+        let Some(index) = ids.iter().position(|&x| x == id) else { continue };
+        let name = format!("{id}.compute.dxil");
+        let base = std::fs::read(pack.join(&name)).unwrap();
+        let single = jaxe_core::config::driving().radeon;
+        let expected = if active || single {
+            let hash = blake3::hash(&base).to_hex();
+            let folder = if !active {
+                "gather-single"
+            } else if std::env::var("JAXE_TEST_EXPECT_WORLD").as_deref() == Ok("1") {
+                "rt-off-world"
+            } else {
+                "rt-off-indirect"
+            };
+            std::fs::read(pack.join(folder).join(&hash[..16]).join(name)).unwrap()
+        } else {
+            base
+        };
+        let shader = super::shader("compute", input);
+        let pipeline = HostPipeline::new(&[shader], None, false).expect(id);
+        let stage = &pipeline.stages[0];
+        let t = stage.translated();
+        assert!(t.replaced, "{id}");
+        assert_eq!(blake3::hash(&t.host.dxil), blake3::hash(&expected), "{id}");
+        assert!(!stage.plan.structures && !stage.heap_structures, "{id}");
+        println!("gather={id} indirect={active} pipeline=ok");
+        ids.swap_remove(index);
+        if ids.is_empty() {
+            return;
+        }
+    }
+    panic!("missing gather samples {ids:?}");
+}
+
+#[test]
+#[ignore = "isolated D3D12 process, JAXE_TEST_SHADER_CACHE and matching DXIL validator"]
+fn eligible_cached_pixel_shader_validates_and_builds_a_graphics_pipeline() {
+    use crate::mip_samples::{OFFSET, requested, selected};
+    use jaxe_shader::{Container, FourCC, HwStage};
+    use jaxe_shader::emit::{self, host::{Host, stub_vs}, validator::Validator};
+    crate::shader_replace::open().unwrap();
+    crate::host::host().unwrap();
+    crate::descriptor::host::probe_view_limit();
+    let adapter = Host::new().unwrap();
+    let mut validator = Validator::load(Validator::default_path().as_deref()).unwrap();
+    let data = std::fs::read(std::env::var_os("JAXE_TEST_SHADER_CACHE").unwrap()).unwrap();
+    let mut records = data.strip_prefix(b"VICPSHD1").unwrap();
+    let mut matched = std::collections::BTreeSet::new();
+    let goal = std::env::var("JAXE_TEST_FEEDBACK_COUNT").ok().and_then(|v| v.parse::<usize>().ok())
+        .unwrap_or(1).clamp(1, 8);
+    if goal > 1 {
+        assert!(requested(), "multi-program run requires active feedback");
+    }
+    while let Some((size, rest)) = records.split_first_chunk::<4>() {
+        let (input, next) = rest.split_at(u32::from_le_bytes(*size) as usize);
+        records = next;
+        let digest = blake3::hash(input).to_hex();
+        let hash = &digest[..16];
+        if requested() && !selected(hash) { continue; }
+        let container = Container::parse(input).unwrap();
+        let Some(part) = container.part(FourCC::DXIL) else { continue };
+        let Ok(programs) = jaxe_shader::native_programs(part.data) else { continue };
+        if !programs.iter().any(|p| p.stage == HwStage::Ps) { continue; }
+        let slot = emit::heap_view_slot() + OFFSET;
+        let Ok(mut counted) = emit::translate_with_mip_counters(input, slot) else { continue };
+        let regular = emit::translate(input).unwrap();
+        assert_ne!(counted.dxil, regular.dxil);
+        if requested() {
+            let shader = super::shader("pixel", input);
+            let used = shader.translated().unwrap();
+            assert!(!used.replaced);
+            assert_eq!(blake3::hash(&used.host.dxil), blake3::hash(&counted.dxil));
+        }
+        validator.validate(&mut counted.dxil).unwrap();
+        adapter.pipeline(&stub_vs(&counted).unwrap(), &counted).unwrap();
+        matched.insert(hash.to_owned());
+        println!("eligible pixel shader {hash}");
+        if matched.len() == goal { return; }
+    }
+    panic!("no eligible pixel shader");
 }

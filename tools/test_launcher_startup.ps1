@@ -48,10 +48,16 @@ if ($Wpf) {
         if (-not ('jaxeLauncher.DiscordPresence' -as [type])) { throw 'Discord integration failed to compile' }
         if ($hw.Gpu -or $hw.Cpu -or $hw.RamGB) { throw 'Expected no hardware results' }
         if ($s.GameDir -ne 'UnavailableJaxeDrive:\game' -or $script:uiFolderOk) { throw 'Missing-drive state lost' }
+        $other = $uiProfCards | Where-Object Tag -eq 'Other'
+        if ($other.Visibility -ne 'Visible' -or !$other.IsEnabled -or
+            @($uiProfCards | Where-Object { $_.HardwareBadge.Visibility -eq 'Visible' }).Count) {
+            throw 'Unknown hardware must expose Other without claiming a detection'
+        }
         if ((Get-SeriesProfile $hw $s) -ne 'RX 7000') { throw "Manual profile lost ($($s.Profile))" }
         if (!$script:uiReadyForMsg -or $folderStatus.Text -notmatch 'MicrosoftGame') { throw 'Missing setup prompt' }
         foreach ($lang in $LangShow.Keys) {
             Initialize-LauncherLanguage $lang
+            if ($i18n[$lang]['help.Theme'] -notmatch 'Windows') { throw "Missing Windows theme help in $lang" }
             foreach ($key in 'lbl.Overlay','help.Overlay','help.Theme') {
                 $text = $i18n[$lang][$key]
                 if ($text -match 'F9') { throw "Stale panel shortcut in $lang $key" }
@@ -100,6 +106,30 @@ if ($Wpf) {
         $s.CheckUpdatesOnPlay = 'Off'
         $uiCheckOnPlay.IsChecked = $false
         Select-Page $pSy.Index
+        if ('Windows' -notin $boxes.Theme.Items.Tag) { throw 'Missing Windows theme' }
+        $oldTheme = $s.Theme
+        function Test-WindowsLightTheme { $script:testLight }
+        $script:testLight = $true
+        $boxes.Theme.SelectedItem = @($boxes.Theme.Items | Where-Object Tag -eq 'Windows')[0]
+        if ((Load-Settings).Theme -ne 'Windows' -or $uiApp.Resources['BgBrush'].Color.R -lt 200) { throw 'Light theme or persistence failed' }
+        $script:testLight = $false
+        $themeHandled = $false
+        if (!$script:themeHook) { throw 'No settings change hook' }
+        [void]$script:themeHook.Invoke([IntPtr]::Zero, 0x001A, [IntPtr]::Zero, [IntPtr]::Zero, [ref]$themeHandled)
+        $uiWin.Dispatcher.Invoke([Action]{}, [Windows.Threading.DispatcherPriority]::SystemIdle)
+        if ($uiApp.Resources['BgBrush'].Color.R -gt 50 -or $s.Theme -ne 'Windows') { throw 'Dark theme refresh failed' }
+        $boxes.Theme.SelectedItem = @($boxes.Theme.Items | Where-Object Tag -eq $oldTheme)[0]
+        $script:testLight = $true
+        Update-WindowsTheme
+        if ($s.Theme -ne $oldTheme -or $uiApp.Resources['BgBrush'].Color.R -gt 50) { throw 'Fixed theme changed' }
+        $oldWindow = $s.Window
+        $s.Window = 'Fullscreen'
+        Set-Val 'Window'
+        if ((Get-Val $boxes.Window) -ne 'Fullscreen' -or $boxes.Window.SelectedItem.Content -ne 'Fullscreen (Borderless)' -or
+            (Get-Launch $hw $s).Env.JAXE_DISPLAY_MODE -ne 'fullscreen') { throw 'Fullscreen alias changed the launch option' }
+        $s.Window = $oldWindow
+        Set-Val 'Window'
+        'PASS Windows theme and fullscreen display label'
         if ($labels.Intro -ne 'Startup screens' -or (Get-Val $boxes.Intro) -ne 'Skip') {
             throw 'Startup screens lost the existing Intro default'
         }
@@ -129,6 +159,25 @@ if ($Wpf) {
         $xt.Text = ''
         Invoke-TestPlay ''
         if ($script:playEnv.Contains('JAXE_PERF_KEY')) { throw 'Play kept a cleared panel key' }
+        # F10 > Restart the game saves its picks from a second launcher. Play takes them, except for a row edited here.
+        Select-Page $pGr.Index
+        $before = [IO.File]::ReadAllText($Ini)
+        $edited = $before.Replace('AntiLag=Off','AntiLag=On').Replace('Resolution=1080p','Resolution=1440p').Replace('UpscaleQuality=Quality','UpscaleQuality=Balanced')
+        [IO.File]::WriteAllText($Ini, $edited, [Text.UTF8Encoding]::new($true))
+        $boxes.UpscaleQuality.SelectedItem = @($boxes.UpscaleQuality.Items | Where-Object Tag -eq 'Performance')[0]
+        # As when the window comes back, before the click on Play.
+        Read-Form; Sync-FromRestart
+        Invoke-TestPlay ''
+        $reloaded = Load-Settings
+        if ($reloaded.UpscaleQuality -ne 'Performance') { throw 'Play lost an edit made in this window' }
+        if ($reloaded.AntiLag -ne 'On' -or $reloaded.Resolution -ne '1440p' -or (Get-Val $boxes.Resolution) -ne '1440p') {
+            throw "Play put back picks from before the restart: Anti-Lag $($reloaded.AntiLag), Resolution $($reloaded.Resolution)"
+        }
+        # A pick set back after that is not undone when it is saved.
+        $boxes.Resolution.SelectedItem = @($boxes.Resolution.Items | Where-Object Tag -eq '1080p')[0]
+        Invoke-TestPlay ''
+        if ((Load-Settings).Resolution -ne '1080p') { throw 'Saving undid a pick that was set back' }
+        'PASS Play takes picks saved by a restart from F10 and keeps newer edits'
         'PASS panel shortcuts, override and reset'
         'PASS Startup screens keeps Intro=Play on reload'
         'PASS Play honors external switch edits, UI conflict priority, Tune input filtering and clearing'
@@ -280,7 +329,8 @@ $failures = @()
 foreach ($fault in 'none','Win32_VideoController','Win32_ComputerSystem','Win32_Processor','all','empty') {
     try {
         $hw = Get-Hardware
-        if ((Get-SeriesProfile $hw @{Profile='RX 7000'}) -ne 'RX 7000') { throw 'Lost manual selection' }
+        $expected = if ($hw.Gpu) { 'RX 6000' } else { 'RX 7000' }
+        if ((Get-SeriesProfile $hw @{Profile='RX 7000'}) -ne $expected) { throw 'Wrong detected or manual profile' }
         if (!$hw -or $hw.Threads -lt 1) { throw 'No hardware result' }
         if ($fault -in 'Win32_VideoController','all','empty') {
             if ($hw.Gpu -or $hw.IsAMD -or $hw.Gen -ne 'Other' -or $hw.VramGB -or $hw.VideoControllers.Count) { throw 'Expected unknown GPU' }

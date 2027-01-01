@@ -246,11 +246,29 @@ impl<'a> Lower<'a> {
             &args,
         );
         self.s.m.terminate(trace, Term::Br(walk));
-        // Every candidate is an opaque triangle: nothing to decide between the steps.
-        let more = self
-            .s
-            .op(walk, "rayQuery_Proceed.i1", Attr::NoUnwind, i1, 180, &[rq]);
-        self.s.m.terminate(walk, Term::CondBr(more, walk, done));
+        // An opaque walk has no candidate body to enforce a title limit.
+        // On exhaustion abort before reading committed state. Never abort
+        // a walk that completed on its last allowed step.
+        use crate::emit::rdna4;
+        let limited = rdna4::enabled(rdna4::LIMIT);
+        let counter = limited.then(|| self.s.m.phi(walk, i32t));
+        let more = self.s.op(walk, "rayQuery_Proceed.i1", Attr::NoUnwind, i1, 180, &[rq]);
+        if let Some(counter) = counter {
+            let check = self.s.m.new_block();
+            let abort = self.s.m.new_block();
+            let zero = self.s.m.i32(0);
+            let one = self.s.m.i32(1);
+            let limit = self.s.m.i32(4095);
+            self.s.m.terminate(walk, Term::CondBr(more, check, done));
+            let next = self.s.m.bin(check, Bin::Add, counter, one);
+            self.s.m.set_phi(counter, vec![(zero, trace), (next, check)]);
+            let again = self.s.m.cmp(check, pred::IULT, next, limit);
+            self.s.m.terminate(check, Term::CondBr(again, walk, abort));
+            self.s.op(abort, "rayQuery_Abort", Attr::NoUnwind, void, 181, &[rq]);
+            self.s.m.terminate(abort, Term::Br(done));
+        } else {
+            self.s.m.terminate(walk, Term::CondBr(more, walk, done));
+        }
         let status = self.s.op(
             done,
             "rayQuery_StateScalar.i32",
@@ -346,6 +364,24 @@ impl<'a> Lower<'a> {
     fn ray_valid(&mut self, tmin: V, tmax: V, origin: [V; 3], direction: [V; 3]) -> V {
         let c = self.cur;
         let mut valid = self.s.m.cmp(c, pred::OLE, tmin, tmax);
+        use crate::emit::rdna4;
+        if rdna4::enabled(rdna4::PROBE) && crate::emit::by_hash::current_hash() == 0xf22a_76fc_b967_ee59 {
+            let mask = self.s.m.i32(0x7fff_ffff);
+            let inf = self.s.m.i32(0x7f80_0000);
+            let zero = self.s.m.i32(0);
+            let mut magnitude = zero;
+            for (i, &v) in origin.iter().chain(&direction).enumerate() {
+                let bits = self.s.m.cast(c, Cast::Bitcast, v, self.s.t.i32);
+                let abs = self.s.m.bin(c, Bin::And, bits, mask);
+                let finite = self.s.m.cmp(c, pred::IULT, abs, inf);
+                valid = self.s.m.bin(c, Bin::And, valid, finite);
+                if i >= 3 {
+                    magnitude = self.s.m.bin(c, Bin::Or, magnitude, abs);
+                }
+            }
+            let nonzero = self.s.m.cmp(c, pred::NE, magnitude, zero);
+            return self.s.m.bin(c, Bin::And, valid, nonzero);
+        }
         for &v in origin.iter().chain(&direction) {
             let ordered = self.s.m.cmp(c, pred::ORD, v, v);
             valid = self.s.m.bin(c, Bin::And, valid, ordered);

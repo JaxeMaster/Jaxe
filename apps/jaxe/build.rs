@@ -250,10 +250,6 @@ fn replacements() {
         &repo.join("shaders").join("replace").join("finalgather"),
         &repo.join("target").join("shader-replace").join("finalgather-static"),
     );
-    lighting_variants(
-        &repo.join("shaders").join("replace"),
-        &repo.join("target").join("shader-replace"),
-    );
     // Variants read in place of a replacement by a launch switch (the final pass with the title's vignette:
     // JAXE_VIGNETTE=on).
     replacements_in(
@@ -265,12 +261,21 @@ fn replacements() {
         &repo.join("shaders").join("replace").join("shader-work"),
         &repo.join("target").join("shader-replace").join("shader-work"),
     );
+    // Keep the 32-lane NVIDIA classifiers out of the default shader set.
+    replacements_in(
+        &repo.join("shaders").join("replace").join("nvidia"),
+        &repo.join("target").join("shader-replace").join("nvidia"),
+    );
     // Opt-in structured -O3 / native Wave32 compute replacements (`JAXE_FAST_COMPUTE_SHADERS=1`).
     // Ported from victory-bogdy V2.4 (`vb-engine`, GPL-3.0-or-later) and `larp-sousa` (upstream #6164,
     // GPL-3.0-or-later).
     replacements_in(
         &repo.join("shaders").join("replace").join("fast-cs"),
         &repo.join("target").join("shader-replace").join("fast-cs"),
+    );
+    lighting_variants(
+        &repo.join("shaders").join("replace"),
+        &repo.join("target").join("shader-replace"),
     );
 }
 
@@ -386,6 +391,30 @@ fn lighting_variants(src: &Path, root: &Path) {
     for hash in ["f22a76fcb967ee59", "f607780aa8e502d0"] {
         build(&compiler, "", hash, "", &["precise="]);
     }
+    // Pair each optional guard with the actual DXIL of its own pack.
+    // Preserve the base's precision policy and explicit binning opt-out.
+    for (folder, flags) in [
+        ("ray-limit", &["RDNA4_RAY_LIMIT=1"][..]),
+        ("ray-binning-limit", &["RDNA4_RAY_LIMIT=1", "JAXE_RAY_BINNING_GUARD=1"][..]),
+    ] {
+        compile_variant(&compiler, "", binning, &root.join(folder).join(&key[..16]), flags);
+    }
+    let probe = "f22a76fcb967ee59";
+    for (pack, relaxed) in [(root, false), (out.as_path(), true)] {
+        let base = std::fs::read(pack.join(format!("{probe}.compute.dxil"))).expect("probe DXIL");
+        let digest = blake3::hash(&base).to_hex();
+        for (folder, finite, limit) in [
+            ("probe-finite", true, false),
+            ("probe-limit", false, true),
+            ("probe-finite-limit", true, true),
+        ] {
+            let mut flags = Vec::new();
+            if relaxed { flags.push("precise="); }
+            if finite { flags.push("RDNA4_PROBE_FINITE=1"); }
+            if limit { flags.push("RDNA4_RAY_LIMIT=1"); }
+            compile_variant(&compiler, "", probe, &pack.join(folder).join(&digest[..16]), &flags);
+        }
+    }
     // compile() adds JAXE_FIXED_PARITY for finalgather-static.
     for hash in ["2dc364df5d3278b8", "940c2635dc1312f4"] {
         build(
@@ -395,6 +424,34 @@ fn lighting_variants(src: &Path, root: &Path) {
             "finalgather-static",
             &["JAXE_GI_CLEAR=1", "JAXE_AGE_GUARD=1", "JAXE_GI_HALF_CLEAR=1"],
         );
+        // Match only the two shipped fixed-parity layouts. A user-supplied
+        // replacement or an instrumented capture must keep its own program.
+        for pack in [root.join("fast-cs"), out.join("finalgather-static")] {
+            let base = std::fs::read(pack.join(format!("{hash}.compute.dxil")))
+                .expect("base final gather DXIL");
+            let key = blake3::hash(&base).to_hex();
+            let mut flags = vec![
+                "JAXE_FIXED_PARITY=1",
+                "JAXE_GI_CLEAR=1",
+                "JAXE_AGE_GUARD=1",
+                "JAXE_GI_HALF_CLEAR=1",
+            ];
+            let dest = pack.join("gather-single").join(&key[..16]);
+            if pack.ends_with("fast-cs") {
+                compile_variant(&compiler, "fast-cs", hash, &dest, &["JAXE_GATHER_SINGLE=1"]);
+            } else {
+                let mut single = flags.clone();
+                single.push("JAXE_GATHER_SINGLE=1");
+                compile_variant(&compiler, "finalgather", hash, &dest, &single);
+            }
+            flags.push("JAXE_RT_OFF_INDIRECT=1");
+            for folder in ["rt-off-indirect", "rt-off-world"] {
+                if folder == "rt-off-world" {
+                    flags.push("JAXE_WORLD_LIGHTING=1");
+                }
+                compile_variant(&compiler, "finalgather", hash, &pack.join(folder).join(&key[..16]), &flags);
+            }
+        }
     }
     for hash in ["34fb51b8a0312e82", "f0c91b4d2578f5bf"] {
         build(
@@ -416,6 +473,23 @@ fn lighting_variants(src: &Path, root: &Path) {
             "JAXE_IRRADIANCE_GUARD=1",
         ],
     );
+    // Match each diagnostic program to the actual compiled base. Custom packs
+    // and older engines keep the original counter layout.
+    let reads = |base: &Path, folder: &str, hash: &str, mut flags: Vec<&str>| {
+        let bytes = std::fs::read(base.join(format!("{hash}.compute.dxil")))
+            .expect("base for texture read counters");
+        let digest = blake3::hash(&bytes).to_hex();
+        let dest = base.join("texture-reads").join(&digest[..16]);
+        flags.extend(["JAXE_LIGHTING_STATS=1", "JAXE_TEXTURE_READS=1"]);
+        compile_variant(&compiler, folder, hash, &dest, &flags);
+    };
+    for hash in ["2dc364df5d3278b8", "940c2635dc1312f4"] {
+        reads(&root.join("finalgather"), "finalgather", hash, vec![]);
+        reads(&root.join("finalgather-static"), "finalgather", hash, vec!["JAXE_FIXED_PARITY=1"]);
+        reads(&out.join("finalgather-static"), "finalgather", hash,
+            vec!["JAXE_FIXED_PARITY=1", "JAXE_GI_CLEAR=1", "JAXE_AGE_GUARD=1", clear]);
+    }
+    reads(&out.join("lighting-history"), "lighting-history", temporal, vec![clear]);
     if changed {
         std::fs::write(stamp_path, compilers).expect("record Radeon shader compilers");
     }
@@ -466,14 +540,17 @@ fn replacements_in(sources: &Path, out: &Path) {
             }
             continue;
         }
-        let extra = match name {
+        let variants: &[(&str, &str)] = match name {
             "b58eb3ca6ee46427.compute" | "3592426e3e9142d8.compute" => {
-                Some(("gather-verify", "JAXE_VERIFY_GATHER"))
+                &[("gather-verify", "JAXE_VERIFY_GATHER")]
             }
-            "7c649c422f6208e4.pixel" => Some(("soft-bloom", "JAXE_SOFT_BLOOM")),
-            _ => None,
+            "7c649c422f6208e4.pixel" => &[
+                ("soft-bloom", "JAXE_SOFT_BLOOM"),
+                ("focused", "JAXE_FOCUSED_FLARES"),
+            ],
+            _ => &[],
         };
-        if let Some((folder, define)) = extra {
+        for &(folder, define) in variants {
             let dir = out.join(folder);
             std::fs::create_dir_all(&dir).expect("create shader variant directory");
             let variant = dir.join(format!("{name}.dxil"));

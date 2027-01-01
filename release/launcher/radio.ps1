@@ -1,0 +1,130 @@
+# Only the explicit folder button creates a directory.
+$radioPage = New-UiPage 'Self Radio' 'One station for the tracks in Music and its subfolders.' 'E8D6' $true
+$radioSection = New-UiSection $radioPage 'Playback'
+Add-Choice $radioSection 'Enable Self Radio' 'LocalRadio' @('Off', 'On')
+$radioRoot = Join-Path $Root 'Music'
+$radioOpen = New-Btn '' 'Btn' 'E8B7'
+Reg-T $radioOpen.Label 'radio.open' 'Open Music folder'
+$radioOpen.Add_Click({
+    try {
+        $folder = [IO.Directory]::CreateDirectory($radioRoot)
+        Invoke-Item -LiteralPath $folder.FullName -ErrorAction Stop
+    } catch { Show-Toast $_.Exception.Message 'E946' }
+})
+[void]$radioPage.Acts.Children.Add($radioOpen)
+
+$radioLibrary = New-Stack
+[void]$radioPage.Body.Children.Add($radioLibrary)
+$radioBar = New-Grid @('*', 'Auto', 'Auto')
+$radioBar.Margin = '0,0,0,12'
+$radioSearch = New-Grid @('*')
+$radioQuery = [Windows.Controls.TextBox]::new()
+$radioQuery.MaxLength = 256
+$radioHint = New-Tb '' 13 'MutedBrush'
+$radioHint.Margin = '14,0,0,0'
+$radioHint.VerticalAlignment = 'Center'
+$radioHint.IsHitTestVisible = $false
+Reg-T $radioHint 'radio.search' 'Search tracks, folders or formats'
+[void](Add-Kids $radioSearch @($radioQuery, $radioHint))
+$radioCount = New-Tb '0 / 0' 13 'MutedBrush'
+$radioCount.VerticalAlignment = 'Center'
+$radioCount.Margin = '18,0'
+$radioRefresh = New-Btn '' 'BtnGhost' 'E72C'
+Reg-T $radioRefresh.Label 'radio.refresh' 'Rescan'
+[void](Add-Kids $radioBar @($radioSearch, (Set-Cell $radioCount 1), (Set-Cell $radioRefresh 2)))
+
+# The outer page is a ScrollViewer. A bounded viewport keeps WPF from
+# materializing a DataGridRow for every file in a large collection.
+$radioGrid = [Windows.Markup.XamlReader]::Parse(@"
+<DataGrid xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    Height="360" RowHeight="29" ColumnHeaderHeight="34" AutoGenerateColumns="False"
+    IsReadOnly="True" CanUserAddRows="False" CanUserDeleteRows="False" CanUserSortColumns="False"
+    CanUserReorderColumns="False" SelectionMode="Single" HeadersVisibility="Column" GridLinesVisibility="None"
+    EnableRowVirtualization="True" VirtualizingPanel.VirtualizationMode="Recycling"
+    ScrollViewer.CanContentScroll="True" ScrollViewer.HorizontalScrollBarVisibility="Disabled"
+    Background="{DynamicResource SurfaceBrush}" RowBackground="{DynamicResource SurfaceBrush}"
+    AlternatingRowBackground="{DynamicResource Surface2Brush}" Foreground="{DynamicResource TextBrush}"
+    BorderThickness="0" FontSize="13">
+  <DataGrid.Resources>
+    <Style TargetType="DataGridColumnHeader">
+      <Setter Property="Background" Value="{DynamicResource Surface2Brush}"/>
+      <Setter Property="Foreground" Value="{DynamicResource MutedBrush}"/>
+      <Setter Property="FontWeight" Value="SemiBold"/>
+      <Setter Property="Padding" Value="9,0"/>
+    </Style>
+    <Style TargetType="TextBlock">
+      <Setter Property="Margin" Value="8,0"/>
+      <Setter Property="VerticalAlignment" Value="Center"/>
+      <Setter Property="TextTrimming" Value="CharacterEllipsis"/>
+      <Setter Property="ToolTip" Value="{Binding Relative}"/>
+    </Style>
+  </DataGrid.Resources>
+  <DataGrid.Columns>
+    <DataGridTextColumn Header="#" Binding="{Binding Number}" Width="64"/>
+    <DataGridTextColumn Binding="{Binding Title}" Width="3*"/>
+    <DataGridTextColumn Binding="{Binding Folder}" Width="2*"/>
+    <DataGridTextColumn Binding="{Binding Format}" Width="92"/>
+  </DataGrid.Columns>
+</DataGrid>
+"@)
+Reg-T $radioGrid.Columns[1] 'radio.track' 'Track' '' 'Header'
+Reg-T $radioGrid.Columns[2] 'radio.folder' 'Folder' '' 'Header'
+Reg-T $radioGrid.Columns[3] 'radio.format' 'Format' '' 'Header'
+$radioStatus = New-Tb '' 13 'MutedBrush' -Wrap
+$radioStatus.Margin = '0,10,0,0'
+[void](Add-Kids $radioLibrary @($radioBar, $radioGrid, $radioStatus))
+
+$radioStop = [Threading.CancellationTokenSource]::new()
+$script:radioLoaded = $false
+$script:radioScanning = $false
+$script:radioTracks = [jaxeUi.RadioTrack[]]@()
+function Update-RadioStatus {
+    $radioCount.Text = "$($radioGrid.Items.Count) / $($script:radioTracks.Length)"
+    $radioStatus.Text = if ($script:radioScanning) { TL 'radio.busy' 'Reading Music...' }
+        elseif (!$script:radioLoaded) { TL 'radio.error' 'Could not read Music. Try rescanning.' }
+        elseif (!$script:radioTracks.Length) { TL 'radio.empty' 'Add audio files to Music, then rescan.' }
+        elseif (!$radioGrid.Items.Count) { TL 'radio.none' 'No matching tracks.' }
+        else { TL 'radio.keys' 'Alt + Page Up / Page Down changes tracks. Alt + Home pauses playback.' }
+}
+function Find-RadioTracks {
+    if (!$script:radioLoaded -or $script:radioScanning) { return }
+    $request = @{ Tracks = $script:radioTracks; Query = $radioQuery.Text; Stop = $radioStop.Token }
+    Start-UiRead 'Radio' {
+        param($request)
+        @{ Query = $request.Query; Matches = [jaxeUi.RadioTrack]::Find($request.Tracks, $request.Query, $request.Stop) }
+    } @($request) {
+        param($result)
+        if ($null -eq $result) { $script:radioLoaded = $false; Update-RadioStatus; return }
+        if ($result.Query -cne $radioQuery.Text) { return }
+        $radioGrid.ItemsSource = $result.Matches
+        Update-RadioStatus
+    } -Refresh
+}
+function Start-RadioScan {
+    if ($script:radioScanning) { return }
+    $script:radioScanning = $true
+    $radioRefresh.IsEnabled = $false
+    Update-RadioStatus
+    Start-UiRead 'Radio' {
+        param($path, $stop)
+        @{ Tracks = [jaxeUi.RadioTrack]::Scan($path, $stop) }
+    } @($radioRoot, $radioStop.Token) {
+        param($result)
+        $script:radioScanning = $false
+        $radioRefresh.IsEnabled = $true
+        $script:radioLoaded = $null -ne $result
+        if (!$script:radioLoaded) { Update-RadioStatus; return }
+        $script:radioTracks = $result.Tracks
+        if ($radioQuery.Text) { Find-RadioTracks }
+        else { $radioGrid.ItemsSource = $script:radioTracks; Update-RadioStatus }
+    } -Refresh
+}
+$radioTimer = [Windows.Threading.DispatcherTimer]::new()
+$radioTimer.Interval = [TimeSpan]::FromMilliseconds(150)
+$radioTimer.Add_Tick({ $radioTimer.Stop(); Find-RadioTracks })
+$radioQuery.Add_TextChanged({
+    $radioHint.Visibility = if ($radioQuery.Text) { 'Collapsed' } else { 'Visible' }
+    $radioTimer.Stop()
+    $radioTimer.Start()
+})
+$radioRefresh.Add_Click({ Start-RadioScan })

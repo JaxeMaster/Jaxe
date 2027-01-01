@@ -33,13 +33,13 @@ log = ["viewport check pass tracked=500 samples=500 missing=0 stalled=false",
 laps = int(e["JAXE_DRIVE_LAPS"])
 with Path("logs/perf-one.csv").open("w", newline="") as f:
     w = csv.writer(f)
-    w.writerow(["unix_ms","present_us","fps","shader_cache_misses","pipelines_making","ram_private_mb","vram_used_mb"])
+    w.writerow(["unix_ms","present_us","fps","shader_cache_misses","pipelines_making","ram_private_mb","vram_used_mb","window_foreground"])
     for i in range(laps):
         start = i * 15 + 1
         log += [f"lap {i+1} start unix={start}", f"settled lap {i+1} start={start+4} end={start+14}",
                 f"lap {i+1} end unix={start+15}"]
         for n in range(start, start+15):
-            w.writerow([n * 1000, " ".join(["20000"]*50), 50, 34, 0, 1000+i*70, 8000])
+            w.writerow([n * 1000, " ".join(["20000"]*50), 50, 34, 0, 1000+i*70, 8000, 1])
 Path(e["JAXE_DRIVE_DONE"]).write_text("drive benchmark done")
 Path("tp-log.txt").write_text(chr(10).join(log))
 print("frame rate: patched kind=SimRate rate=1000", file=sys.stderr)
@@ -89,7 +89,9 @@ class GameplayRuns(unittest.TestCase):
         self.assertFalse(result["growth"]["vram_used_mb"]["investigate"])
         folder = self.args.work/"soak"
         self.assertEqual((self.args.seed_cache/"seed").read_text(), "clean")
-        for path, old, new in (("tp-log.txt","settled lap 2", "lost lap 2"),
+        for path, old, new in (("logs/perf-one.csv",",8000,1",",8000,0"),
+                               ("logs/perf-one.csv","window_foreground","unknown"),
+                               ("tp-log.txt","settled lap 2", "lost lap 2"),
                                ("tp-log.txt","mismatches=0","mismatches=1"),
                                ("logs/perf-one.csv",",34,0,",",34,1,"),
                                ("stderr.log","suspended","timeout"),

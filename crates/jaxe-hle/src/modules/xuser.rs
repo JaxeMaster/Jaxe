@@ -136,10 +136,10 @@ extern "system" fn add_result(_: This, block: *mut AsyncBlock, out: *mut Handle)
     )
 }
 extern "system" fn get_local_id(_: This, _: Handle, out: *mut u64) -> HRESULT {
-    put(out, LOCAL_ID)
+    put(out, super::xgamesave::sessions::identity().0)
 }
 extern "system" fn find_by_local_id(_: This, id: u64, out: *mut Handle) -> HRESULT {
-    found(id == LOCAL_ID, out)
+    found(id == super::xgamesave::sessions::identity().0, out)
 }
 extern "system" fn get_id(_: This, _: Handle, out: *mut u64) -> HRESULT {
     put(out, XUID)
@@ -166,9 +166,10 @@ extern "system" fn get_gamertag(
     used: *mut usize,
 ) -> HRESULT {
     const MODERN_SUFFIX: u32 = 2;
+    let (_, name) = super::xgamesave::sessions::identity();
     let text = match component {
         MODERN_SUFFIX => "",
-        _ => GAMERTAG,
+        _ => name.as_deref().unwrap_or(GAMERTAG),
     };
     put_string(text, size, buffer, used)
 }

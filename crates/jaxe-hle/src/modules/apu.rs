@@ -202,10 +202,11 @@ struct Job {
 // console's decoder uses them, by one thread at a time.
 unsafe impl Send for Job {}
 
-/// `JAXE_APU_WORKERS` (or `APU_WORKERS`): 0 to 4, 0 when unset or not a
-/// number.
+/// `JAXE_APU_WORKERS` (or `APU_WORKERS`) selects 0 to 4 workers. Without
+/// an override, use one on eligible CPUs when requested, otherwise zero.
 fn apu_workers() -> usize {
-    parse_apu_workers(super::audio::sound_switch("APU_WORKERS").as_deref())
+    let value = super::audio::trial_worker("apu", super::audio::sound_switch("APU_WORKERS"));
+    parse_apu_workers(value.as_deref())
 }
 
 fn parse_apu_workers(value: Option<&str>) -> usize {
@@ -1036,11 +1037,30 @@ mod tests {
     /// dequeue once run, in the order of commands, and disconnecting waits
     /// for what is still queued.
     #[test]
+    #[ignore = "isolated 4C/8T process with optional support pack"]
+    fn support_apu_uses_the_selected_worker_and_drains() {
+        assert_eq!(jaxe_gpu::work::visible_processors(), Some(8));
+        assert_eq!(crate::modules::placement::fast_core_count(), Some(4));
+        let (handle, _) = connect(CONVERT_PCM, 256, 0);
+        // SAFETY: this test owns the connected handle until disconnect.
+        let threaded = unsafe { (*handle).worker.is_some() };
+        let expected = super::super::audio::sound_switch("APU_WORKERS")
+            .map_or_else(|| jaxe_core::support::requested("apu"), |v| parse_apu_workers(Some(&v)) != 0);
+        assert_eq!(threaded, expected);
+        eprintln!("audio worker={threaded}");
+        check_order_and_disconnect(handle);
+    }
+
+    #[test]
     fn worker_runs_commands_in_order() {
         let (handle, _) = connect(CONVERT_PCM, 256, 0);
         let worker: &'static mpsc::Sender<Job> = Box::leak(Box::new(spawn_worker(99).unwrap()));
         // SAFETY: connected above; no command is queued yet.
         unsafe { (*handle).worker = Some(worker) };
+        check_order_and_disconnect(handle);
+    }
+
+    fn check_order_and_disconnect(handle: *mut Connection) {
         let commands = [
             activate(0, 1, 1.0),
             activate(1, 2, 1.0),

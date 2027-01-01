@@ -23,7 +23,7 @@ use windows_sys::Win32::System::Diagnostics::Debug::{
 };
 use windows_sys::Win32::System::LibraryLoader::{
     GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
-    GetModuleFileNameW, GetModuleHandleExW,
+    GetModuleFileNameW, GetModuleHandleExW, GetModuleHandleW,
 };
 use windows_sys::Win32::System::Threading::GetCurrentThreadStackLimits;
 
@@ -118,7 +118,7 @@ fn title_output() -> String {
 }
 
 /// Installs the handlers; call once before running title code.
-pub fn report_crashes() {
+pub fn report_crashes() -> anyhow::Result<()> {
     unsafe extern "system" fn filter(info: *const EXCEPTION_POINTERS) -> i32 {
         // SAFETY: the system passes the exception being dispatched.
         unsafe { report_unhandled(info) };
@@ -130,11 +130,16 @@ pub fn report_crashes() {
     // The console instruction setting read here, not first in the handler (which must not take locks).
     crate::console_insn::read_settings();
     unsafe {
-        AddVectoredExceptionHandler(0, Some(handler));
+        let handler = AddVectoredExceptionHandler(0, Some(handler));
+        anyhow::ensure!(
+            !handler.is_null() || !crate::console_insn::legacy::selected(),
+            "cannot install the Windows handler required for legacy AVX compatibility"
+        );
         SetUnhandledExceptionFilter(Some(filter));
     }
     #[cfg(feature = "diagnostics")]
     crate::tls_watch::install();
+    Ok(())
 }
 
 /// What the vectored handler reports as it happens.
@@ -457,7 +462,7 @@ unsafe fn sse4a(code: *const u8, xmm: &mut [M128A; 16]) -> Option<usize> {
     Some(len)
 }
 
-unsafe extern "system" fn handler(info: *mut EXCEPTION_POINTERS) -> i32 {
+pub(crate) unsafe extern "system" fn handler(info: *mut EXCEPTION_POINTERS) -> i32 {
     if info.is_null() {
         return EXCEPTION_CONTINUE_SEARCH;
     }
@@ -469,9 +474,10 @@ unsafe extern "system" fn handler(info: *mut EXCEPTION_POINTERS) -> i32 {
 
     // an instruction of the console's CPU this one lacks: emulated, the title goes on
     // SAFETY: the system passed a non-null exception record above.
-    if unsafe { (*pointers.ExceptionRecord).ExceptionCode } == EXCEPTION_ILLEGAL_INSTRUCTION {
-        // SAFETY: the faulting thread's context, for the exception being dispatched.
-        let r = unsafe { crate::console_insn::emulate(&mut *(*info).ContextRecord) };
+    let fault = unsafe { &*pointers.ExceptionRecord };
+    if fault.ExceptionCode == EXCEPTION_ILLEGAL_INSTRUCTION {
+        // SAFETY: the faulting thread's context and its exception record.
+        let r = unsafe { crate::console_insn::emulate(&mut *pointers.ContextRecord, fault) };
         if r != 0 {
             return r;
         }
@@ -514,9 +520,39 @@ unsafe extern "system" fn handler(info: *mut EXCEPTION_POINTERS) -> i32 {
 /// # Safety
 /// `info` comes from the system, for an exception being dispatched.
 pub unsafe fn report_unhandled(info: *const EXCEPTION_POINTERS) {
+    // SAFETY: forwarded from the caller.
+    unsafe { say_first(info) };
     capture_dump("crash", info);
     // SAFETY: forwarded from the caller.
     unsafe { report("unhandled exception", info, true) };
+}
+
+/// Says where the process ends before anything else, without the heap: when
+/// that is damaged, the dump and the report below fault themselves, and the
+/// first fault was never said. The launcher looks for the report's own words,
+/// so this line has others.
+///
+/// # Safety
+/// See [`report_unhandled`].
+unsafe fn say_first(info: *const EXCEPTION_POINTERS) {
+    use std::io::Write;
+    // SAFETY: null or valid, from the system.
+    let Some(record) = (unsafe { info.as_ref().and_then(|i| i.ExceptionRecord.as_ref()) }) else {
+        return;
+    };
+    // SAFETY: asks for the program's own base.
+    let base = unsafe { GetModuleHandleW(std::ptr::null()) } as usize;
+    let mut line = [0u8; 160];
+    let mut rest = &mut line[..];
+    let _ = writeln!(
+        rest,
+        "jaxe: ending on {:#010x} at address {:#x}, data {:#x}, jaxe.exe at {base:#x}",
+        record.ExceptionCode as u32,
+        record.ExceptionAddress as usize,
+        record.ExceptionInformation[1],
+    );
+    let left = rest.len();
+    let _ = std::io::stderr().write_all(&line[..line.len() - left]);
 }
 
 /// Called by the watchdog once on entry to a sustained stall.

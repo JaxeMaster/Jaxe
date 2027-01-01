@@ -71,15 +71,19 @@ const KEPT: &[Kept] = &[
     // Tag 20 includes those offsets when enabled. The original RX pack keeps its old keys.
     Kept {
         path: "native.rs",
-        ours: 0xcd7841d329db3287,
+        ours: 0x53209c685b270378,
         upstream: include_str!("../key-sources/v2026.12.18.7/native.rs.txt"),
         upstream_fnv: 0xb95622a16e5d0c34,
     },
+    // NVIDIA 4 GB uses the existing per-program keys for lane pairing, stripped
+    // halves and feed_code. Neither the host selector nor tests alter other programs.
     // RX 6000 quad edges and glass optimization: rules_for includes each
     // trial's source only for selected programs.
     Kept {
+        // feed_code keys both sun tile edits when JAXE_SUN_TILE_PACK is active.
         path: "emit/by_hash.rs",
-        ours: 0x25ff344196457924,
+        // rules_for tags WaveWide and the optional per-sample glare filter.
+        ours: 0xd0ad5f48cb8fb7a0,
         upstream: include_str!("../key-sources/v2026.12.18.7/emit/by_hash.rs.txt"),
         upstream_fnv: 0xab75c522e3a21219,
     },
@@ -98,63 +102,14 @@ const KEPT: &[Kept] = &[
         upstream: include_str!("../key-sources/ea616ed/emit/host.rs.txt"),
         upstream_fnv: 0x234e6c087f14262f,
     },
-    Kept {
-        path: "emit/rayquery.rs",
-        ours: 0x0824866b0b8dca36,
-        upstream: include_str!("../key-sources/ea616ed/emit/rayquery.rs.txt"),
-        upstream_fnv: 0x8a6bb11c635001f6,
-    },
-    Kept {
-        // #780 corrected packed pixel signatures. Only the exact trial-off
-        // source matches that revision. Never restore the older signature key.
-        path: "emit/shader.rs",
-        ours: 0xddd81408da6117a2,
-        upstream: include_str!("../key-sources/a8041f8/emit/shader.rs.txt"),
-        upstream_fnv: 0x067d576ba19af974,
-    },
-    Kept {
-        path: "emit/sites.rs",
-        ours: 0x2b79e43186079bf8,
-        upstream: include_str!("../key-sources/ea616ed/emit/sites.rs.txt"),
-        upstream_fnv: 0xc5f17e4ab2f4508b,
-    },
-    // Only the private RET-B compute producer skips exact mesh counts. It is
-    // built in memory and never uses the normal shader translation cache.
-    // The packed triangle rejection test only runs in mesh emulation.
-    // Polaris uses the current sources directly, bypassing this alias.
-    Kept {
-        path: "emit/lower.rs",
-        ours: 0x8bed7db7cc87674c,
-        upstream: include_str!("../key-sources/v2026.12.22.3/emit/lower.rs.txt"),
-        upstream_fnv: 0x0a889a00ccaeb94f,
-    },
-    // The Radeon fixes key only their selected programs in rules_for.
-    // lib.rs adds per-program switches to the test allowlist.
-    Kept {
-        path: "lib.rs",
-        ours: 0xd7d5dff8b3bc8678,
-        upstream: include_str!("../key-sources/v2026.12.22.3/lib.rs.txt"),
-        upstream_fnv: 0xab11cfb7d02ff7f9,
-    },
-    // Glass and classified gather trials change the optimizer mask only
-    // for the selected programs. Their rule keys include the mask.
-    Kept {
-        path: "emit/mod.rs",
-        ours: 0x19bed76ebea24216,
-        upstream: include_str!("../key-sources/v2026.12.22.3/emit/mod.rs.txt"),
-        upstream_fnv: 0xdfe8dedf6d1e83a7,
-    },
+    // Cube bypass changes both lower.rs and lib.rs. Use their current texts.
 ];
 
-// The native translator changes in these six files are guarded by shader_work().
+// These remaining native translator changes are guarded by shader_work().
 // Keep the existing, byte-checked aliases only for the original path. Never
 // hide an edit to a file participating in the optimized program's identity.
 const WORK_FILES: &[&str] = &[
     "emit/bitcode/opt.rs",
-    "emit/lower.rs",
-    "emit/mod.rs",
-    "emit/shader.rs",
-    "lib.rs",
     "structure.rs",
 ];
 
@@ -227,6 +182,16 @@ mod tests {
         }
     }
 
+    #[test]
+    fn compatibility_mode_selection_always_keys_current_sources() {
+        for path in ["lib.rs", "emit/mod.rs"] {
+            let &(_, text) = crate::OWN_SOURCES.iter().find(|&&(p, _)| p == path).unwrap();
+            for work in [false, true] {
+                assert!(std::ptr::eq(for_shader_work(path, text, work), text));
+            }
+        }
+    }
+
     /// A file that is not its entry's version keys by its own text.
     #[test]
     fn another_version_keys_by_its_own_text() {
@@ -235,6 +200,32 @@ mod tests {
             keyed("bvh.rs", crate::OWN_SOURCES[0].1),
             crate::OWN_SOURCES[0].1
         );
+    }
+
+    #[test]
+    fn native_and_polaris_keys_preserve_polaris_entries_and_update_lower_and_lib() {
+        let native = crate::compute_sources(false, false);
+        let polaris = crate::compute_sources(true, false);
+        assert_eq!(native.len(), crate::OWN_SOURCES.len());
+        assert_eq!(polaris.len(), crate::OWN_SOURCES.len() + 2);
+        assert_eq!(polaris[crate::OWN_SOURCES.len()], include_str!("emit/mesh_emu.rs"));
+        assert_eq!(*polaris.last().unwrap(), include_str!("emit/bary.rs"));
+
+        for path in ["emit/host.rs", "structure.rs"] {
+            let idx = crate::OWN_SOURCES.iter().position(|(p, _)| *p == path).unwrap();
+            let raw = crate::OWN_SOURCES[idx].1;
+            let k = KEPT.iter().find(|k| k.path == path).unwrap();
+            assert_eq!(native[idx], k.upstream, "native must keep pre-Polaris alias for {path}");
+            assert_eq!(polaris[idx], raw, "polaris must hash current source for {path}");
+        }
+
+        for path in ["emit/lower.rs", "lib.rs"] {
+            let idx = crate::OWN_SOURCES.iter().position(|(p, _)| *p == path).unwrap();
+            let raw = crate::OWN_SOURCES[idx].1;
+            assert!(KEPT.iter().all(|k| k.path != path), "{path} must not remain in KEPT");
+            assert_eq!(native[idx], raw, "native must key updated {path}");
+            assert_eq!(polaris[idx], raw, "polaris must key updated {path}");
+        }
     }
 
     /// With `JAXE_KEY_SOURCES_DUMP=<file>`: writes what the key hashes of

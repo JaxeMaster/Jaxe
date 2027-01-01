@@ -1,0 +1,2 @@
+*.dll binary
+licenses/*.txt text eol=lf

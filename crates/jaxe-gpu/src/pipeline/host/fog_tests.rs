@@ -30,6 +30,22 @@ fn fog_pipeline_binds_the_same_views_after_a_cache_restart() {
         let pipeline = HostPipeline::new(&[shader], None, false).unwrap();
         let stage = &pipeline.stages[0];
         let translated = stage.translated();
+        if !translated.replaced {
+            let classified = matches!(id, crate::fog::FULL | crate::fog::LAST);
+            let whole = matches!(id, "e1a4af1d3785a7ab" | "db967f7b25eba39a");
+            assert_eq!(
+                crate::fog::matches_views(id, &translated.used),
+                classified || whole,
+                "{id}"
+            );
+            if classified {
+                assert!(
+                    translated.host.user_data.iter().any(|u| u.root
+                        == jaxe_shader::RootType::Other(jaxe_shader::emit::USER_GROUP_BASE)),
+                    "missing split dispatch support for {id}"
+                );
+            }
+        }
         let actual: Vec<_> = stage
             .plan
             .tables

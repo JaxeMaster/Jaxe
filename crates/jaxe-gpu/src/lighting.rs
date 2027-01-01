@@ -244,10 +244,35 @@ pub(crate) fn trace_pass(frame: u64, hash: &str, recorded: bool, queried: bool) 
 }
 
 fn histogram_wait(hash: &str, bound: bool) -> bool {
-    static WAIT: OnceLock<bool> = OnceLock::new();
-    bound
-        && hash == "214cae4f6e1ef745"
-        && *WAIT.get_or_init(|| std::env::var("JAXE_EXPOSURE_WAIT").as_deref() == Ok("1"))
+    if !bound || !matches!(hash, "214cae4f6e1ef745" | "e622b718b6d9b057") {
+        return false;
+    }
+    static WAIT: OnceLock<Option<String>> = OnceLock::new();
+    let setting = WAIT.get_or_init(|| std::env::var("JAXE_EXPOSURE_WAIT").ok());
+    exposure_wait(hash, crate::host::intel::enabled(), setting.as_deref())
+}
+
+fn exposure_wait(hash: &str, intel: bool, setting: Option<&str>) -> bool {
+    match hash {
+        "214cae4f6e1ef745" => setting.map_or(intel, |s| s == "1"),
+        "e622b718b6d9b057" => intel && setting.is_none_or(|s| s == "1"),
+        _ => false,
+    }
+}
+
+#[test]
+fn intel_exposure_waits_cover_only_the_two_bound_passes_and_respect_opt_out() {
+    let histogram = "214cae4f6e1ef745";
+    let meter = "e622b718b6d9b057";
+    for hash in [histogram, meter] {
+        assert!(!histogram_wait(hash, false));
+        assert!(exposure_wait(hash, true, None));
+        assert!(!exposure_wait(hash, true, Some("0")));
+        assert!(!exposure_wait(hash, false, None));
+    }
+    assert!(exposure_wait(histogram, false, Some("1")));
+    assert!(!exposure_wait(meter, false, Some("1")));
+    assert!(!exposure_wait("0000000000000000", true, Some("1")));
 }
 
 pub(crate) fn dispatch(list: &HostList, shader: &crate::pipeline::Shader, bound: bool) {
@@ -310,8 +335,159 @@ pub(crate) fn kept_whole() {
     COUNTS[5].fetch_add(1, Relaxed);
 }
 
+static EMPTY_LIGHTING: AtomicU64 = AtomicU64::new(0);
+static UNBOUND_LIGHTING: AtomicU64 = AtomicU64::new(0);
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Prune {
+    Empty,
+    Unbound,
+}
+
+// Never guess a GPU counter from a CPU address. For a positive maximum
+// the only early exit is the same unavailable RTAS that bind would reject.
+fn redundant(hash: &str, empty: bool, no_rt: bool, unbound: impl FnOnce() -> bool) -> Option<Prune> {
+    if !no_rt || chain_role(hash).is_none() {
+        return None;
+    }
+    if empty {
+        return Some(Prune::Empty);
+    }
+    unbound().then_some(Prune::Unbound)
+}
+
+fn extended(hash: &str, empty: bool, unbound: impl FnOnce() -> bool) -> Option<Prune> {
+    // Match exact known programs only. Reflection history and bilateral
+    // names can belong to unrelated work. Never infer a zero GPU count.
+    if chain_role(hash).is_none() && reflection_role(hash, &[]).is_none()
+        && !crate::shader_replace::VOLUME_PROGRAMS.lines().any(|id| id == hash)
+    {
+        return None;
+    }
+    if empty { return Some(Prune::Empty); }
+    unbound().then_some(Prune::Unbound)
+}
+
+#[test]
+fn extra_light_pruning_keeps_live_resolves_and_unknown_programs() {
+    for hash in ["71883e40620a567a", "7168dd781ca7efb9", "63381c3250b287fa"] {
+        assert_eq!(extended(hash, false, || false), None);
+        assert_eq!(extended(hash, true, || unreachable!()), Some(Prune::Empty));
+        assert_eq!(extended(hash, false, || true), Some(Prune::Unbound));
+        assert_eq!(redundant(hash, true, true, || unreachable!()), None);
+    }
+    assert_eq!(extended("unknown", true, || unreachable!()), None);
+}
+
+fn pruning_enabled() -> bool {
+    static ENABLE: OnceLock<bool> = OnceLock::new();
+    static EMPTY: OnceLock<bool> = OnceLock::new();
+    *ENABLE.get_or_init(|| {
+        crate::frame_work::ray_setting().is_some_and(|s| s.eq_ignore_ascii_case("off"))
+            && jaxe_core::config::frame_feature("JAXE_GPU_WORK_REDUCTION")
+            && jaxe_core::config::frame_feature("JAXE_NO_RT_PRUNE")
+            && crate::perf_flags::automatic(&EMPTY, "JAXE_EMPTY_GATHER")
+    })
+}
+
+pub(crate) fn direct_pruning() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    pruning_enabled() && crate::perf_flags::automatic(&ON, "JAXE_PRUNE_LIGHTING")
+}
+
+pub(crate) fn prune(hash: &str, empty: bool, unbound: impl FnOnce() -> bool) -> Option<Prune> {
+    let enabled = pruning_enabled();
+    let why = if enabled && direct_pruning() {
+        // A live resolve can clear history even with RT off. Only extend
+        // coverage to verified zero dimensions or a zero indirect maximum.
+        static RESOLVES: OnceLock<bool> = OnceLock::new();
+        if empty && crate::perf_flags::automatic(&RESOLVES, "JAXE_PRUNE_EMPTY_RESOLVES")
+            && pass(hash).is_some()
+        {
+            Prune::Empty
+        } else {
+            extended(hash, empty, unbound)?
+        }
+    } else {
+        redundant(hash, empty, enabled, unbound)?
+    };
+    match why {
+        Prune::Empty => &EMPTY_LIGHTING,
+        Prune::Unbound => &UNBOUND_LIGHTING,
+    }.fetch_add(1, Relaxed);
+    Some(why)
+}
+
+#[test]
+fn automatic_pruning_requires_rt_off_and_respects_rollback() {
+    // All policy flags are cached for the process lifetime.
+    const TEST: &str = "automatic_pruning_requires_rt_off_and_respects_rollback";
+    const CHILD: &str = "JAXE_TEST_PRUNE_DEFAULT";
+    if let Ok(expected) = std::env::var(CHILD) {
+        let known = "71883e40620a567a";
+        assert_eq!(direct_pruning(), expected == "1");
+        assert_eq!(
+            prune(known, true, || unreachable!()),
+            (expected == "1").then_some(Prune::Empty)
+        );
+        assert_eq!(prune(known, false, || false), None);
+        let extra = std::env::var("JAXE_PRUNE_EMPTY_RESOLVES").as_deref() != Ok("0");
+        for hash in ["0ea6fac38d096770", "559d9f0184e15fe3"] {
+            assert_eq!(prune(hash, true, || unreachable!()),
+                       (expected == "1" && extra).then_some(Prune::Empty));
+            assert_eq!(prune(hash, false, || false), None);
+        }
+        assert_eq!(prune("unrelated", true, || unreachable!()), None);
+        return;
+    }
+    let overrides = [
+        "JAXE_GPU_WORK_REDUCTION", "JAXE_NO_RT_PRUNE",
+        "JAXE_EMPTY_GATHER", "JAXE_PRUNE_LIGHTING",
+    ];
+    for (i, disabled) in [None, None, Some("JAXE_RT")].into_iter()
+        .chain(overrides.map(Some)).enumerate()
+    {
+        let mut cmd = std::process::Command::new(std::env::current_exe().unwrap());
+        cmd.env_remove("JAXE_PRUNE_EMPTY_RESOLVES");
+        if i == 0 {
+            cmd.env("JAXE_PRUNE_EMPTY_RESOLVES", "0");
+        }
+        cmd.arg(TEST).env(CHILD, if disabled.is_none() { "1" } else { "0" })
+            .env("JAXE_RT", "off");
+        for key in overrides {
+            cmd.env_remove(key);
+        }
+        if let Some(key) = disabled {
+            cmd.env(key, if key == "JAXE_RT" { "on" } else { "0" });
+        }
+        let output = cmd.output().unwrap();
+        assert!(
+            output.status.success() && String::from_utf8_lossy(&output.stdout).contains("1 passed"),
+            "{disabled:?}: {}", String::from_utf8_lossy(&output.stderr)
+        );
+    }
+}
+
+#[test]
+fn prune_only_empty_or_unbindable_lighting_work() {
+    for hash in ["940c2635dc1312f4", "2dc364df5d3278b8", "f22a76fcb967ee59",
+                 "b48d48f8304e5bd3", "6bb493a39685ddcc", "34fb51b8a0312e82"] {
+        assert_eq!(redundant(hash, true, true, || unreachable!()), Some(Prune::Empty));
+        assert_eq!(redundant(hash, false, true, || true), Some(Prune::Unbound));
+        assert_eq!(redundant(hash, false, true, || false), None);
+        assert_eq!(redundant(hash, true, false, || unreachable!()), None);
+        assert_eq!(redundant(hash, false, false, || unreachable!()), None);
+    }
+    assert_eq!(redundant("unknown", true, true, || unreachable!()), None);
+    assert_eq!(redundant("unknown", false, true, || unreachable!()), None);
+}
+
 pub(crate) fn report() {
-    crate::lighting_probe::report();
+    let empty = EMPTY_LIGHTING.swap(0, Relaxed);
+    let unbound = UNBOUND_LIGHTING.swap(0, Relaxed);
+    if empty != 0 || unbound != 0 {
+        tracing::info!(empty, unbound, "redundant RT-off lighting work skipped");
+    }
     let [
         shadow,
         denoise,

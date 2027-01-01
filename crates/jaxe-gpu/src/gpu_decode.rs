@@ -39,6 +39,8 @@ void main(uint3 id:SV_DispatchThreadID) {
 "#;
 
 const MAX: usize = 262144;
+mod replay;
+pub use replay::replay_file;
 
 struct Engine {
     pass: rt::Pass,
@@ -104,7 +106,7 @@ impl Engine {
         self.disabled = true;
         self.serial += 1;
         let list = &self.list;
-        // SAFETY: bc1_residuals validated all back references and chain lengths.
+        // SAFETY: the decoder or replay parser validated back references and chain lengths.
         // The previous fence completed, and no other caller holds this engine.
         unsafe {
             self.allocator.Reset().ok()?;
@@ -202,6 +204,7 @@ pub fn bc1(source: &[u8], out: &mut [u8], tables: &jaxe_formats::bcpack::Tables)
         tracing::warn!("GPU texture decode failed, returning to CPU");
         return false;
     }
+    replay::capture(&input, out);
     crate::work::BC1_CHECKPOINTS.fetch_add(checkpoints as u64, Ordering::Relaxed);
     crate::work::GPU_DECODE.fetch_add(out.len() as u64, Ordering::Relaxed);
     true

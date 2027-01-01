@@ -10,6 +10,9 @@
 
 pub(crate) mod cull_trace;
 mod mesh_pair;
+#[cfg(test)]
+mod focused_bloom;
+pub(crate) mod native_roots;
 mod ret_b;
 pub(crate) mod vrs;
 
@@ -429,6 +432,48 @@ impl crate::host::Reuse for Views {
     }
 }
 
+#[test]
+#[ignore = "requires D3D12 and the default road sampling settings"]
+fn road_sampler_tracks_rebound_heaps_and_pending_writes() {
+    use crate::sampler::{ROAD_SLOT, ROAD_SOURCE, ROAD_WORD};
+    assert!(crate::sampler::protect_road());
+    let mut state = Box::<State>::default();
+    let selector = |state: &State| state.host_word(false, ROAD_WORD, 0, 0, None);
+    assert_eq!(selector(&state), 0);
+    for (count, expected) in [(128, ROAD_SLOT), (2048, 0), (75, 0), (76, ROAD_SLOT)] {
+        let heap = crate::descriptor::test_sampler_heap(count);
+        let mut words = [0u32; 27];
+        words[1..4].copy_from_slice(&[1, 1, 2]);
+        words[6..9].fill(1);
+        words[10] = 12.0f32.to_bits();
+        words[12] = (-1.5f32).to_bits();
+        words[13] = 1;
+        words[16] = 1;
+        let set = |h, w: &[u32; 27]| {
+            crate::descriptor::create_sampler_x(std::ptr::null(), w, h);
+        };
+        let handle = heap.handle(ROAD_SOURCE);
+        if let Some(h) = handle {
+            set(h, &words);
+        }
+        state.set_heaps(&[std::ptr::from_ref(heap.as_ref()).cast()]);
+        assert_eq!(selector(&state), expected);
+        if let Some(h) = handle {
+            let host = heap.host().unwrap();
+            assert!(matches!(host.mirror(ROAD_SOURCE, h, true),
+                Some(crate::descriptor::View::ConsoleSampler(w)) if w == words));
+            words[12] = 0;
+            set(h, &words);
+            host.mirror_sampler(ROAD_SOURCE, h);
+            assert!(matches!(host.mirror(ROAD_SOURCE, h, true),
+                Some(crate::descriptor::View::ConsoleSampler(w)) if w == words));
+            assert_eq!(selector(&state), expected);
+        }
+        state.set_heaps(&[]);
+        assert_eq!(selector(&state), 0);
+    }
+}
+
 #[cfg(test)]
 #[test]
 #[ignore = "requires D3D12; two real shader-visible heaps, no title"]
@@ -592,6 +637,7 @@ pub(crate) struct State {
     // Live RET-B scratch bytes in this recording. Nonzero retains dynamic leases until reset.
     ret_b_bytes: u64,
     reflection: Option<Box<(u64, crate::reflection::Pair)>>,
+    fog: crate::fog::Pending,
     pipeline: usize,
     /// View heap, sampler heap.
     heaps: [usize; 2],
@@ -2437,14 +2483,14 @@ pub(crate) fn take_frame() -> Vec<String> {
 }
 
 /// Draws, mesh dispatches and dispatches recorded but not run on the host
-/// (no host pipeline) since the last call.
-pub(crate) fn take_dropped() -> u64 {
-    DROPPED.swap(0, Ordering::Relaxed)
+/// since the last call, by [`Miss`].
+pub(crate) fn take_dropped() -> [u64; 13] {
+    DROPPED.each_ref().map(|n| n.swap(0, Ordering::Relaxed))
 }
 
 /// Draws and dispatches dropped since the last [`take_dropped`].
 pub(crate) fn dropped_now() -> u64 {
-    DROPPED.load(Ordering::Relaxed)
+    DROPPED.iter().map(|n| n.load(Ordering::Relaxed)).sum()
 }
 /// A root SRV's dynamic slot in a list, and the host copy it shows.
 type RootSlot = (u32, Option<std::sync::Arc<crate::shadow::Shadow>>);
@@ -2895,7 +2941,7 @@ fn descriptor_group_requires_same_list_heap_and_contents() {
     assert_eq!(scratch.existing_group(7, 9, &[2, 1]), None);
 }
 
-static DROPPED: AtomicU64 = AtomicU64::new(0);
+static DROPPED: [AtomicU64; 13] = [const { AtomicU64::new(0) }; 13];
 
 // Keep the reason for a missing pipeline separate from a failure after
 // obtaining one. Only the latter is a failure of the emulated draw.
@@ -2933,7 +2979,21 @@ fn legacy_mesh_dispatch_preserves_missing_pipeline_reasons_and_draw_failure() {
 
 fn lost_draw(pipeline: usize, why: Miss) {
     crate::pipeline::attribute(pipeline as This, why);
-    DROPPED.fetch_add(1, Ordering::Relaxed);
+    DROPPED[why as usize].fetch_add(1, Ordering::Relaxed);
+}
+
+#[test]
+fn dropped_draws_keep_their_reasons_and_total() {
+    for why in [Miss::Bind, Miss::Pending, Miss::Bind, Miss::Skipped] {
+        lost_draw(0, why);
+    }
+    // Indirect work is attributed too, but this count never included it.
+    crate::pipeline::attribute(std::ptr::null_mut(), Miss::Indirect);
+    assert_eq!(dropped_now(), 4);
+    let lost = take_dropped();
+    assert_eq!(lost.iter().sum::<u64>(), 4);
+    assert_eq!(crate::work::by_reason(&lost), "2 binding, 1 skipped, 1 pending");
+    assert_eq!(crate::work::by_reason(&take_dropped()), "none");
 }
 
 /// Marks the last traced draw as not run on the host.
@@ -3396,8 +3456,10 @@ impl State {
     ) {
         use crate::host::Reuse;
         self.reflection = None;
+        self.fog = Default::default();
         let State {
             reflection: _,
+            fog: _,
             ret_b_bytes,
             pipeline,
             heaps,
@@ -3797,7 +3859,8 @@ impl State {
         }
         match crate::pipeline::quad_pipeline(self.pipeline as This) {
             // (the same geometry stage, or none, as the draw was checked for)
-            Some(v) if v.rects == p.rects && v.mesh == p.mesh => {
+            Some(v) if v.rects == p.rects && v.mesh == p.mesh
+                && v.mesh_emu.is_some() == p.mesh_emu.is_some() => {
                 #[cfg(feature = "diagnostics")]
                 quad_count(QuadN::Variant, 1);
                 self.quad_bits = pixels;
@@ -3872,6 +3935,37 @@ impl State {
             at.serial = at.serial.wrapping_add(1);
         }
         set(self.roots(compute), slot, Root::Table(handle));
+    }
+
+    // The draw state's live roots are the cache. A list reset, bind point
+    // change or intervening constant/table write cannot leave a stale hit.
+    // Always consume a fresh table fill, even at an identical GPU handle.
+    #[inline]
+    pub(crate) fn same_root_view(&self, compute: bool, slot: u32, address: u64, size: u64) -> bool {
+        matches!(self.roots_ref(compute).get(slot as usize),
+            Some(Root::View(a, n)) if (*a, *n) == (address, size))
+    }
+
+    #[inline]
+    pub(crate) fn same_root_table(&self, compute: bool, slot: u32, handle: u64) -> bool {
+        let i = slot as usize;
+        matches!(self.roots_ref(compute).get(i), Some(Root::Table(h)) if *h == handle)
+            && self.table_slots[usize::from(compute)].get(i)
+                .is_some_and(|s| s.table == handle && s.described != Described::None)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn native_state_probe(&self) -> (u32, f32, i32, Option<f32>, Option<u32>) {
+        (self.topology, self.viewports[0].Width, self.scissors[0].left,
+         self.blend.map(|b| b[2]), self.stencil)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn recorded_constant(&self, compute: bool, slot: usize, i: usize) -> Option<u32> {
+        match self.roots_ref(compute).get(slot)? {
+            Root::Constants(c) => c.get(i).copied(),
+            _ => None,
+        }
     }
 
     #[inline]
@@ -4025,6 +4119,9 @@ impl State {
             crate::capture::note_target(record.resource);
             Some(host.dsv(texture, record.depth_desc().as_ref()))
         });
+        if self.target_views.len() == 6 && crate::anr::requested() == crate::anr::abi::RR {
+            crate::anr::guides::targets(&self.target_views, self.depth);
+        }
         self.targets_key = self
             .targets
             .iter()
@@ -4245,6 +4342,16 @@ impl State {
         use jaxe_shader::emit::{
             USER_GROUP_BASE, USER_MEMORY_BASE, USER_QUAD_MASK, USER_VIEW_ADDRESS, USER_VIEW_BIAS,
         };
+        if kind == crate::corona::FOCUS_WORD {
+            return crate::corona::bloom_reduction();
+        }
+        if kind == crate::sampler::ROAD_WORD {
+            return (self.heaps[1] != 0)
+                .then(|| crate::descriptor::heap(self.heaps[1] as This))
+                .and_then(|heap| heap.host())
+                .and_then(|h| crate::sampler::road_slot(h.count()))
+                .unwrap_or(0);
+        }
         // Set between the parts of a large dispatch (`group_base`).
         if kind == USER_GROUP_BASE {
             return 0;
@@ -4353,8 +4460,9 @@ impl State {
         &mut self,
         list: &HostList,
         indexed: bool,
-        call: Option<crate::barriers::MeshCall>,
+        mesh_call: Option<(crate::barriers::MeshCall, &mut Option<crate::host::intel::PendingMesh>)>,
     ) -> Result<bool, Miss> {
+        let (call, pending) = mesh_call.unzip();
         let mesh = call.is_some();
         if crate::perf_flags::stage_barriers() {
             list.stages.shader(false);
@@ -4373,13 +4481,18 @@ impl State {
             );
             return Err(Miss::Kind);
         }
+        if p.mesh_emu.is_some() {
+            // Published since the caller chose the native path (`mesh_runs_as_compute`): its
+            // graphics half has no mesh stage. The next draw takes the compute path.
+            return Err(Miss::Pending);
+        }
         if p.rects && self.topology != RECTANGLES {
             // Its geometry stage would turn each triangle into a rectangle.
             once!("rectangle pipeline: drawn with another topology");
         }
         let p = self.quad_pipeline(p);
         let tb = rec_tsc();
-        let bound = self.bind(list, p, false);
+        let bound = self.bind_pass::<false>(list, p, false, pending);
         REC_PARTS[0].fetch_add(rec_tsc().wrapping_sub(tb), Ordering::Relaxed);
         if !bound {
             return Err(Miss::Bind);
@@ -4584,7 +4697,7 @@ impl State {
     /// False if the draw or dispatch must not run: a root SRV it reads
     /// could not be given a view.
     pub(crate) fn bind(&mut self, list: &HostList, p: &HostPipeline, compute: bool) -> bool {
-        self.bind_pass::<false>(list, p, compute)
+        self.bind_pass::<false>(list, p, compute, None)
     }
 
     // Emulated mesh reads the game's graphics roots and binds them to a compute PSO.
@@ -4593,6 +4706,7 @@ impl State {
         list: &HostList,
         p: &HostPipeline,
         compute: bool,
+        deferred: Option<&mut Option<crate::host::intel::PendingMesh>>,
     ) -> bool {
         let host_compute = compute || MESH_CS;
         let (root_sig, pso, stages) = if MESH_CS {
@@ -4682,9 +4796,18 @@ impl State {
         };
         let changed_pipeline = self.host_pipeline != active.as_raw() as usize;
         if changed_pipeline {
-            // SAFETY: an open list and a live pipeline.
-            unsafe { l.SetPipelineState(active) };
-            self.host_pipeline = active.as_raw() as usize;
+            if let Some(slot) = deferred
+                && let Some(pending) = crate::host::intel::PendingMesh::new(active, p.depth_bias)
+            {
+                *slot = Some(pending);
+                // The scoped binding leaves a different PSO on the list.
+                self.host_pipeline = 0;
+                self.host_depth_bias = None;
+            } else {
+                // SAFETY: an open list and a live pipeline.
+                unsafe { l.SetPipelineState(active) };
+                self.host_pipeline = active.as_raw() as usize;
+            }
             // The title may release the pipeline before it submits the list.
             if self.kept_list != list.id() {
                 self.kept_list = list.id();
@@ -4707,6 +4830,7 @@ impl State {
         }
         // Binding a PSO resets its bias; two title variants can also share the bound PSO.
         if let Some(bias) = p.depth_bias
+            && self.host_pipeline != 0
             && (changed_pipeline || self.host_depth_bias != Some(bias))
             && let Some(list9) = list.list9.as_ref()
         {
@@ -4868,7 +4992,12 @@ impl State {
             ));
             // The instance arrays of the top levels bound to the structure views (`crate::rt`).
             let mut arrays = [None; jaxe_shader::emit::sites::RTAS_VIEWS as usize];
-            for (views, srv) in [(&stage.root_cbvs, false), (&stage.root_srvs, true)] {
+            let done = self.bind_cached(list, compute, host_compute, &stage.native_reads);
+            let cbvs = stage.root_cbvs.len();
+            for (views, srv) in [
+                (&stage.root_cbvs[done.min(cbvs)..], false),
+                (&stage.root_srvs[done.saturating_sub(cbvs)..], true),
+            ] {
                 for &(slot, param) in views {
                     if srv && slot == jaxe_shader::emit::SLOT_MEMORY {
                         // Ours: the directory of title memory by address.
@@ -5826,6 +5955,27 @@ impl State {
         work: crate::reflection::Work<'_>,
         prior: Option<Box<(u64, crate::reflection::Pair)>>,
     ) -> bool {
+        let bound = self.reflection_filters(list, p, work, prior);
+        if bound && list.kind == crate::allocators::DIRECT
+            && crate::anr::requested() == crate::anr::abi::RR
+            && let Some(stage) = p.stages.first()
+            && stage.shader.hash.as_str() == "71883e40620a567a"
+            && let [Root::Table(scene), Root::Table(table), ..] = self.roots_ref(true).as_slice()
+            && crate::anr::guides::capture(list, *scene, *table, &stage.translated().used).is_some()
+        {
+            self.after_foreign(list);
+            return self.bind(list, p, true);
+        }
+        bound
+    }
+
+    fn reflection_filters(
+        &mut self,
+        list: &HostList,
+        p: &HostPipeline,
+        work: crate::reflection::Work<'_>,
+        prior: Option<Box<(u64, crate::reflection::Pair)>>,
+    ) -> bool {
         // Both filters consume the same radiance. An explicit Radeon filter
         // keeps its previous path and never stacks with hybrid despeckling.
         let reflection = crate::reflection::enabled();
@@ -5951,6 +6101,26 @@ impl State {
         true
     }
 
+    // Take the first half up front. A dropped or failed second dispatch
+    // must not leave the pair armed for a later use of the same table.
+    fn pending_fog(&mut self) -> Option<crate::fog::Pending> {
+        crate::fog::enabled().then(|| std::mem::take(&mut self.fog))
+    }
+
+    fn smooth_fog(&mut self, list: &HostList, p: &HostPipeline, mut prior: crate::fog::Pending) {
+        let Some(stage) = p.stages.first() else { return };
+        let hash = stage.shader.hash.as_str();
+        if crate::fog::layout(hash).is_none() {
+            return;
+        }
+        let Some(&Root::Table(table)) = self.compute.get(1) else { return };
+        let t = stage.translated();
+        if prior.after(list, hash, table, t.replaced, &t.used) {
+            self.after_foreign(list);
+        }
+        self.fog = prior;
+    }
+
     fn phone_light(&mut self, list: &HostList, p: &HostPipeline) {
         let Some(stage) = p.stages.first() else {
             return;
@@ -5992,6 +6162,9 @@ impl State {
     /// (`DispatchX` with the hardware's `USE_THREAD_DIMENSIONS`), else
     /// thread groups.
     pub(crate) fn dispatch(&mut self, list: &HostList, x: u32, y: u32, z: u32, threads: bool) {
+        #[cfg(feature = "bench")]
+        let _producer = crate::producer_trace::time(crate::producer_trace::Kind::Compute);
+        let fog = self.pending_fog();
         if crate::perf_flags::stage_barriers() {
             list.stages.shader(true);
         }
@@ -6048,6 +6221,22 @@ impl State {
             once!("dispatch: dropped, with a graphics pipeline");
             return;
         }
+        let empty = [x, y, z].contains(&0);
+        if (empty || crate::lighting::direct_pruning())
+            && let Some(stage) = p.stages.first()
+            && let Some(why) = crate::lighting::prune(&stage.shader.hash, empty, || {
+                !crate::rt::armed() && (stage.heap_structures || stage.root_srvs.iter()
+                    .any(|&(slot, _)| jaxe_shader::emit::sites::is_rtas_slot(slot)))
+            })
+        {
+            if why == crate::lighting::Prune::Unbound {
+                crate::lighting::dispatch(list, &stage.shader, false);
+                lost_draw(self.pipeline, Miss::Bind);
+            } else {
+                crate::frame_work::note(crate::frame_work::Empty);
+            }
+            return;
+        }
         if crate::frame_work::enabled()
             && empty_pass([x, y, z], crate::rt::rays_found(), || {
                 p.stages
@@ -6073,6 +6262,17 @@ impl State {
         let [x, y, z] = if threads { groups_of(p, asked) } else { asked };
         if !self.reflection_dispatch(list, p, crate::reflection::Work::Direct([x, y, z]), prior) {
             lost_draw(self.pipeline, Miss::Reflection);
+            return;
+        }
+        // The stand-in for the traced indirect light (`JAXE_AMBIENT`, with `JAXE_RT=off`): in place of
+        // the resolve, which without rays only blends leftovers of memory with its own last frame.
+        let ambient = (crate::ambient::on() && ![x, y, z].contains(&0))
+            .then(|| p.stages.first().and_then(|s| crate::ambient::role(&s.shader.hash)))
+            .flatten();
+        if ambient == Some(crate::ambient::Role::Resolve) && self.ambient(list, p, crate::ambient::Role::Resolve) {
+            self.host_compute_lost();
+            crate::lighting::after_dispatch(list, p);
+            DISPATCHED.add(1);
             return;
         }
         #[cfg(feature = "diagnostics")]
@@ -6129,7 +6329,20 @@ impl State {
             }
         }
         if x != 0 && y != 0 && z != 0 {
+            if let Some(prior) = fog {
+                self.smooth_fog(list, p, prior);
+            }
             self.phone_light(list, p);
+            if (crate::lamp_trace::active() || crate::headlights::enabled())
+                && let Some(stage) = p.stages.first()
+                && stage.shader.hash == crate::lamp_trace::VISIBLE_BLOOM
+                && let Some(&Root::Table(table)) = self.compute.get(1)
+            {
+                let t = stage.translated();
+                if crate::lamp_trace::capture(list, t.replaced, &t.used, table, [x, y, z]) {
+                    self.after_foreign(list);
+                }
+            }
         }
         note_rt_source(p, "direct");
         crate::lighting::after_dispatch(list, p);
@@ -6144,7 +6357,79 @@ impl State {
         crate::passrec::after(list, recorded);
         #[cfg(feature = "diagnostics")]
         self.note_views(list, true, None);
+        if ambient == Some(crate::ambient::Role::Radiance) && self.ambient(list, p, crate::ambient::Role::Radiance) {
+            self.host_compute_lost();
+        }
         DISPATCHED.add(1);
+    }
+
+    /// After a dispatch of `p`, one of the title's programs the stand-in for the traced indirect
+    /// light follows (`crate::ambient`, `role`), or in place of it (the resolve): the views it
+    /// takes, from the tables the dispatch reads, and two slots of the bound view heap for its own. Whether it recorded anything
+    /// (it set its own compute root signature and pipeline then).
+    fn ambient(&mut self, list: &HostList, p: &HostPipeline, role: crate::ambient::Role) -> bool {
+        use crate::ambient::{DEPTH, LIGHT, RADIANCE, Role};
+        if !crate::ambient::ready(role) {
+            return false;
+        }
+        let Some(t) = p.stages.first().map(|s| s.translated()) else {
+            return false;
+        };
+        // The title's view at a place the program reads as `kind`.
+        let roots = self.roots_ref(true);
+        let view_at = |kind: ResourceType, (slot, offset): (u8, u32)| {
+            t.used.iter().find(|u| u.kind == kind && u.root == RootType::Table && (u.slot, u.table_offset_dwords) == (slot, offset))?;
+            let Some(&Root::Table(table)) = roots.get(usize::from(slot)) else {
+                return None;
+            };
+            crate::descriptor::view(table.checked_add(u64::from(offset) * 4)?)
+        };
+        let at = if role == Role::Resolve { LIGHT } else { RADIANCE };
+        let Some(image) = crate::ambient::image(role, view_at(ResourceType::Uav, at).as_ref()) else {
+            return false;
+        };
+        let depth = match role {
+            Role::Resolve => match crate::ambient::depth(view_at(ResourceType::Srv, DEPTH).as_ref(), image.size) {
+                Some(depth) => Some(depth),
+                None => return false,
+            },
+            Role::Radiance => None,
+        };
+        let mut others: Vec<crate::ambient::Seen> = Vec::new();
+        if role == Role::Resolve {
+            for u in t.used.iter().filter(|u| u.kind == ResourceType::Uav && u.root == RootType::Table) {
+                let view = view_at(ResourceType::Uav, (u.slot, u.table_offset_dwords));
+                if let Some(other) = view.as_ref().and_then(crate::ambient::other_image)
+                    && !std::iter::once(&image).chain(&others).any(|s| std::sync::Arc::ptr_eq(&s.texture, &other.texture))
+                {
+                    others.push(other);
+                }
+            }
+        }
+        let Some(heap) = (self.heaps[0] != 0).then(|| crate::descriptor::heap(self.heaps[0] as This)) else {
+            return false;
+        };
+        let Some(host) = heap.host() else {
+            return false;
+        };
+        let heap_key = std::ptr::from_ref(heap) as usize;
+        let (Some(srv), Some(uav)) = (self.single(heap_key, host), self.single(heap_key, host)) else {
+            once!("indirect light's stand-in: no free slot in the view heap, not run");
+            return false;
+        };
+        let slots = [srv, uav].map(|i| (host.cpu(i), host.gpu_handle(i)));
+        // Acquire every descriptor before changing the pipeline. On exhaustion
+        // the original resolve must still produce its complete set of outputs.
+        let mut wipes = Vec::with_capacity(others.len());
+        for other in others {
+            let Some(i) = self.single(heap_key, host) else { return false };
+            wipes.push((other, (host.cpu(i), host.gpu_handle(i))));
+        }
+        if !crate::ambient::after(list, role, &image, depth.as_ref(), slots) {
+            return false;
+        }
+        crate::ambient::wipe(list, &wipes);
+        true
     }
 
     /// With the pass recorder on (`crate::passrec`), before an execution of
@@ -6213,6 +6498,11 @@ impl State {
                     && crate::lighting_probe::enabled() {
                     // The atlas is indexed through a table word even when not statically named.
                     entries.push(79);
+                }
+                if table_plan.slot == 1 && stage.shader.hash == crate::lighting_probe::guard::TEMPORAL
+                    && crate::lighting_probe::borg::requested() && crate::flash::monitor()
+                {
+                    entries.extend(crate::lighting_probe::borg::ENTRIES);
                 }
                 if table_plan.slot == 1 && crate::lighting_probe::budget::enabled() {
                     entries.extend(crate::lighting_probe::budget::entries(&stage.shader.hash));
@@ -7273,7 +7563,7 @@ impl State {
                 if keep_cs {
                     l.SetPipelineState(&emu.cs_pso);
                     self.host_pipeline = emu.cs_pso.as_raw() as usize;
-                } else if !self.bind_pass::<true>(list, p, false) {
+                } else if !self.bind_pass::<true>(list, p, false, None) {
                     return false;
                 }
                 if slot != 0 {
@@ -7393,11 +7683,28 @@ impl State {
                 self.topology_set = false;
                 self.set_topology(list, self.topology);
             }
+            if complete.is_ok() && !jaxe_shader::emit::emulate_mesh() {
+                static FIRST: std::sync::Once = std::sync::Once::new();
+                FIRST.call_once(|| tracing::info!(
+                    pipeline = %p.name, indirect = indirect.is_some(),
+                    "RDNA3 mesh compute draw recorded"
+                ));
+            }
             complete
         }
     }
 
+    /// The bound pipeline's mesh program was translated as compute on a host with mesh
+    /// shaders (`JAXE_MESH_COMPUTE`): its host pipeline has no mesh stage to dispatch.
+    fn mesh_runs_as_compute(&self) -> bool {
+        jaxe_shader::emit::mesh_compute_enabled()
+            && crate::pipeline::published_host(self.pipeline as This)
+                .is_some_and(|p| p.mesh_emu.is_some())
+    }
+
     pub(crate) fn dispatch_mesh(&mut self, list: &HostList, x: u32, ret_b_direct: bool) {
+        #[cfg(feature = "bench")]
+        let _producer = crate::producer_trace::time(crate::producer_trace::Kind::Mesh);
         if x == 0 && self.empty_draw(list) {
             return;
         }
@@ -7420,7 +7727,27 @@ impl State {
         };
         #[cfg(feature = "diagnostics")]
         self.trace("mesh", x, 0);
-        if jaxe_shader::emit::emulate_mesh() {
+        // The targeted trial mixes native and compute pipelines on one device.
+        // Resolve once before choosing a path so a pending PSO cannot race the choice.
+        let targeted = crate::pipeline::host::waxman::compute_candidate(self.pipeline as This)
+            && !crate::pipeline::is_skipped(self.pipeline as This);
+        let as_compute = if targeted {
+            let Some(p) = crate::pipeline::host_pipeline(self.pipeline as This) else {
+                self.reflection = None;
+                if crate::perf_flags::stage_barriers() {
+                    list.stages.shader(false);
+                }
+                self.queried(list, false);
+                lost_draw(self.pipeline, crate::pipeline::missing_cause(self.pipeline as This));
+                #[cfg(feature = "diagnostics")]
+                dropped(self.pipeline);
+                return;
+            };
+            p.mesh_emu.is_some()
+        } else {
+            jaxe_shader::emit::emulate_mesh() || self.mesh_runs_as_compute()
+        };
+        if as_compute {
             // This branch bypasses prepare_for, including its draw boundary.
             self.reflection = None;
             if crate::perf_flags::stage_barriers() {
@@ -7448,18 +7775,20 @@ impl State {
             }
             return;
         }
-        let ready = self.prepare_for(list, false, Some(crate::barriers::MeshCall::Direct));
+        let mut pending = None;
+        let ready = self.prepare_for(list, false, Some((crate::barriers::MeshCall::Direct, &mut pending)));
+        let ordered = matches!(ready, Ok(true));
         let ran = ready.is_ok()
             && if crate::host::draw_fast() {
                 list.note_gpu_work();
-                self.record_mesh(list, x, || {
+                self.record_mesh(list, x, ordered, pending, || {
                     // SAFETY: an open `ID3D12GraphicsCommandList7` (inherits List6) with everything set.
                     unsafe { list.list7.DispatchMesh(x, 1, 1) };
                 });
                 true
             } else if let Ok(l6) = list.list.cast::<ID3D12GraphicsCommandList6>() {
                 list.note_gpu_work();
-                self.record_mesh(list, x, || {
+                self.record_mesh(list, x, ordered, pending, || {
                     // SAFETY: an open list with everything set.
                     unsafe { l6.DispatchMesh(x, 1, 1) };
                 });
@@ -7479,18 +7808,38 @@ impl State {
 
     /// Records diagnostics hooks and counters around a mesh dispatch call.
     #[cfg_attr(not(feature = "diagnostics"), allow(unused_variables))]
-    fn record_mesh(&mut self, list: &HostList, x: u32, emit: impl FnOnce()) {
+    fn record_mesh(
+        &mut self,
+        list: &HostList,
+        x: u32,
+        ordered: bool,
+        pending: Option<crate::host::intel::PendingMesh>,
+        emit: impl FnOnce(),
+    ) {
+        let marker = || {
+            #[cfg(feature = "diagnostics")]
+            let mut text = self.op_text(format!("mesh {x}"), false);
+            #[cfg(not(feature = "diagnostics"))]
+            let mut text = self.program_text("mesh");
+            if ordered {
+                text.push_str(" mesh_barrier=1");
+            }
+            text
+        };
         #[cfg(feature = "diagnostics")]
-        list.note_op(|| self.op_text(format!("mesh {x}"), false));
+        list.note_op(marker);
         #[cfg(not(feature = "diagnostics"))]
-        list.note_program(|| self.program_text("mesh"));
+        list.note_program(marker);
         #[cfg(feature = "diagnostics")]
         self.draw_bytes(list, None);
         #[cfg(feature = "diagnostics")]
         let cells = self.cells_before(list);
         #[cfg(feature = "diagnostics")]
         let recorded = self.record_before(list, false, || format!("mesh {x}"));
-        emit();
+        {
+            let _scope = pending.map(|mesh| mesh.begin(list));
+            emit();
+        }
         #[cfg(feature = "diagnostics")]
         crate::passrec::after(list, recorded);
         #[cfg(feature = "diagnostics")]
@@ -9506,6 +9855,8 @@ impl State {
         first: u32,
         first_instance: u32,
     ) {
+        #[cfg(feature = "bench")]
+        let _producer = crate::producer_trace::time(crate::producer_trace::Kind::Draw);
         if (vertices == 0 || instances == 0) && self.empty_draw(list) {
             return;
         }
@@ -9715,6 +10066,8 @@ impl State {
         base: i32,
         first_instance: u32,
     ) {
+        #[cfg(feature = "bench")]
+        let _producer = crate::producer_trace::time(crate::producer_trace::Kind::Draw);
         if (indices == 0 || instances == 0) && self.empty_draw(list) {
             return;
         }
@@ -9792,6 +10145,7 @@ impl State {
         arguments: u64,
         count: Option<u64>,
     ) -> Result<(), &'static str> {
+        let fog = self.pending_fog();
         if crate::perf_flags::stage_barriers() {
             list.stages.shader(kind == 2);
         }
@@ -9830,6 +10184,21 @@ impl State {
             );
             return Err("no host pipeline");
         };
+        if kind == DISPATCH && p.compute
+            && let Some(stage) = p.stages.first()
+            && let Some(why) = crate::lighting::prune(&stage.shader.hash, max == 0, || {
+                !crate::rt::armed() && (stage.heap_structures || stage.root_srvs.iter()
+                    .any(|&(slot, _)| jaxe_shader::emit::sites::is_rtas_slot(slot)))
+            })
+        {
+            if why == crate::lighting::Prune::Unbound {
+                // Preserve the same bind failure and diagnostics as the late path.
+                crate::lighting::dispatch(list, &stage.shader, false);
+                crate::pipeline::attribute(source_pipeline, Miss::Bind);
+                return Err("compute bind failed");
+            }
+            return Ok(());
+        }
         // Indirect rectangles (the title's tiled lighting, 256
         // indirect draws a frame, makes their corners from the vertex
         // number) are completed by the pipeline's geometry stage: the
@@ -9965,12 +10334,26 @@ impl State {
             // it is executed (its barrier to execute-indirect after the
             // write, passed through, or its wait for the writer's value: a
             // barrier at the start of the host list after it, `crate::list`
-            // `cut`). Only split dispatches and explicitly guarded mesh
-            // draws use scratch. Single-record validation skips the budget.
+            // `cut`). Split work, guarded RT and guarded mesh draws use scratch.
+            use jaxe_shader::emit::rdna4;
             let mut mesh_check = None;
+            let mut rt_checked = false;
             let bounded = if parts.is_some() {
                 crate::indirect::bound_split(list, (&args.buffer, offset))
                     .map(|(scratch, at)| (Cow::Owned(scratch), at))
+            } else if kind == DISPATCH && max != 0 && rdna4::enabled(rdna4::DISPATCH)
+                && let Some(stage) = p.stages.first()
+                && crate::indirect::guard_rt(&stage.shader.hash, stage.heap_structures || stage.plan.structures)
+            {
+                let count = counter.as_ref().map(|(s, at)| (&s.buffer, s.offset(*at)));
+                let checked = crate::indirect::bound_rt(list, (&args.buffer, offset), stride, max, count);
+                rt_checked = checked.is_some();
+                if rt_checked {
+                    static FIRST: std::sync::Once = std::sync::Once::new();
+                    FIRST.call_once(|| tracing::info!(hash = %stage.shader.hash, stride, max,
+                        "RDNA4: recorded indirect RT argument guard"));
+                }
+                checked.map(|(scratch, at)| (Cow::Owned(scratch), at))
             } else if kind == MESH
                 && max != 0
                 && crate::indirect::mesh_guard_enabled()
@@ -10041,7 +10424,7 @@ impl State {
             // Diagnostics: whether a record executed as made by its count's
             // bound asks more than the host runs.
             #[cfg(feature = "diagnostics")]
-            let checked = exempt.is_some() && {
+            let checked = !rt_checked && exempt.is_some() && {
                 let tag = p
                     .stages
                     .first()
@@ -10051,7 +10434,7 @@ impl State {
             #[cfg(not(feature = "diagnostics"))]
             let checked = false;
             // (A clamp or a check bound its own compute pipeline and root.)
-            if parts.is_some() || mesh_check.is_some() || checked {
+            if parts.is_some() || mesh_check.is_some() || rt_checked || checked {
                 self.host_pipeline = 0;
                 self.host_depth_bias = None;
                 self.host_roots[1] = 0;
@@ -10061,12 +10444,13 @@ impl State {
             (bounded, at, mesh_check)
         };
         let bounded: &ID3D12Resource = &reads_from;
+        let mut pending = None;
         let ready = match kind {
             DRAW | INDEXED => self.prepare_for(list, kind == INDEXED, None),
             MESH => self.prepare_for(
                 list,
                 false,
-                Some(crate::barriers::MeshCall::indirect(stride, max, counter.is_some())),
+                Some((crate::barriers::MeshCall::indirect(stride, max, counter.is_some()), &mut pending)),
             ),
             DISPATCH if self.bind(list, p, true) => Ok(false),
             DISPATCH => Err(Miss::Bind),
@@ -10319,6 +10703,17 @@ impl State {
             list.note_program(label);
         };
         let probe = if kind == DISPATCH {
+            // These temporal passes share a packed tile list and sun mask.
+            // Order compute UAV accesses separately from the indirect
+            // argument guard to prevent one-frame shadow flashes.
+            static SUN_ORDER: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| {
+                std::env::var("JAXE_SUN_UAV_ORDER").as_deref() != Ok("0")
+            });
+            if *SUN_ORDER && p.stages.first().is_some_and(|s| {
+                temporal_sun_order(&s.shader.hash, max, counter.is_some())
+            }) {
+                crate::barriers::compute_uav_wait(list);
+            }
             let irradiance = if (crate::lighting_probe::trace::enabled()
                 || crate::lighting_probe::guard::enabled()) && len >= 12
                 && p.stages.first().is_some_and(|s| s.shader.hash == "f607780aa8e502d0")
@@ -10373,6 +10768,7 @@ impl State {
                 self.sent.forget(true, *param);
             } else {
                 note_indirect(None, at);
+                let _scope = pending.map(|mesh| mesh.begin(list));
                 list.list.ExecuteIndirect(
                     signature,
                     max,
@@ -10384,6 +10780,9 @@ impl State {
             }
         };
         if kind == DISPATCH {
+            if let Some(prior) = fog && max == 1 && count.is_none() && stride == 12 {
+                self.smooth_fog(list, p, prior);
+            }
             self.phone_light(list, p);
             note_rt_source(p, "indirect");
             crate::lighting::after_dispatch(list, p);
@@ -11163,9 +11562,12 @@ fn describe(view: Option<&View>) -> String {
             r[11],
             u64::from(d[10]) | u64::from(d[11]) << 32
         ),
-        // The first four values, as a colour rectangle's constants are.
+        // The first four values, as a colour rectangle's constants are. Not
+        // from a buffer the GPU owns: title memory has old bytes there.
         Some(View::Constant(address, size))
-            if *size >= 16 && crate::texture::committed(*address as *const u8, 16) =>
+            if *size >= 16
+                && crate::texture::committed(*address as *const u8, 16)
+                && !crate::regions::touches_taken(*address as usize, 16) =>
         {
             // Read through the kernel, not in place.
             let mut bytes = [0u8; 16];
@@ -11177,6 +11579,24 @@ fn describe(view: Option<&View>) -> String {
         }
         Some(v) => format!("{v:?}").chars().take(60).collect(),
     }
+}
+
+#[cfg(all(test, feature = "diagnostics"))]
+#[test]
+fn a_constant_preview_leaves_out_memory_the_gpu_owns() {
+    let values: Box<[f32; 8]> = Box::new(std::array::from_fn(|i| i as f32 + 0.5));
+    let at = values.as_ptr() as u64;
+    let shown = |first: u64| {
+        let text = describe(Some(&View::Constant(at + 4 * first, 16)));
+        assert!(text.starts_with("Constant("), "{text}");
+        text.contains('[')
+    };
+    // The GPU owns the last four values.
+    assert!(crate::regions::take(at as usize + 16, 16));
+    let seen = [0, 1, 3, 4].map(shown);
+    assert!(crate::regions::untake(at as usize + 16));
+    assert_eq!(seen, [true, false, false, false]);
+    assert_eq!([0, 1, 3, 4].map(shown), [true; 4]);
 }
 
 /// The console's own primitive topologies.
@@ -11243,7 +11663,9 @@ pub(crate) fn scissors(list: &HostList, rects: &[RECT]) {
 
 pub(crate) fn blend_factor(list: &HostList, factor: Option<&[f32; 4]>) {
     // SAFETY: an open list.
-    unsafe { list.list.OMSetBlendFactor(factor) };
+    // A null reset can reach the driver unchanged. Supply D3D12's default
+    // explicitly while keeping the caller's optional state for replay.
+    unsafe { list.list.OMSetBlendFactor(Some(factor.unwrap_or(&[1.; 4]))) };
 }
 
 pub(crate) fn stencil_ref(list: &HostList, reference: u32) {
@@ -11294,6 +11716,24 @@ fn indirect_counts_preserve_all_three_dimensions() {
         [1024, 17, 1]
     );
     assert_eq!(decode_group_counts([255; 12]), [u32::MAX; 3]);
+}
+
+fn temporal_sun_order(hash: &str, max: u32, counted: bool) -> bool {
+    // RTShadowTrace32TemporalHQ, half and eighth rate respectively.
+    max == 1 && !counted && matches!(hash, "ffd9788ba9fec033" | "7ec122fc9eedf367")
+}
+
+#[test]
+fn temporal_sun_order_only_selects_single_half_and_eighth_rate_dispatches() {
+    for hash in ["ffd9788ba9fec033", "7ec122fc9eedf367"] {
+        assert!(temporal_sun_order(hash, 1, false));
+        assert!(!temporal_sun_order(hash, 0, false));
+        assert!(!temporal_sun_order(hash, 2, false));
+        assert!(!temporal_sun_order(hash, 1, true));
+    }
+    assert!(!temporal_sun_order("693d1d787d4a22eb", 1, false)); // quarter rate
+    assert!(!temporal_sun_order("191ecaed66eea3b1", 1, false)); // cascades
+    assert!(!temporal_sun_order("7ec122fc9eedf366", 1, false));
 }
 
 fn window_mask(stage: &str, hash: &str) -> bool {

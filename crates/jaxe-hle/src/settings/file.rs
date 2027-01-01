@@ -174,6 +174,7 @@ fn localize_start_reason(why: &str) -> &str {
         }
         "the ultrawide output takes its size once, at start" => "setting.start_reason.ultrawide",
         "reflection settings are applied at startup" => "setting.start_reason.reflections",
+        "fog grid size is selected at startup" => "setting.start_reason.fog_grid",
         _ => return why,
     };
     jaxe_core::i18n::text(key)
@@ -186,8 +187,8 @@ pub(super) fn default_text() -> String {
         "; The compatibility layer's settings for this title: the title's graphics settings, which the
 ; console build has no menu for, and the layer's own options.
 ;
-; `default` leaves the title's own value (the layer's, for one of the layer's options): with every key at
-; default this file changes nothing. The menu over the game (F10) shows the same options and writes
+; `default` uses the normal Jaxe setting, including 75% fog resolution.
+; The menu over the game (F10) shows the same options and writes
 ; each change here at once, keeping these comments. An environment variable that sets the same thing
 ; (each option's comment names it) wins over this file. Unknown keys and values not listed are
 ; reported in the log and ignored.

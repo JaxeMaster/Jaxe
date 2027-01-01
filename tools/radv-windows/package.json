@@ -1,0 +1,18 @@
+{
+  "bin/radv/amdxc64.dll": "b3b6d03ec3e9171f5fae5484076915906a33003f6c7817bdc78d0b69c27aacf9",
+  "bin/radv/d3d12.dll": "c53ef84c0948df474b71c50c70dfd3e885101af3a5582c276a48e181e760c90b",
+  "bin/radv/d3d12core.dll": "9718e470804f3f1bd78fa2cb6af8dbecbb1b2184d2becab35b513723be8a5340",
+  "bin/radv/dxgi.dll": "eeada6e931a810333c8888dc7eea7195c7ed735ec8f7cebbbbb9ff6eac26e401",
+  "bin/radv/vulkan-1.dll": "1435f3a32e35b8d2c679149607af2a10cfbe3dc55e7c66f4d3a4383e464b1f69",
+  "bin/radv/vulkan_radeon.dll": "d6e7144fb582663305150f93ffd6467a7a283620ada152ed133520bebfb8fb67",
+  "bin/radv/z-1.dll": "03aa5175fa45b4663b6cb1f00946d8214b8f0726a1d48b9126cfe4c10f5d1f1c",
+  "licenses/radv/BUILD.txt": "22de825ded4b4922f54c65b2cab6908bc84a44fced4f9e732084ffe3baa5b166",
+  "licenses/radv/DirectX-Headers.txt": "fd532481d828e13a0b13ccb598e02338a3617740675a862ee6bdc1541b68e93d",
+  "licenses/radv/DXVK.txt": "a5cb1a6ded7d2d7e92d550ba28edd21be2d1d4044662b399887351023e30ce64",
+  "licenses/radv/Mesa.txt": "7814cf16919aa03e286afb3b0ad06ea8543e388c51d4999633ca6c7f6162e05b",
+  "licenses/radv/vkd3d-proton-AUTHORS.txt": "825ecce7c240aa4824cd80f27640cba19c74f7187b1ecdf8c1a2645ddb4d30c3",
+  "licenses/radv/vkd3d-proton-COPYING.txt": "f51ad4bf5a3bd2b5f383fe28150b23d01e6f5d7b620b194150e7c6a620c43c1f",
+  "licenses/radv/vkd3d-proton-LICENSE.txt": "dc626520dcd53a22f727af3ee42c770e56c97a64fe3adb063799d8ab032fe551",
+  "licenses/radv/zlib.txt": "845efc77857d485d91fb3e0b884aaa929368c717ae8186b66fe1ed2495753243",
+  "radv-sources.zip": "aedb972ec0acc122fa013ffa745a2db9a1e5dd5b12abcf455dfaca976920ab86"
+}

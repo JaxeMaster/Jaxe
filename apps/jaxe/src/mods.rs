@@ -42,6 +42,36 @@ fn load_library(_path: &Path) -> Result<(), u32> {
     Err(0)
 }
 
+/// The RADV executable imports system XInput at startup. Load the launcher's
+/// verified proxy by its full path so VISE finds its core, plugins, and
+/// settings beside the proxy in bin. Keep the module loaded for the session.
+pub fn load_radv_vise() {
+    let Ok(exe) = std::env::current_exe() else {
+        tracing::warn!("Cannot locate the RADV executable, skipping VISE");
+        return;
+    };
+    let Some(proxy) = radv_vise_proxy(&exe) else {
+        tracing::warn!("Expected bin/radv without its own XInput loader, skipping shared VISE");
+        return;
+    };
+    match load_library(&proxy) {
+        Ok(()) => tracing::info!("RADV loaded the shared VISE proxy from bin"),
+        Err(code) => tracing::warn!(error = code, "RADV could not load the shared VISE proxy"),
+    }
+}
+
+fn radv_vise_proxy(exe: &Path) -> Option<PathBuf> {
+    let dir = exe.parent()?;
+    let bin = dir.parent()?;
+    if !dir.file_name()?.eq_ignore_ascii_case("radv")
+        || !bin.file_name()?.eq_ignore_ascii_case("bin")
+        || dir.join("xinput1_4.dll").try_exists().ok()?
+    {
+        return None;
+    }
+    Some(bin.join("xinput1_4.dll"))
+}
+
 fn find_mfg_dll() -> Option<PathBuf> {
     if let Some(explicit) = std::env::var_os("JAXE_MFG_UNLOCKER_DLL")
         .filter(|v| !v.is_empty())
@@ -243,6 +273,22 @@ fn load_ordered(files: &[PathBuf], text: &str, mut load: impl FnMut(&std::path::
             }
         }
     }
+}
+
+#[test]
+fn radv_vise_uses_bin_and_leaves_an_existing_driver_loader_alone() {
+    let root = std::env::temp_dir().join(format!("jaxe-vise-{}", std::process::id()));
+    let bin = root.join("bin");
+    let radv = bin.join("RADV");
+    std::fs::create_dir(&root).unwrap();
+    std::fs::create_dir_all(&radv).unwrap();
+    let exe = radv.join("jaxe.exe");
+    assert_eq!(radv_vise_proxy(&exe), Some(bin.join("xinput1_4.dll")));
+    assert_eq!(radv_vise_proxy(&bin.join("jaxe.exe")), None);
+    assert_eq!(radv_vise_proxy(&root.join("radv/jaxe.exe")), None);
+    std::fs::write(radv.join("xinput1_4.dll"), b"other loader").unwrap();
+    assert_eq!(radv_vise_proxy(&exe), None);
+    std::fs::remove_dir_all(root).unwrap();
 }
 
 #[test]

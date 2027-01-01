@@ -180,6 +180,18 @@ pub fn full_size_reflections_enabled() -> bool {
     FULL_SIZE_REFLECTIONS.load(std::sync::atomic::Ordering::Acquire)
 }
 
+// Like the shadow atlas below, fix this before cache lookup and translation.
+static SUN_TILE_PACK: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+
+/// Select Radeon sun shadow flag packing once at adapter initialization.
+pub fn set_sun_tile_pack(enabled: bool) {
+    assert_eq!(*SUN_TILE_PACK.get_or_init(|| enabled), enabled);
+}
+
+pub(crate) fn sun_tile_pack_enabled() -> bool {
+    SUN_TILE_PACK.get().copied().unwrap_or(false) && crate::emit::host_is_amd_vendor()
+}
+
 // Selected once by the replacement loader before translation starts. The original
 // RX 6000 set expects the packed class byte from both screen-space tracers.
 static LIT_SHADOW_ATLAS: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
@@ -907,4 +919,17 @@ pub mod heathaze {
             assert_eq!(patch(&code, HwStage::Vs, false), None);
         }
     }
+}
+
+
+/// Configured from the active adapter before translation. Offline and Auto
+/// translations retain the shared rules even with a stale launcher setting.
+static NVIDIA_4GB: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn set_nvidia_4gb(active: bool) {
+    NVIDIA_4GB.store(active, std::sync::atomic::Ordering::Release);
+}
+
+pub fn nvidia_4gb() -> bool {
+    NVIDIA_4GB.load(std::sync::atomic::Ordering::Acquire)
 }

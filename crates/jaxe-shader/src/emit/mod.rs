@@ -103,7 +103,7 @@ pub use by_hash::gather_opt::{passes as rx6000_gather_passes, set_rx6000_gather_
 pub use by_hash::glass_opt::passes as rx6000_glass_passes;
 pub use by_hash::quad_edges::selected as rx6000_quad_edges;
 pub use by_hash::{
-    amd_lod_fix, code_key, fog_coordinate, rdna3_lod_trial, rules_for, set_host_rdna3,
+    amd_lod_fix, code_key, fog_coordinate, mesh_compute_enabled, rdna3_lod_trial, rules_for, set_host_rdna3,
 };
 mod container;
 mod counted;
@@ -119,9 +119,12 @@ pub mod optics;
 mod made;
 mod own_bits;
 mod probe;
+pub mod rdna4;
 mod rect;
 mod relay;
 mod sampler;
+mod sampler_feedback;
+pub use sampler_feedback::{SamplerFeedback, translate_with_mip_counters, translate_with_sampler_feedback};
 mod shader;
 pub mod sites;
 
@@ -136,6 +139,19 @@ const NO_BARY: u8 = 4;
 const EXACT: u8 = 8;
 const PIXEL_GUARD: u8 = 16;
 const NO_RT: u8 = 32;
+// The shader cache packs this mask into seven bits. The top bit here
+// distinguishes the capability-selected mesh path from both Radeon paths.
+const LEGACY_MESH: u8 = 64;
+
+pub fn set_legacy_gpu(mesh: bool, native_bary: bool, wave64_only: bool, rt: bool) {
+    let mut bits = if mesh { LEGACY_MESH | PIXEL_GUARD } else { 0 };
+    if mesh && wave64_only { bits |= POLARIS; }
+    if mesh && !native_bary { bits |= NO_BARY | EXACT; }
+    if !rt { bits |= NO_RT; }
+    COMPAT.store(bits, std::sync::atomic::Ordering::Release);
+}
+
+pub fn legacy_gpu() -> bool { compatibility() & LEGACY_MESH != 0 || compatibility() == NO_RT }
 
 pub fn set_polaris() {
     COMPAT.store(POLARIS | NO_BARY | NO_RT, std::sync::atomic::Ordering::Release);
@@ -178,7 +194,36 @@ pub fn shader_work() -> bool {
 pub fn compatibility() -> u8 { COMPAT.load(std::sync::atomic::Ordering::Acquire) }
 pub fn polaris() -> bool { compatibility() & POLARIS != 0 }
 pub fn rdna1() -> bool { compatibility() & RDNA1 != 0 }
-pub fn emulate_mesh() -> bool { compatibility() != 0 }
+pub fn emulate_mesh() -> bool { compatibility() & (POLARIS | RDNA1 | LEGACY_MESH) != 0 }
+
+thread_local! {
+    static WAXMAN: std::cell::Cell<Option<Waxman>> = const { std::cell::Cell::new(None) };
+}
+
+/// Pipeline-local translations. Never publish either variant to the shared shader cache.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Waxman {
+    Depth,
+    Compute,
+}
+
+/// Only the exact native pair can be translated with these overrides.
+/// The caller checks both hashes, replacements and the graphics state.
+pub fn translate_waxman(container: &[u8], variant: Waxman) -> Result<HostShader, ShaderError> {
+    let expected = match variant {
+        Waxman::Depth => 0xa565_0efa_ef27_41c6,
+        Waxman::Compute => 0x4e12_d1e7_c112_dfc2,
+    };
+    if !rdna3_lod_trial() || emulate_mesh() || by_hash::hash(&Container::parse(container)?) != expected {
+        return Err(ShaderError::Unsupported { offset: 0, what: "not a Waxman trial program" });
+    }
+    struct Reset(Option<Waxman>);
+    impl Drop for Reset {
+        fn drop(&mut self) { WAXMAN.set(self.0); }
+    }
+    let _reset = Reset(WAXMAN.replace(Some(variant)));
+    translate(container)
+}
 pub fn ray_misses() -> bool { compatibility() & NO_RT != 0 }
 pub fn triangle_weights() -> bool { compatibility() & EXACT != 0 }
 fn approximate_bary() -> bool { compatibility() & (NO_BARY | EXACT) == NO_BARY }
@@ -253,20 +298,27 @@ pub fn loop_report() -> bool {
     })
 }
 
-/// Whether this process runs under Wine (ntdll exports `wine_get_version`), as the upstream GPU module's
-/// `host::on_wine` tells: the default of the translator switches measured on Windows only.
-fn on_wine() -> bool {
-    static WINE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *WINE.get_or_init(|| {
+/// Whether D3D12 here is vkd3d-proton, not Microsoft's runtime on the card maker's own Windows driver: always
+/// under Wine (ntdll exports `wine_get_version`), and on Windows when its `d3d12.dll` lies beside the executable
+/// (RADV on Windows). Its `d3d12.dll` lacks the layered-device exports every Microsoft one has. The default of
+/// the translator switches and workarounds measured on the Windows drivers only.
+pub fn on_vkd3d() -> bool {
+    static VKD3D: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *VKD3D.get_or_init(|| {
         #[cfg(windows)]
         {
             use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleA, GetProcAddress};
-            // SAFETY: plain lookups in ntdll, always loaded.
-            unsafe {
-                let ntdll = GetModuleHandleA(c"ntdll.dll".as_ptr().cast());
-                !ntdll.is_null()
-                    && GetProcAddress(ntdll, c"wine_get_version".as_ptr().cast()).is_some()
-            }
+            let exports = |module: &std::ffi::CStr, name: &std::ffi::CStr| {
+                // SAFETY: lookups by NUL-terminated names; the module stays loaded, as nothing here frees it.
+                unsafe {
+                    let m = GetModuleHandleA(module.as_ptr().cast());
+                    (!m.is_null()).then(|| GetProcAddress(m, name.as_ptr().cast()).is_some())
+                }
+            };
+            is_vkd3d(
+                exports(c"ntdll.dll", c"wine_get_version") == Some(true),
+                exports(c"d3d12.dll", c"D3D12CoreCreateLayeredDevice"),
+            )
         }
         #[cfg(not(windows))]
         {
@@ -275,14 +327,34 @@ fn on_wine() -> bool {
     })
 }
 
-/// A translator switch that is on by default on Windows and off under Wine (vkd3d-proton):
+/// `layered`: whether the loaded `d3d12.dll` has Microsoft's layered-device exports; `None` with none loaded.
+fn is_vkd3d(wine: bool, layered: Option<bool>) -> bool {
+    wine || layered == Some(false)
+}
+
+#[test]
+fn vkd3d_is_told_from_microsofts_runtime() {
+    assert!(is_vkd3d(true, None));
+    assert!(is_vkd3d(false, Some(false)));
+    assert!(!is_vkd3d(false, Some(true)));
+    assert!(!is_vkd3d(false, None));
+}
+
+/// A translator switch that is on by default on the Windows drivers and off on vkd3d-proton:
 /// `1` turns it on, `0` off, anything else (or unset) leaves the default.
 fn windows_switch(name: &str) -> bool {
     match std::env::var(name).ok().as_deref().map(str::trim) {
         Some("1") => true,
         Some("0") => false,
-        _ => !on_wine(),
+        _ => !on_vkd3d(),
     }
+}
+
+static RX6000_COMPUTE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Set after the DXGI adapter check. Never change descriptor or pixel guards.
+pub fn set_rx6000_compute(on: bool) {
+    RX6000_COMPUTE.store(on, std::sync::atomic::Ordering::Relaxed);
 }
 
 /// `JAXE_UNIFORM_LOADS`: in a compute program, each 32-bit element a buffer or texture read
@@ -292,11 +364,14 @@ fn windows_switch(name: &str) -> bool {
 /// 7 -> 8 waves). Exact: a place is taken as uniform only where the module proves it (the
 /// lanes that run the read together read the same bytes). On by default on Windows (measured
 /// on an RX 7900 XT), off under Wine; `0` / `1` say otherwise. Part of the translation: the
-/// shader cache keys on it ([`crate::SWITCHES`]). From upstream v2026.12.10.1 (ported from
+/// shader cache keys on it ([`crate::SWITCHES`]). A validated RX 6000 profile
+/// skips this pass with the pixel guard active unless explicitly overridden.
+/// From upstream v2026.12.10.1 (ported from
 /// cool_fox 1e316adbe).
 pub fn uniform_loads() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| windows_switch("JAXE_UNIFORM_LOADS"))
+        && !(RX6000_COMPUTE.load(std::sync::atomic::Ordering::Relaxed) && guard_pixel_lanes())
 }
 
 /// Whether the clean-up ([`bitcode::opt::NEW`]) moves what does not change in this program's
@@ -1448,7 +1523,7 @@ pub fn kills_go_on_key() -> Option<String> {
 /// The device losses it avoids were AMD's Windows driver's (`amdxc64`); under Wine the
 /// programs go to vkd3d-proton and RADV/ACO, which run the first form.
 fn live_quads_host() -> bool {
-    lower::host_is_amd_vendor() && !on_wine()
+    lower::host_is_amd_vendor() && !on_vkd3d()
 }
 
 fn translate_built(
@@ -1464,6 +1539,9 @@ fn translate_built(
     let hash = by_hash::hash(c);
     let host = live_quads_host();
     let mode = kills_go_on();
+    if WAXMAN.get() == Some(Waxman::Depth) {
+        return lower::with_kills_going_on(|| translate_structured(c, native, p));
+    }
     let guarded_kills = if guard_pixel_lanes() { live_kills(p) } else { 0 };
     if guarded_kills != 0 {
         // Keep quad neighbors for the texture derivatives after both cuts.
@@ -2090,6 +2168,12 @@ fn emit_for_binding(
     let pixel = native.stage == HwStage::Ps;
     let mut inputs = sig(FourCC::ISG1)?;
     let mut outputs = sig(FourCC::OSG1)?;
+    if WAXMAN.get() == Some(Waxman::Depth) {
+        outputs.push(container::SigElement {
+            name: "SV_Depth".into(), index: 0, kind: 17, comp: 9, interp: 0,
+            row: None, col: 0, cols: 1, usage: 1, half: false,
+        });
+    }
     // Interpolation as the console container's PSV0 declares it, falling back
     // to DXC's defaults when no PSV0 is present; pixel inputs that are read
     // also get the mode their barycentrics say.
@@ -2168,7 +2252,14 @@ fn emit_for_binding(
         prims,
         unused_texcoords,
         mesh_stride,
+        // A Radeon card samples by the view's own kind, as the console does, and reads these
+        // right as 2D arrays. Direct3D leaves that undefined: WARP reads other texels.
+        cube_arrays: match c.part(FourCC::PSV0) {
+            Some(psv) if !host_is_amd_vendor() => cube_arrays(psv.data),
+            _ => Vec::new(),
+        },
     };
+    sampler_feedback::emitted(false);
     let l = lower::with_idle_lds_reads(by_hash::idle_lds_reads(c), || {
         if relay_b {
             lower::lower_for_binding(&parts, true)
@@ -2206,6 +2297,73 @@ fn emit_for_binding(
         mesh_emu: l.mesh_emu,
     };
     Ok((shader, wave_size))
+}
+
+/// The registers of the textures a container declares as arrays of cubes, from its `PSV0` part:
+/// the runtime info's size and the info, the resource count, the record size, the records (type,
+/// space, first and last register, kind, flags). The console's image instructions have one
+/// dimension for these and for 2D arrays, so only the declaration tells which one is read.
+fn cube_arrays(psv: &[u8]) -> Vec<u32> {
+    const SRV_TYPED: u32 = 3;
+    const TEXTURE_CUBE_ARRAY: u32 = 9;
+    let word = |at: usize| crate::dxbc::u32_at(psv, at).unwrap_or(0);
+    let at = 4 + word(0) as usize;
+    let (count, size) = (word(at) as usize, word(at + 4) as usize);
+    if size < 24 {
+        return Vec::new();
+    }
+    let records = (0..count)
+        .map(|k| at + 8 + k * size)
+        .take_while(|r| r + 24 <= psv.len())
+        .filter(|r| word(*r) == SRV_TYPED);
+    let mut cubes: std::collections::BTreeSet<_> = records
+        .clone()
+        .filter(|r| word(r + 16) == TEXTURE_CUBE_ARRAY)
+        .map(|r| word(r + 8))
+        .collect();
+    if cubes.is_empty() {
+        return Vec::new();
+    }
+
+    // UsedResource has no register space. Keep the existing 2D interpretation
+    // when another typed SRV covers the same register in a different space.
+    for r in records.filter(|r| word(r + 16) != TEXTURE_CUBE_ARRAY) {
+        let (first, last) = (word(r + 8), word(r + 12));
+        if first <= last {
+            while let Some(&slot) = cubes.range(first..=last).next() {
+                cubes.remove(&slot);
+            }
+        }
+    }
+    cubes.into_iter().collect()
+}
+
+#[cfg(test)]
+#[test]
+fn a_container_says_which_textures_are_arrays_of_cubes() {
+    // No runtime info; a 2D array, an array of cubes and a constant buffer.
+    let words = [0u32, 3, 24, 3, 1, 324, 324, 7, 0, 3, 1, 325, 325, 9, 0, 2, 0, 9, 9, 13, 0];
+    let psv: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
+    assert_eq!(cube_arrays(&psv), [325]);
+    // A part cut short names what is whole.
+    for end in 0..psv.len() {
+        assert_eq!(cube_arrays(&psv[..end]).len(), usize::from(end >= 60));
+    }
+}
+
+#[test]
+fn cube_array_does_not_override_a_2d_array_in_another_register_space() {
+    // The used-resource table keeps the register number but loses the space.
+    // t4 is ambiguous, t5 is a cube array even though u5 is a 2D array.
+    let words = [
+        0u32, 4, 24,
+        3, 1, 4, 4, 9, 0,
+        3, 1, 5, 5, 9, 0,
+        3, 0, 3, 4, 7, 0,
+        6, 0, 5, 5, 7, 0,
+    ];
+    let psv: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
+    assert_eq!(cube_arrays(&psv), [5]);
 }
 
 /// Per-element interpolation modes from a console container's `PSV0` part,

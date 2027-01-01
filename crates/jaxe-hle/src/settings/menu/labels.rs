@@ -33,6 +33,7 @@ impl Browser {
     }
 
     pub fn open(settings: &Path) -> io::Result<Self> {
+        let settings = crate::modules::xgamesave::sessions::settings(settings);
         let path = settings.with_file_name("slot-labels.ini");
         let labels = Self::read_labels(&path)?;
         let slots = slots::list(&settings.with_file_name("saves"))?;

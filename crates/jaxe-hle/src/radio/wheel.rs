@@ -1,9 +1,8 @@
 //! Extend the completed wheel while the manager is still in its loader.
 //! No copying of live station objects, locks, show lists or allocation state.
 //! The normal clear pass destroys the new stations with the same allocator.
-use super::{MAX_STATIONS, logos, select};
+use super::{SCAN_EMPTY, STATION, logos, select};
 use jaxe_game::hooks::Radio;
-use std::ffi::CString;
 use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock};
 
@@ -42,7 +41,6 @@ struct Text {
 
 struct Label {
     id: u32,
-    name: CString,
     text: OnceLock<Text>,
     object: AtomicUsize,
 }
@@ -52,7 +50,7 @@ struct Game {
     release: unsafe extern "system" fn(usize),
     construct: unsafe extern "system" fn(usize, usize) -> usize,
     prepare: unsafe extern "system" fn(usize),
-    labels: Vec<Label>,
+    label: Label,
     template: AtomicU32,
     owner: AtomicUsize,
     saved: Mutex<Option<Saved>>,
@@ -63,7 +61,7 @@ struct Saved {
     // These are borrowed by the game only until clear. Keep the table and
     // settings at stable addresses independent of the station allocations.
     table: Box<[Entry]>,
-    assets: Vec<Box<[u64]>>,
+    _settings: Box<[u64]>,
 }
 
 static GAME: OnceLock<Game> = OnceLock::new();
@@ -73,18 +71,18 @@ static CLEAR: AtomicUsize = AtomicUsize::new(0);
 static UPDATE: AtomicUsize = AtomicUsize::new(0);
 static DICTIONARY: AtomicUsize = AtomicUsize::new(0);
 
-fn station_id(name: &str) -> u32 {
-    // Stable across station reordering. Private namespace separate from the
+fn station_id() -> u32 {
+    // Keep a private namespace separate from the
     // community plugin. Refuse collisions before changing any manager state.
     b"jaxe.local/"
         .iter()
-        .chain(name.as_bytes())
+        .chain(STATION.as_bytes())
         .fold(2166136261, |h, b| {
             (h ^ u32::from(*b)).wrapping_mul(16777619)
         })
 }
 
-pub(super) unsafe fn install(layout: Radio, base: usize, size: usize, names: &[String]) -> bool {
+pub(super) unsafe fn install(layout: Radio, base: usize, size: usize) -> bool {
     let sites = [
         (
             layout.open_pack,
@@ -100,7 +98,7 @@ pub(super) unsafe fn install(layout: Radio, base: usize, size: usize, names: &[S
         (layout.update, update as *const () as usize, &UPDATE),
         (layout.load, load as *const () as usize, &LOAD),
     ];
-    if GAME.get().is_some() || names.is_empty() || names.len() > MAX_STATIONS {
+    if GAME.get().is_some() {
         return false;
     }
     for f in sites.iter().map(|s| s.0).chain([
@@ -116,20 +114,12 @@ pub(super) unsafe fn install(layout: Radio, base: usize, size: usize, names: &[S
             return false;
         }
     }
-    let labels: Vec<_> = names
-        .iter()
-        .map(|name| Label {
-            id: station_id(name),
-            name: CString::new(name.as_str()).unwrap_or_default(),
-            text: OnceLock::new(),
-            object: AtomicUsize::new(0),
-        })
-        .collect();
-    if labels
-        .iter()
-        .enumerate()
-        .any(|(i, l)| l.id == 0 || labels[..i].iter().any(|p| p.id == l.id))
-    {
+    let label = Label {
+        id: station_id(),
+        text: OnceLock::new(),
+        object: AtomicUsize::new(0),
+    };
+    if label.id == 0 {
         return false;
     }
     // SAFETY: all entries were checked before the first write. The load
@@ -145,7 +135,7 @@ pub(super) unsafe fn install(layout: Radio, base: usize, size: usize, names: &[S
             allocate: std::mem::transmute::<usize, unsafe extern "system" fn(usize) -> usize>(base + layout.allocate.rva),
             construct: std::mem::transmute::<usize, unsafe extern "system" fn(usize,usize) -> usize>(base + layout.construct.rva),
             prepare: std::mem::transmute::<usize, unsafe extern "system" fn(usize)>(base + layout.prepare.rva),
-            labels,
+            label,
             template: AtomicU32::new(0),
             owner: AtomicUsize::new(0),
             saved: Mutex::new(None),
@@ -177,7 +167,9 @@ extern "system" fn load(manager: usize) {
     // SAFETY: after the original returns all list entries have been initialized.
     unsafe {
         original(&LOAD, manager);
-        if let Some(game) = GAME.get() {
+        if let Some(game) = GAME.get()
+            && !SCAN_EMPTY.load(Ordering::Acquire)
+        {
             let count = game.append(manager);
             tracing::info!(count, "local radio: wheel stations added");
         }
@@ -197,14 +189,10 @@ extern "system" fn update(manager: usize) {
     unsafe {
         original(&UPDATE, manager);
         if let Some(game) = GAME.get()
+            && manager != 0
             && game.owner.load(Ordering::Acquire) == manager
         {
-            let index = game.selection(manager);
-            select(if index != 0 && crate::mousehook::radio_in_vehicle() {
-                index
-            } else {
-                0
-            });
+            select(game.selected(manager) && crate::mousehook::radio_in_vehicle());
         }
     }
 }
@@ -219,13 +207,10 @@ extern "system" fn dictionary(dict: u32, key: u32) -> usize {
         return found;
     }
     let Some(game) = GAME.get() else { return 0 };
-    let Some(label) = game
-        .labels
-        .iter()
-        .find(|l| l.id == key && l.object.load(Ordering::Acquire) != 0)
-    else {
+    let label = &game.label;
+    if label.id != key || label.object.load(Ordering::Acquire) == 0 {
         return 0;
-    };
+    }
     let sample = lookup(dict, game.template.load(Ordering::Acquire));
     if sample == 0 {
         return 0;
@@ -233,7 +218,7 @@ extern "system" fn dictionary(dict: u32, key: u32) -> usize {
     let text = label.text.get_or_init(|| Text {
         // SAFETY: a successful lookup returns a live text object.
         methods: unsafe { *(sample as *const usize) },
-        string: label.name.as_ptr() as usize,
+        string: c"Self Radio".as_ptr() as usize,
     });
     text as *const Text as usize
 }
@@ -251,7 +236,7 @@ impl Game {
             let original = *((manager + TABLE) as *const Array);
             let total = *((manager + TOTAL) as *const u32) as usize;
             let visible = *((manager + VISIBLE) as *const u32) as usize;
-            let n = self.labels.len();
+            let label = &self.label;
             tracing::debug!(
                 visible,
                 total,
@@ -266,8 +251,8 @@ impl Game {
                 || original.capacity > 256
                 || visible == 0
                 || visible > total
-                || visible + n > MAX_VISIBLE
-                || total + n > (TOTAL - LIST) / 8
+                || visible + 1 > MAX_VISIBLE
+                || total + 1 > (TOTAL - LIST) / 8
             {
                 return 0;
             }
@@ -286,7 +271,7 @@ impl Game {
                     return 0;
                 }
                 let id = ((asset + 8) as *const u32).read_unaligned();
-                if self.labels.iter().any(|l| l.id == id) {
+                if label.id == id {
                     return 0;
                 }
                 if i < visible {
@@ -306,72 +291,60 @@ impl Game {
             if last_order > 99_990
                 || entries
                     .iter()
-                    .any(|e| self.labels.iter().any(|l| l.id == e.id || l.id == e.label))
+                    .any(|e| label.id == e.id || label.id == e.label)
             {
                 return 0;
             }
-            let mut saved = Saved {
-                original,
-                table: vec![Entry::default(); entries.len() + n].into_boxed_slice(),
-                assets: Vec::with_capacity(n),
-            };
-            saved.table[..entries.len()].copy_from_slice(entries);
-            for (i, label) in self.labels.iter().enumerate() {
-                let station = (self.allocate)(STATION_BYTES);
-                if station == 0 {
-                    break;
-                }
-                // A fixed settings header followed by empty show lists and
-                // zero padding for the variable-length tuning data.
-                let mut storage = vec![0u64; 8192].into_boxed_slice();
-                let asset = storage.as_mut_ptr() as usize;
-                std::ptr::copy_nonoverlapping(source as *const u8, asset as *mut u8, 0x38);
-                *((asset + 8) as *mut u32) = label.id;
-                *((asset + 12) as *mut u32) = last_order + 1 + i as u32;
-                (self.construct)(station, asset);
-                (self.prepare)(station);
-                // No world genre: do not opt ambient radios into local playback.
-                *((station + 0x380) as *mut usize) = 0;
-                saved.assets.push(storage);
-                saved.table[entries.len() + i] = Entry {
-                    id: label.id,
-                    label: label.id,
-                    icon: logos::code(i),
-                    reserved: 0,
-                };
-                let insert = list.add(visible + i);
-                std::ptr::copy(insert, insert.add(1), total - visible);
-                *insert = station;
-                label.object.store(station, Ordering::Release);
-            }
-            let added = saved.assets.len();
-            if added == 0 {
+            let station = (self.allocate)(STATION_BYTES);
+            if station == 0 {
                 return 0;
             }
+            // A fixed settings header followed by empty show lists and
+            // zero padding for the variable-length tuning data.
+            let mut storage = vec![0u64; 8192].into_boxed_slice();
+            let asset = storage.as_mut_ptr() as usize;
+            std::ptr::copy_nonoverlapping(source as *const u8, asset as *mut u8, 0x38);
+            *((asset + 8) as *mut u32) = label.id;
+            *((asset + 12) as *mut u32) = last_order + 1;
+            (self.construct)(station, asset);
+            (self.prepare)(station);
+            // No world genre: do not opt ambient radios into local playback.
+            *((station + 0x380) as *mut usize) = 0;
+            let mut table = Vec::with_capacity(entries.len() + 1);
+            table.extend_from_slice(entries);
+            table.push(Entry {
+                id: label.id,
+                label: label.id,
+                icon: logos::CODE,
+                reserved: 0,
+            });
+            let mut saved = Saved {
+                original,
+                table: table.into_boxed_slice(),
+                _settings: storage,
+            };
+            let insert = list.add(visible);
+            std::ptr::copy(insert, insert.add(1), total - visible);
+            *insert = station;
             *((manager + TABLE) as *mut Array) = Array {
                 data: saved.table.as_mut_ptr() as usize,
-                len: original.len + added as u16,
+                len: original.len + 1,
                 capacity: saved.table.len() as u16,
             };
-            *((manager + TOTAL) as *mut u32) = (total + added) as u32;
-            *((manager + VISIBLE) as *mut u32) = (visible + added) as u32;
+            *((manager + TOTAL) as *mut u32) = (total + 1) as u32;
+            *((manager + VISIBLE) as *mut u32) = (visible + 1) as u32;
             *guard = Some(saved);
             self.template.store(entry.label, Ordering::Release);
+            label.object.store(station, Ordering::Release);
             self.owner.store(manager, Ordering::Release);
-            added
+            1
         }
     }
 
-    unsafe fn selection(&self, manager: usize) -> u32 {
+    unsafe fn selected(&self, manager: usize) -> bool {
         // SAFETY: this is the current station pointer of the updating manager.
         let current = unsafe { *((manager + CURRENT) as *const usize) };
-        if current == 0 {
-            return 0;
-        }
-        self.labels
-            .iter()
-            .position(|l| l.object.load(Ordering::Acquire) == current)
-            .map_or(0, |i| i as u32 + 1)
+        current != 0 && self.label.object.load(Ordering::Acquire) == current
     }
 
     unsafe fn remove(&self, manager: usize) -> Option<Saved> {
@@ -383,10 +356,8 @@ impl Game {
         {
             return None;
         }
-        select(0);
-        for l in &self.labels {
-            l.object.store(0, Ordering::Release);
-        }
+        select(false);
+        self.label.object.store(0, Ordering::Release);
         let saved = self
             .saved
             .lock()
@@ -435,21 +406,17 @@ mod tests {
 
     #[test]
     fn wheel_load_preserves_hidden_stations_and_restores_table_before_clear() {
-        let labels = ["Test one", "Test two"]
-            .into_iter()
-            .map(|name| Label {
-                id: station_id(name),
-                name: CString::new(name).unwrap(),
-                text: OnceLock::new(),
-                object: AtomicUsize::new(0),
-            })
-            .collect();
+        let label = Label {
+            id: station_id(),
+            text: OnceLock::new(),
+            object: AtomicUsize::new(0),
+        };
         let game = Game {
             allocate,
             release: noop,
             construct,
             prepare,
-            labels,
+            label,
             owner: AtomicUsize::new(0),
             template: AtomicU32::new(0),
             saved: Mutex::new(None),
@@ -490,6 +457,12 @@ mod tests {
             data[LIST / 8 + 1] = last;
             let total = (manager + TOTAL) as *mut u32;
             let visible = (manager + VISIBLE) as *mut u32;
+            *total = 2;
+            *visible = 1;
+            SCAN_EMPTY.store(true, Ordering::Release);
+            load(manager);
+            assert_eq!((*visible, *total), (1, 2));
+            SCAN_EMPTY.store(false, Ordering::Release);
             *total = 256;
             *visible = 1;
             load(manager);
@@ -498,44 +471,34 @@ mod tests {
             *total = 2;
             load(manager);
             load(manager);
-            assert_eq!((*visible, *total), (3, 4));
+            assert_eq!((*visible, *total), (2, 3));
             assert_eq!(data[LIST / 8], first);
-            assert_eq!(data[LIST / 8 + 3], last);
+            assert_eq!(data[LIST / 8 + 2], last);
             assert_eq!(*((manager + 0x14) as *const u32), 0x1234);
             let ui = *((manager + TABLE) as *const Array);
-            assert_eq!(ui.len, 3);
-            let entries = std::slice::from_raw_parts(ui.data as *const Entry, 3);
+            assert_eq!(ui.len, 2);
+            let entries = std::slice::from_raw_parts(ui.data as *const Entry, 2);
             assert_eq!(entries[0].label, 11);
             assert_eq!(entries[0].icon, stock.icon);
             assert_ne!(entries[1].icon, stock.icon);
-            assert_ne!(entries[2].icon, stock.icon);
-            assert_ne!(entries[1].icon, entries[2].icon);
+            assert_eq!(entries[1].icon, logos::CODE);
             assert_eq!(lookup(0, 11), dictionary(0, 11));
-            for i in 1..=2 {
-                let ptr = data[LIST / 8 + i];
-                assert_eq!(*((ptr + 0x380) as *const usize), 0);
-                let settings = *((ptr + SETTINGS) as *const usize);
-                assert_eq!(*((settings + 0x3c) as *const u32), 0);
-                assert_eq!(*((settings + 8) as *const u32), entries[i].id);
-                data[CURRENT / 8] = ptr;
-                assert_eq!(game.selection(manager), i as u32);
-                let text = &*(dictionary(0, entries[i].label) as *const Text);
-                assert_eq!(text.methods, 42);
-                assert_eq!(
-                    CStr::from_ptr(text.string as *const _),
-                    game.labels[i - 1].name.as_c_str()
-                );
-            }
+            let ptr = data[LIST / 8 + 1];
+            assert_eq!(*((ptr + 0x380) as *const usize), 0);
+            let settings = *((ptr + SETTINGS) as *const usize);
+            assert_eq!(*((settings + 0x3c) as *const u32), 0);
+            assert_eq!(*((settings + 8) as *const u32), entries[1].id);
+            data[CURRENT / 8] = ptr;
+            assert!(game.selected(manager));
+            let text = &*(dictionary(0, entries[1].label) as *const Text);
+            assert_eq!(text.methods, 42);
+            assert_eq!(CStr::from_ptr(text.string as *const _), c"Self Radio");
             data[CURRENT / 8] = first;
-            assert_eq!(game.selection(manager), 0);
+            assert!(!game.selected(manager));
             clear(manager);
             assert_eq!(data[TABLE / 8], &stock as *const _ as usize);
-            assert_eq!(dictionary(0, game.labels[0].id), 0);
-            for i in 1..=2 {
-                drop(Box::from_raw(
-                    data[LIST / 8 + i] as *mut [usize; STATION_BYTES / 8],
-                ));
-            }
+            assert_eq!(dictionary(0, game.label.id), 0);
+            drop(Box::from_raw(ptr as *mut [usize; STATION_BYTES / 8]));
         }
         assert_eq!(asset[15], 23);
     }

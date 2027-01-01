@@ -103,6 +103,68 @@ mod tests {
     use super::*;
 
     #[test]
+    fn queue_history_needs_opt_in_and_reaches_the_frame_log() {
+        const CHILD: &str = "JAXE_TEST_QUEUE_HISTORY";
+        if std::env::var_os(CHILD).is_some() {
+            jaxe_core::logging::init();
+            let mut meter = super::super::Meter::new();
+            let hwnd = windows::Win32::Foundation::HWND::default();
+            meter.frame(hwnd);
+            assert!(crate::queue_trace::title_wait().is_none());
+            crate::submitahead::push_call(|| std::thread::sleep(Duration::from_millis(2)));
+            crate::submitahead::drain(crate::submitahead::Drain::Present);
+            if let Some(start) = crate::queue_trace::title_wait() {
+                crate::queue_trace::waited(start - Duration::from_millis(1), false);
+            }
+            for _ in 0..2 {
+                meter.presented = Some(Instant::now() - Duration::from_millis(55));
+                meter.frame(hwnd);
+            }
+            crate::perflog::mark();
+            meter.frame(hwnd);
+            if let Some(trace) = meter.trace.take() {
+                trace.drain();
+            }
+            jaxe_core::logging::flush();
+            return;
+        }
+        for (queue, frame, captures) in [
+            ("", "auto", 0),
+            ("0", "auto", 0),
+            ("1", "0", 0),
+            ("1", "auto", 2),
+            ("1", "1", 2),
+        ] {
+            let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+            child.env_remove("JAXE_QUEUE_TRACE");
+            if !queue.is_empty() {
+                child.env("JAXE_QUEUE_TRACE", queue);
+            }
+            let output = child
+                .args([
+                    "--exact",
+                    "--nocapture",
+                    "host::hitches::tests::queue_history_needs_opt_in_and_reaches_the_frame_log",
+                ])
+                .env(CHILD, "1")
+                .env("JAXE_LOG", "info,jaxe_gpu::overlay=warn")
+                .env("JAXE_FRAME_TRACE", frame)
+                .env("JAXE_PERF_LOG", "0")
+                .env("JAXE_SUBMIT_AHEAD", "1")
+                .env_remove("JAXE_GPU_TIMING")
+                .env("NO_COLOR", "1")
+                .output()
+                .unwrap();
+            let log = String::from_utf8_lossy(&output.stderr);
+            assert!(output.status.success(), "{log}");
+            assert_eq!(log.matches("queue history frame=").count(), captures, "{log}");
+            for site in ["worker_run", "enqueue", "title_wait"] {
+                assert_eq!(log.contains(&format!("site={site} ")), captures > 0, "{log}");
+            }
+        }
+    }
+
+    #[test]
     fn count_every_interval_including_exact_thresholds_and_bursts() {
         let totals = Totals::default();
         for us in [99_999, 100_000, 499_999, 500_000, 500_001, 16_666] {
@@ -191,6 +253,45 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn a_present_collected_late_counts_where_it_ran() {
+        use super::super::{Meter, completed_present};
+        const CHILD: &str = "JAXE_TEST_LATE_PRESENT";
+        if std::env::var_os(CHILD).is_some() {
+            jaxe_core::logging::init();
+            let mut meter = Meter::new();
+            let hwnd = windows::Win32::Foundation::HWND::default();
+            meter.frame(hwnd);
+            let now = Instant::now();
+            let ago = |ms| now - Duration::from_millis(ms);
+            meter.presented = Some(ago(200));
+            // 40 ms of a submission and 20 ms of a Present, 10 ms of them shared.
+            crate::frame_trace::span(ago(150), ago(110));
+            completed_present(windows::core::HRESULT(1), true, ago(120), ago(100));
+            meter.frame(hwnd);
+            meter.trace.take().unwrap().drain();
+            jaxe_core::logging::flush();
+            return;
+        }
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "--nocapture",
+                "host::hitches::tests::a_present_collected_late_counts_where_it_ran",
+            ])
+            .env(CHILD, "1")
+            .env("JAXE_LOG", "info,jaxe_gpu::overlay=warn")
+            .env("JAXE_FRAME_TRACE", "1")
+            .env("JAXE_PERF_LOG", "0")
+            .env("NO_COLOR", "1")
+            .output()
+            .unwrap();
+        let log = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "{log}");
+        assert!(log.contains("accounted_us=50000 "), "{log}");
+        assert!(log.contains("present_us=20000 "), "{log}");
     }
 
     #[test]

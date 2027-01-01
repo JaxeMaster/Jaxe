@@ -430,44 +430,9 @@ struct Buffer {
     check: Option<Box<Check>>,
 }
 
-/// A transient buffer's bytes, freed with the last reference to them: the
-/// map's, and one per storage request that names memory in them, from the
-/// request's enqueue to its end ([`Hold`]).
-struct Memory {
-    at: *mut u8,
-    len: usize,
-}
-
-// SAFETY: plain heap memory, written by the storage workers through their
-// requests' destinations (each request its own bytes) and read by the
-// detiling once every byte has landed.
-unsafe impl Send for Memory {}
-unsafe impl Sync for Memory {}
-
-impl Memory {
-    /// `len` zeroed bytes.
-    fn zeroed(len: usize) -> Arc<Memory> {
-        let at = Box::into_raw(vec![0u8; len].into_boxed_slice()).cast::<u8>();
-        Arc::new(Memory { at, len })
-    }
-
-    /// The bytes, to read.
-    ///
-    /// # Safety
-    /// Every byte has landed: no request writes them but one that brings
-    /// bytes already landed again (said, [`OUTSIDE`]).
-    unsafe fn bytes(&self) -> &[u8] {
-        // SAFETY: `zeroed`'s allocation, live while `self` is; the caller's.
-        unsafe { std::slice::from_raw_parts(self.at, self.len) }
-    }
-}
-
-impl Drop for Memory {
-    fn drop(&mut self) {
-        // SAFETY: the box `zeroed` made, freed only here.
-        drop(unsafe { Box::from_raw(std::ptr::slice_from_raw_parts_mut(self.at, self.len)) });
-    }
-}
+mod read_buffers;
+use read_buffers::Memory;
+pub(crate) use read_buffers::{maintain as maintain_read_buffers, pooling, report_allocations};
 
 /// What a storage request whose destination lies in a transient buffer
 /// holds, from its enqueue ([`destination`]) to its end ([`landed`], or the
@@ -477,6 +442,13 @@ pub struct Hold {
     memory: Arc<Memory>,
     from: usize,
     len: usize,
+}
+
+impl Hold {
+    /// Storage must replace every byte of reused destinations before reporting success.
+    pub fn reused(&self) -> bool {
+        self.memory.reused
+    }
 }
 
 /// A read made only for [`kept_check`]: the found texture and what filled
@@ -937,18 +909,29 @@ pub fn not_read(len: u64) {
 /// The destination of one read of the handle's open change: real memory of
 /// `len` bytes, for the bytes the title's memory held from `offset` (from
 /// the value of the memory field) on. The title's read is issued with this
-/// address; the bytes that land in it are this module's. Never null: for a
+/// address. It is a write-only destination until completion. A reused
+/// block can contain earlier bytes, so each successful storage request
+/// must replace its entire held range, zeroing any short tail. For a
 /// handle not known, or with no open change, the bytes are dropped when they
-/// have landed (counted, said once).
-pub fn read_into(handle: u64, offset: u64, len: u64) -> *mut u8 {
+/// have landed (counted, said once). None where there is no memory left: the
+/// caller makes no read, and the change goes on without its levels, as after
+/// a failed one.
+pub fn read_into(handle: u64, offset: u64, len: u64) -> Option<*mut u8> {
     if len == 0 {
-        return std::ptr::NonNull::<u8>::dangling().as_ptr();
+        return Some(std::ptr::NonNull::<u8>::dangling().as_ptr());
     }
+    // Keep allocation outside the registry. Storage owns the writes and
+    // completes the whole held range before a successful read can be used.
+    let Some(memory) = Memory::for_read(len as usize) else {
+        premise(UNLANDED, || {
+            format!(
+                "no memory for a read of {len:#x} bytes into handle {handle:#x}: its levels are not uploaded"
+            )
+        });
+        return None;
+    };
     add(READS, 1);
     add(READ_BYTES, len);
-    // The buffer stays private until registration. Storage workers can
-    // finish earlier reads while this allocation is being zeroed.
-    let memory = Memory::zeroed(len as usize);
     with_mips(|m| {
         let mut check = None;
         let change = match mip_record(m, handle) {
@@ -1010,7 +993,7 @@ pub fn read_into(handle: u64, offset: u64, len: u64) -> *mut u8 {
                 }
             }
         };
-        let at = memory.at;
+        let at = memory.at();
         m.buffers.insert(
             at as usize,
             Buffer {
@@ -1025,7 +1008,7 @@ pub fn read_into(handle: u64, offset: u64, len: u64) -> *mut u8 {
             },
         );
         BUFFERS.fetch_add(1, Relaxed);
-        at
+        Some(at)
     })
 }
 
@@ -1043,9 +1026,11 @@ fn a_mip_read_stays_registered_until_both_parts_land() {
         shifted: false,
         content: None,
     });
-    assert!(!read_into(handle, 0, 0).is_null());
+    assert!(read_into(handle, 0, 0).is_some());
     assert!(!reads_pending(handle));
-    let at = read_into(handle, 0, 64) as usize;
+    let at = read_into(handle, 0, 64).unwrap() as usize;
+    // One without memory is left out: the change waits for the other alone.
+    assert!(read_into(handle, 0, isize::MAX as u64).is_none());
     issued(handle);
     let first = destination(at, 32);
     let last = destination(at + 32, 32);
@@ -1300,7 +1285,7 @@ pub fn landed(into: Destination, ok: bool) {
         // The hold keeps the memory, so no other buffer starts at its
         // address: the entry there, if any, is the hold's buffer. None: every
         // byte of it had landed before, all this request's among them.
-        let start = hold.memory.at as usize;
+        let start = hold.memory.at() as usize;
         let (from, len) = (hold.from, hold.len);
         let Some(b) = m.buffers.get_mut(&start) else {
             premise(OUTSIDE, || {
@@ -2194,10 +2179,11 @@ fn detile(
                     piece_hash(data, &f, rows, row_bytes)
                 }));
             }
-            add(
-                count,
-                u64::from(f.Footprint.RowPitch) * u64::from(rows) * u64::from(f.Footprint.Depth),
-            );
+            let bytes = u64::from(f.Footprint.RowPitch) * u64::from(rows) * u64::from(f.Footprint.Depth);
+            add(count, bytes);
+            if crate::gpu_cost::gates::enabled() {
+                crate::gpu_cost::gates::MIP_STAGED_BYTES.fetch_add(bytes, std::sync::atomic::Ordering::Relaxed);
+            }
             let mut f = f;
             f.Offset += at;
             copies.push((sub, f));
@@ -2615,16 +2601,15 @@ impl Store {
             return;
         };
         let mut view = view_residency();
-        // Descriptor-level feedback only extends the grace period for a texture
-        // used recently. Never evict active resources or infer invisible pixels.
-        if crate::frame_work::feedback() {
-            let last = s.hosted.bound_at.load(std::sync::atomic::Ordering::Relaxed);
-            if last != 0 && crate::frame::current().saturating_sub(last) <= view.unseen_frames {
-                view.unseen_frames = view
-                    .unseen_frames
-                    .saturating_mul(2)
-                    .min(MAX_VIEW_UNSEEN_FRAMES);
-            }
+        if view.enabled {
+            use std::sync::atomic::Ordering::Relaxed;
+            let bound = if crate::frame_work::feedback() {
+                s.hosted.bound_at.load(Relaxed)
+            } else {
+                0
+            };
+            let sampled = s.hosted.sampled_at.as_ref().map_or(0, |s| s.load(Relaxed));
+            extend_for_feedback(&mut view, bound, sampled, crate::frame::current());
         }
         let tier = kept_tier(
             bytes,
@@ -4008,6 +3993,11 @@ impl ViewResidencyConfig {
     };
 }
 
+pub(crate) fn track_fine_samples() -> bool {
+    let view = view_residency();
+    view.enabled && view.keep_levels < STREAM_BANDS
+}
+
 /// On by default (`JAXE_VIEW_RESIDENCY=0` disables). Evict unused fine kept mip textures
 /// from [`Store::kept`] once they sit unreferenced for `JAXE_VIEW_UNSEEN_FRAMES`
 /// frames (default `60`, clamped `1..=36000`), while keeping coarse mip levels
@@ -4100,6 +4090,34 @@ fn kept_tier(
         return TIER_COARSE;
     }
     TIER_FINE
+}
+
+// Keep the existing extra grace window for a recent descriptor. A
+// positive GPU hit grants two extra windows, even when descriptor
+// feedback is disabled. Compare both ages against the same base window.
+fn extend_for_feedback(view: &mut ViewResidencyConfig, bound: u64, sampled: u64, now: u64) {
+    let base = view.unseen_frames;
+    let windows = if sampled != 0 && sampled <= now && now - sampled <= base {
+        3
+    } else if bound != 0 && now.saturating_sub(bound) <= base {
+        2
+    } else {
+        return;
+    };
+    view.unseen_frames = base.saturating_mul(windows).min(MAX_VIEW_UNSEEN_FRAMES);
+}
+
+#[test]
+fn only_recent_gpu_requests_extend_beyond_a_descriptor_hit() {
+    for (bound, sample, deadline) in [
+        (0, 0, 160), (0, 39, 160), (100, 0, 220), (100, 39, 220),
+        (0, 40, 280), (100, 100, 280), (0, 101, 160),
+    ] {
+        let mut view = ViewResidencyConfig { enabled: true, ..ViewResidencyConfig::OFF };
+        extend_for_feedback(&mut view, bound, sample, 100);
+        assert_eq!(unseen_deadline(100, TIER_FINE, 0, view), Some(deadline));
+        assert_eq!(unseen_deadline(100, TIER_COARSE, 0, view), None);
+    }
 }
 
 /// Effective unseen-frame threshold for a texture reused `reuses` times from

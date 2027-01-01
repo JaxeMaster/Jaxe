@@ -7,7 +7,7 @@ $ast = [Management.Automation.Language.Parser]::ParseInput($source, [ref]$null, 
 if ($errors) { throw $errors[0] }
 foreach ($node in $ast.FindAll({param($n)
     ($n -is [Management.Automation.Language.FunctionDefinitionAst] -and
-        $n.Name -in 'Remove-Star','Get-SliderText','Sync-FromGameNow','Set-GameSettings','Test-FlareEngine','Save-Settings') -or
+        $n.Name -in 'Remove-Star','Get-SliderText','Sync-FromGameNow','Sync-FromRestart','Set-GameSettings','Test-FlareEngine','Save-Settings') -or
     ($n -is [Management.Automation.Language.AssignmentStatementAst] -and $n.Left.Extent.Text -eq '$FlareChoices')
 }, $true)) { . ([scriptblock]::Create($node.Extent.Text)) }
 

@@ -412,3 +412,47 @@ that uses `shadow_atlas_byte.hlsli`, including the two Radeon lighting variants.
 A missing or mismatched stamp prevents a mixed atlas from loading. Restore the
 complete folder or build `jaxe` again. RX 6000 package 3 keeps its original
 seven programs and packed atlas if the standard set fails validation.
+
+Half, FullAdaptive, Quarter and Eighth each fit in one Wave32. Each tile has
+one potential writer. `shadow_atlas_slot` reduces the published slot per tile
+across the active lanes. A missing writer contributes zero, so an adjacent
+tile cannot supply a slot by mistake. Full spans two waves and still needs
+its group synchronization. See [#886](https://github.com/JaxeMaster/Jaxe/issues/886)
+and the [Vodka investigation](https://git.gtahub.st/github/git.vodka.build--skuza--vodka/src/tag/v0.9.1/crates/larp-shader/tests/shadow_atlas.rs#L228-L274).
+
+Quarter interleaves two tiles by row. Eighth processes four, one per row.
+Before selecting the slot, `shadow_tile_reduce` computes the visibility range,
+history class range and two fixed-point sums for each tile. Only active lanes
+in that tile contribute to its statistics. This avoids reusing shared words
+between ordinary stores, atomics and ordinary reads without synchronization
+([#920](https://github.com/JaxeMaster/Jaxe/issues/920)).
+
+Run the wiring check with `cargo test -p jaxe-shader --test shadow_atlas_slot`.
+To test the shared helpers on a Wave32 adapter, run these commands from the
+repository root in a Visual Studio developer PowerShell with DXC on PATH.
+
+```powershell
+New-Item -ItemType Directory -Force target | Out-Null
+dxc -nologo -HV 2021 -T cs_6_6 -E main -O3 -Qstrip_reflect tools/test_shadow_atlas.hlsl -Fo target/atlas.dxil
+dxc -nologo -HV 2021 -T cs_6_6 -E main -O3 -Qstrip_reflect tools/test_shadow_tile.hlsl -Fo target/tile.dxil
+cl /nologo /std:c++17 /EHsc /O2 /Fotarget/atlas.obj /Fetarget/atlas.exe tools/test_shadow_atlas.cpp d3d12.lib dxgi.lib
+Push-Location target
+try { .\atlas.exe } finally { Pop-Location }
+```
+
+Expect 384 single-wave results and eight Full results. These include adjacent
+constant and mixed tiles and a skipped writer. Inspect moving shadows separately.
+For RX 6000 package 3, check for `RX 6000 local shadow atlas selection` with
+`updated=true` in the log. Look for `shader replaced` with `0e64f14fae060d04`
+(Quarter) or `96ccb14ef981fd85` (Eighth). Loading the pack alone does not
+establish which tracer ran in the affected scene.
+
+To check driver acceptance on Windows, set `JAXE_SHADER_REPLACE` to the
+original `shader-replace-rx6000` folder next to the standard pack. Set
+`JAXE_TEST_SHADER_CACHE` to a local `created-shaders.bin` containing all five
+tracers and `JAXE_DXIL` to the compiler's matching `dxil.dll`. Run this test
+alone so it selects the pack in a fresh process.
+
+```powershell
+cargo test --locked -p jaxe-gpu --lib -- --ignored --exact shader_replace::local_shadow_tracers_bind_rx6000_updates_and_create_compute_pipelines
+```

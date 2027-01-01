@@ -79,6 +79,11 @@ fn reset(s: &mut State) -> String {
             }
         }
         TAB_PAD => padcfg::reset(),
+        TAB_QUICK => {
+            if let Err(message) = quick::reset() {
+                return message.to_owned();
+            }
+        }
         page => {
             for o in on_page(s, page) {
                 if s.opts[o].env.is_none() && !s.opts[o].fixed_by_reflections {
@@ -130,6 +135,9 @@ fn find(s: &mut State, next: bool) -> usize {
     }
     for (at, item) in pad_rows().into_iter().enumerate() {
         check(TAB_PAD, at, &pad_label(item), "", "pad")
+    }
+    for (at, (label, _)) in quick::controls(s).into_iter().enumerate() {
+        check(TAB_QUICK, at, &label, "", "quick");
     }
     if !hits.is_empty() {
         let here = (s.menu.page, s.menu.cursor[s.menu.page]);

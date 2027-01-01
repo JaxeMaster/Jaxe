@@ -1,0 +1,199 @@
+diff --git a/src/amd/vulkan/radv_acceleration_structure.c b/src/amd/vulkan/radv_acceleration_structure.c
+index 1908d8c..478ea4e 100644
+--- a/src/amd/vulkan/radv_acceleration_structure.c
++++ b/src/amd/vulkan/radv_acceleration_structure.c
+@@ -330,6 +330,8 @@ radv_bvh_build_bind_pipeline(VkCommandBuffer commandBuffer, enum radv_meta_objec
+    VK_FROM_HANDLE(radv_cmd_buffer, cmd_buffer, commandBuffer);
+    struct radv_device *device = radv_cmd_buffer_device(cmd_buffer);
+ 
++   extern __thread uint32_t radv_crumb_bvh;
++   radv_crumb_bvh = type - RADV_META_OBJECT_KEY_BVH_COPY + 1;
+    VkPipeline pipeline;
+    VkResult result = vk_get_bvh_build_pipeline_spv(
+       &device->vk, &device->meta_state.device, (enum vk_meta_object_key_type)type, spirv, spirv_size,
+diff --git a/src/amd/vulkan/radv_cmd_buffer.c b/src/amd/vulkan/radv_cmd_buffer.c
+index d486797..5b26a8c 100644
+--- a/src/amd/vulkan/radv_cmd_buffer.c
++++ b/src/amd/vulkan/radv_cmd_buffer.c
+@@ -16192,6 +16192,79 @@ radv_after_dispatch(struct radv_cmd_buffer *cmd_buffer)
+       radv_cmd_buffer_debug_after_draw(cmd_buffer, AC_BARRIER_SYNC_CS);
+ }
+ 
++
++/* RADV_CRUMBS=1: the last dispatches each queue's CP reached, without slowing the GPU down. Printed when the
++ * device is lost; a hung shader is among those after the last compute wait. */
++#include <windows.h>
++#include "util/u_atomic.h"
++#define CRUMBS (1u << 18)
++struct radv_crumb { const void *cmd; uint32_t code_size, flush, x, y, z; uint16_t size[3]; uint8_t internal, bvh, ordered, wave, level; uint8_t hash[8]; };
++static struct radv_crumb *crumbs; static uint32_t crumb_id; static uint32_t *crumb_map; static uint64_t crumb_va;
++__thread uint32_t radv_crumb_bvh;
++extern void (*vk_wddm2_lost_cb)(void);
++
++static void
++radv_crumbs_dump(void)
++{
++   for (unsigned q = 0; q < 2; q++) {
++      uint32_t last = crumb_map[q * 16], n = 0;
++      fprintf(stderr, "crumbs: queue %u last %u of %u\n", q, last, crumb_id);
++      if (!last)
++         continue;
++      const void *cmd = crumbs[last % CRUMBS].cmd;
++      for (uint32_t i = last; i > 0 && last - i < CRUMBS / 2 && n < 60; i--) {
++         const struct radv_crumb *c = &crumbs[i % CRUMBS];
++         if (c->cmd != cmd)
++            continue;
++         n++;
++         fprintf(stderr, "  %u internal=%u bvh=%u code=%u size=%ux%ux%u wave=%u ordered=%u groups=%u,%u,%u flush=%x hash=%02x%02x%02x%02x\n", i,
++                 c->internal, c->bvh, c->code_size, c->size[0], c->size[1], c->size[2], c->wave, c->ordered, c->x, c->y, c->z, c->flush,
++                 c->hash[0], c->hash[1], c->hash[2], c->hash[3]);
++      }
++   }
++   fflush(stderr);
++}
++
++static BOOL CALLBACK
++radv_crumbs_init(PINIT_ONCE once, void *param, void **ctx)
++{
++   struct radv_device *device = param;
++   struct radeon_winsys_bo *bo;
++   if (!getenv("RADV_CRUMBS"))
++      return TRUE;
++   if (radv_bo_create(device, NULL, 4096, 4096, RADEON_DOMAIN_VRAM,
++                      RADEON_FLAG_CPU_ACCESS | RADEON_FLAG_NO_INTERPROCESS_SHARING | RADEON_FLAG_GL2_BYPASS,
++                      RADV_BO_PRIORITY_UPLOAD_BUFFER, 0, true, &bo) != VK_SUCCESS)
++      return TRUE;
++   device->ws->buffer_make_resident(device->ws, bo, true);
++   crumb_map = radv_buffer_map(device->ws, bo);
++   memset(crumb_map, 0, 4096);
++   crumb_va = radv_buffer_get_va(bo);
++   crumbs = calloc(CRUMBS, sizeof(*crumbs));
++   vk_wddm2_lost_cb = radv_crumbs_dump;
++   return TRUE;
++}
++
++static void
++radv_crumb(struct radv_cmd_buffer *cmd_buffer, const struct radv_compute_pipeline *pipeline, const struct radv_shader *cs,
++           const struct radv_dispatch_info *info)
++{
++   static INIT_ONCE once = INIT_ONCE_STATIC_INIT;
++   struct radv_device *device = radv_cmd_buffer_device(cmd_buffer);
++   InitOnceExecuteOnce(&once, radv_crumbs_init, device, NULL);
++   if (!crumbs || (cmd_buffer->qf != RADV_QUEUE_GENERAL && cmd_buffer->qf != RADV_QUEUE_COMPUTE))
++      return;
++   uint32_t id = p_atomic_inc_return(&crumb_id);
++   struct radv_crumb *c = &crumbs[id % CRUMBS];
++   *c = (struct radv_crumb){.cmd = cmd_buffer, .code_size = cs->code_size, .flush = cmd_buffer->state.flush_bits,
++      .x = info->indirect_va ? 0xffffffff : info->blocks[0], .y = info->blocks[1], .z = info->blocks[2],
++      .size = {cs->info.cs.block_size[0], cs->info.cs.block_size[1], cs->info.cs.block_size[2]},
++      .internal = pipeline && pipeline->base.is_internal, .bvh = radv_crumb_bvh, .ordered = info->ordered, .wave = cs->info.wave_size};
++   memcpy(c->hash, cs->hash, 8);
++   radv_cs_write_data(device, cmd_buffer->cs, V_371_MICRO_ENGINE,
++                      crumb_va + (cmd_buffer->qf == RADV_QUEUE_COMPUTE ? 64 : 0), 1, &id, false);
++}
++
+ void
+ radv_compute_dispatch(struct radv_cmd_buffer *cmd_buffer, const struct radv_dispatch_info *info)
+ {
+@@ -16201,6 +16274,7 @@ radv_compute_dispatch(struct radv_cmd_buffer *cmd_buffer, const struct radv_disp
+ 
+    radv_get_dispatch_params(cmd_buffer, compute_shader, info, &params);
+ 
++   radv_crumb(cmd_buffer, compute_pipeline, compute_shader, info);
+    radv_before_dispatch(cmd_buffer, compute_pipeline, info, &params);
+    radv_emit_dispatch_packets(cmd_buffer, compute_shader, info, &params);
+    radv_after_dispatch(cmd_buffer);
+diff --git a/src/amd/vulkan/tools/radv_debug_hang.c b/src/amd/vulkan/tools/radv_debug_hang.c
+index 0afc290..0217f21 100644
+--- a/src/amd/vulkan/tools/radv_debug_hang.c
++++ b/src/amd/vulkan/tools/radv_debug_hang.c
+@@ -12,6 +12,8 @@
+ #include <stdlib.h>
+ #ifndef _WIN32
+ #include <sys/utsname.h>
++#else
++#include "vk_wddm2_monitored_fence.h"
+ #endif
+ #include <sys/stat.h>
+ 
+@@ -820,6 +822,12 @@ radv_gpu_hang_occurred(struct radv_queue *queue, enum amd_ip_type ring)
+    if (!ws->ctx_wait_idle(queue->hw_ctx, ring, queue->vk.index_in_family))
+       return true;
+ 
++#ifdef _WIN32
++   /* A reset signals every monitored fence, so the wait above succeeds. */
++   if (vk_wddm2_check_device_status(&radv_queue_device(queue)->vk) != VK_SUCCESS)
++      return true;
++#endif
++
+    return false;
+ }
+ 
+@@ -1015,6 +1023,25 @@ radv_check_gpu_hangs(struct radv_queue *queue, const struct radv_winsys_submit_i
+       device->gpu_hang_report = report;
+    }
+ 
++#else
++   /* Where the CP stopped, and the shaders bound there. */
++   const char *dir = getenv("RADV_HANG_DIR");
++   if (dir) {
++      char path[512];
++      FILE *f;
++      snprintf(path, sizeof(path), "%s/trace.log", dir);
++      if ((f = fopen(path, "w"))) {
++         radv_dump_trace(device, submit_info, f);
++         fclose(f);
++      }
++      snprintf(path, sizeof(path), "%s/pipeline.log", dir);
++      if ((f = fopen(path, "w"))) {
++         radv_dump_queue_state(queue, dir, NULL, f);
++         fclose(f);
++      }
++      fprintf(stderr, "radv: hang report written\n");
++      fflush(stderr);
++   }
+ #endif
+    return VK_ERROR_DEVICE_LOST;
+ }
+diff --git a/src/vulkan/runtime/vk_wddm2_monitored_fence.c b/src/vulkan/runtime/vk_wddm2_monitored_fence.c
+index ff98556..ce84871 100644
+--- a/src/vulkan/runtime/vk_wddm2_monitored_fence.c
++++ b/src/vulkan/runtime/vk_wddm2_monitored_fence.c
+@@ -508,6 +508,8 @@ const struct vk_sync_type vk_wddm2_monitored_fence_binary_type = {
+ #endif
+ };
+ 
++void (*vk_wddm2_lost_cb)(void);
++
+ VkResult
+ vk_wddm2_check_device_status(struct vk_device *device)
+ {
+@@ -524,6 +526,16 @@ vk_wddm2_check_device_status(struct vk_device *device)
+                        (uint32_t)status);
+    }
+ 
++   if (get_state.ExecutionState != D3DKMT_DEVICEEXECUTION_ACTIVE) {
++      static int once;
++      if (!once++) {
++         fprintf(stderr, "wddm2: device lost, execution state %d\n", (int)get_state.ExecutionState);
++         if (vk_wddm2_lost_cb)
++            vk_wddm2_lost_cb();
++         fflush(stderr);
++      }
++   }
++
+    switch (get_state.ExecutionState) {
+    case D3DKMT_DEVICEEXECUTION_ACTIVE:
+       return VK_SUCCESS;
+@@ -547,6 +559,11 @@ vk_wddm2_check_device_status(struct vk_device *device)
+       }
+ 
+       const D3DKMT_DEVICEPAGEFAULT_STATE fault = get_state.PageFaultState;
++      fprintf(stderr, "wddm2: page fault va=0x%" PRIx64 " stage=%d flags=0x%x error=0x%x bind=%u seq=%" PRIu64 "\n",
++              (uint64_t)fault.FaultedVirtualAddress, (int)fault.FaultedPipelineStage, (unsigned)fault.PageFaultFlags,
++              *(const unsigned *)&fault.FaultErrorCode, (unsigned)fault.FaultedBindTableEntry,
++              (uint64_t)fault.FaultedPrimitiveAPISequenceNumber);
++      fflush(stderr);
+       if (fault.FaultedVirtualAddress) {
+          return vk_device_set_lost(device, "Device page fault at 0x%" PRIx64,
+                                    (uint64_t)fault.FaultedVirtualAddress);

@@ -127,3 +127,27 @@ mod tests {
         }
     }
 }
+
+/// In one graphics copy batch, a second upload covering the exact same
+/// origin, subresource and extent replaces the first. Keep both buffers
+/// alive as usual. Never look through a copy, publication or batch boundary.
+pub(super) fn next_upload<'a>(
+    first: &crate::mips::Op,
+    next: Option<&'a crate::mips::Op>,
+) -> &'a [(u32, windows::Win32::Graphics::Direct3D12::D3D12_PLACED_SUBRESOURCE_FOOTPRINT)] {
+    use crate::mips::Op;
+    use crate::native_trials as trials;
+    if trials::profile() {
+        trials::UPLOAD_OPS.add(1);
+    }
+    match (first, next) {
+        (Op::Upload { into: a, .. }, Some(Op::Upload { into: b, copies, .. }))
+            if Arc::ptr_eq(a, b) => {
+                if trials::profile() {
+                    trials::SAME_TARGET.add(1);
+                }
+                copies
+            }
+        _ => &[],
+    }
+}

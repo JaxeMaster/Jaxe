@@ -56,8 +56,6 @@ struct SPIRV_Cross_Input
     uint gl_LocalInvocationIndex : SV_GroupIndex;
 };
 
-groupshared uint _92[640];
-
 #include "trace_shadow_rays.hlsli"
 
 uint spvPackHalf2x16(float2 value)
@@ -1879,7 +1877,7 @@ void comp_main()
                     {
                         uint _2125 = min(asuint(asfloat(_54.Load<uint>((_1994 >> 2u) * 4 + 0))), 999999u);
                         uint _2141 = min(asuint(asfloat(_54.Load<uint>((_2044 >> 2u) * 4 + 0))), 999999u);
-                        precise float _2152 = 0.0039215688593685626983642578125f * float((asuint(asfloat(heap_srv_raw(_2141).Load<uint>(shifted(_2141, (min((((asuint(asfloat(heap_srv_raw(_2125).Load<uint>((min(((_762 * 48u) + 12u), 2147483584u) >> 2u) * 4 + 0))) >> 16u) * 32u) + 24u), 2147483584u) >> 2u) * 4 + 0)))) >> 24u) & 255u);
+                        precise float _2152 = 0.0039215688593685626983642578125f * float((asuint(asfloat(heap_srv_raw(_2141).Load<uint>(shifted(_2141, (min((((asuint(asfloat(heap_srv_raw(_2125).Load<uint>(shifted(_2125, (min(((_762 * 48u) + 12u), 2147483584u) >> 2u) * 4 + 0)))) >> 16u) * 32u) + 24u), 2147483584u) >> 2u) * 4 + 0)))) >> 24u) & 255u);
                         _2155 = asuint(_2152);
                     }
                     else
@@ -2485,7 +2483,7 @@ void comp_main()
                             {
                                 uint _2837 = min(asuint(asfloat(_54.Load<uint>((_1994 >> 2u) * 4 + 0))), 999999u);
                                 uint _2853 = min(asuint(asfloat(_54.Load<uint>((_2044 >> 2u) * 4 + 0))), 999999u);
-                                _2865 = (1u == (1u & (asuint(asfloat(heap_srv_raw(_2853).Load<uint>(shifted(_2853, (min((((asuint(asfloat(heap_srv_raw(_2837).Load<uint>((min(((_762 * 48u) + 12u), 2147483584u) >> 2u) * 4 + 0))) >> 16u) * 32u) + 24u), 2147483584u) >> 2u) * 4 + 0)))) >> 20u))) ? 4294967295u : 0u;
+                                _2865 = (1u == (1u & (asuint(asfloat(heap_srv_raw(_2853).Load<uint>(shifted(_2853, (min((((asuint(asfloat(heap_srv_raw(_2837).Load<uint>(shifted(_2837, (min(((_762 * 48u) + 12u), 2147483584u) >> 2u) * 4 + 0)))) >> 16u) * 32u) + 24u), 2147483584u) >> 2u) * 4 + 0)))) >> 20u))) ? 4294967295u : 0u;
                             }
                             else
                             {
@@ -7090,7 +7088,6 @@ void comp_main()
         uint _22208 = (_22206 > _22181) ? _22206 : _22181;
         uint _22210 = (_22180 > _22193) ? _22180 : _22193;
         uint _22212 = (_22210 > _22196) ? _22210 : _22196;
-        uint _22213 = _237 << 2u;
         uint _22215 = (_22182 > _22184) ? _22182 : _22184;
         uint _22217 = (_22215 > _22190) ? _22215 : _22190;
         uint _22219 = (_22200 < _22204) ? _22200 : _22204;
@@ -7103,8 +7100,6 @@ void comp_main()
         uint _22233 = (_22231 < _22190) ? _22231 : _22190;
         uint _22235 = (_22191 < _22192) ? _22191 : _22192;
         uint _22237 = (_22235 < _22194) ? _22235 : _22194;
-        uint _22238 = 2048u + _22213;
-        uint _22240 = 2080u + _22213;
         uint _22243 = (_22217 > _22225) ? _22217 : _22225;
         uint _22245 = (_22243 > _22195) ? _22243 : _22195;
         float _22246 = asfloat(_22186);
@@ -7113,41 +7108,19 @@ void comp_main()
         uint _22256 = (_22254 < _22195) ? _22254 : _22195;
         float _22257 = asfloat(_22188);
         precise float _22258 = 8388608.0f * _22257;
-        uint _22263 = _22240 >> 2u;
-        _92[_22263] = 4294967295u;
-        uint _22266 = (_22240 + 16u) >> 2u;
-        _92[_22266] = 0u;
-        uint _22268 = _22238 >> 2u;
-        _92[_22268] = 0u;
-        uint _22271 = (_22238 + 16u) >> 2u;
-        _92[_22271] = 0u;
-        uint _22273;
-        InterlockedMin(_92[_22263], (_22221 < _22187) ? _22221 : _22187, _22273);
-        uint _22277 = (_22213 + 2096u) >> 2u;
-        uint _22279;
-        InterlockedMax(_92[_22277], (_22229 > _22187) ? _22229 : _22187, _22279);
-        uint _22285 = _92[_22263];
-        uint _22286 = _92[_22266];
-        _92[_22263] = 4294967295u;
-        _92[_22266] = 0u;
-        uint _22287;
-        InterlockedAdd(_92[_22268], uint((_22246 == 0.0f) ? 0.0f : _22247), _22287);
-        uint _22292;
-        InterlockedAdd(_92[(_22213 + 2064u) >> 2u], uint((_22257 == 0.0f) ? 0.0f : _22258), _22292);
-        uint _22293;
-        InterlockedMin(_92[_22263], (_22256 < _22179) ? _22256 : _22179, _22293);
-        uint _22294;
-        InterlockedMax(_92[_22277], (_22245 > _22179) ? _22245 : _22179, _22294);
-        uint _22295 = _92[_22268];
-        uint _22297 = _92[_22263];
-        uint _22298 = _92[_22266];
+        ShadowTileReduction stats = shadow_tile_reduce(_237, 4u,
+            uint2(min(_22221, _22187), min(_22256, _22179)),
+            uint2(max(_22229, _22187), max(_22245, _22179)),
+            uint2(uint((_22246 == 0.0f) ? 0.0f : _22247), uint((_22257 == 0.0f) ? 0.0f : _22258)));
+        uint _22295 = stats.moments.x;
+        uint _22297 = stats.low.y;
         precise float _22299 = 1.0f / _15515;
         precise float _22308 = _15524 * _22299;
-        bool _22317 = _22285 == _22286;
-        bool _22319 = _22297 == _22298;
-        float _22320 = float(_92[_22271]);
+        bool _22317 = stats.low.x == stats.high.x;
+        bool _22319 = stats.low.y == stats.high.y;
+        float _22320 = float(stats.moments.y);
         float _22322 = WaveActiveMin(asfloat((((-1000.0f) < _15517) || ((-1000.0f) > _15517)) ? asuint(((_15524 == 0.0f) || (_22299 == 0.0f)) ? 0.0f : _22308) : 1176256512u));
-        uint4 _22328 = WaveActiveBallot(_22285 != _22286);
+        uint4 _22328 = WaveActiveBallot(!_22317);
         bool _22333 = uint(countbits(_22328.x) != 0u) != 0u;
         uint _22334 = ((10000.0f < _22322) || (10000.0f > _22322)) ? asuint(_22322) : 0u;
         precise float _22350 = 1.0f / float((1u > _22297) ? 1u : _22297);
@@ -7160,6 +7133,7 @@ void comp_main()
         heap_rwtex2d(min(asuint(asfloat(_54.Load<uint>((min((((_118 + 512u) >> 5u) << 2u), 2147483584u) >> 2u) * 4 + 0))), 999999u))[uint2(_287, _286)] = asfloat(_22369).xxxx;
         uint4 _22390 = asuint(table_cbv(asuint(asfloat(_54.Load<uint>((_126 >> 2u) * 4 + 0))), 5u));
         uint _22391 = _22390.y;
+        uint publishedSlot = 0u;
         if (0u == _382)
         {
             uint _22397 = min((((_118 + 384u) >> 5u) << 2u), 2147483584u);
@@ -7296,12 +7270,12 @@ void comp_main()
             uint _22614 = _22611 ? _22612 : _22183;
             heap_rwtex2d(min(asuint(asfloat(_54.Load<uint>((min((((_118 + 640u) >> 5u) << 2u), 2147483584u) >> 2u) * 4 + 0))), 999999u))[uint2(_287, _286)] = asfloat(_22614).xxxx;
             heap_rwtex2d(min(asuint(asfloat(_54.Load<uint>((min((((_118 + 544u) >> 5u) << 2u), 2147483584u) >> 2u) * 4 + 0))), 999999u))[uint2(_287, _286)] = asfloat(_22611 ? _22612 : _22182).xxxx;
-            _92[(_22213 + 2112u) >> 2u] = _22614;
+            publishedSlot = _22614;
             heap_rwtex2d(min(asuint(asfloat(_54.Load<uint>((min((((_118 + 480u) >> 5u) << 2u), 2147483584u) >> 2u) * 4 + 0))), 999999u))[uint2(_287, _286)] = asfloat(_239).xxxx;
         }
+        uint atlasSlot = shadow_atlas_slot(publishedSlot, _237, 4u);
         uint _22644 = min((((_118 + 576u) >> 5u) << 2u), 2147483584u);
         uint _22649 = min((((_118 + 608u) >> 5u) << 2u), 2147483584u);
-        uint _22651 = (_22213 + 2112u) >> 2u;
         uint _22994;
         uint _22654 = 0u;
         uint _22656 = 0u;
@@ -7313,10 +7287,10 @@ void comp_main()
         for (;;)
         {
             bool _22658 = _22656 == 2u;
-            _22659 = 4294967040u + _92[_22651];
+            _22659 = 4294967040u + atlasSlot;
             bool _22660 = _22656 == 3u;
             bool _22662 = _22656 == 4u;
-            _22663 = 255u < _92[_22651];
+            _22663 = 255u < atlasSlot;
             bool _22666 = _22656 == 5u;
             _22667 = _22391 > _22659;
             bool _22670 = _22656 == 6u;

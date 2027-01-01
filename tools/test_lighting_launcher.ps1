@@ -24,7 +24,7 @@ foreach ($node in @($ast.EndBlock.Statements) + @($ui.Body.Statements)) {
     if (($node -is [Management.Automation.Language.FunctionDefinitionAst] -and
          $node.Name -in 'Set-IrradianceLimitProfile','Set-RadeonLighting','Test-RadeonLightingFiles',
             'Set-UploadPolicy','Test-MeshGuardGpu','Get-UltrawideSize','Update-FixRows','Test-Fix','Test-ExtraSwitch',
-            'Get-ExtraItems','Add-ExtraSwitch','Remove-ExtraSwitch','Get-LinkedFrameGen','Set-LearnedFsrScale','Get-Launch','Set-ReflectionSettings','Resolve-AmdNrQuick','Get-Profile','Get-ProfileDisplay','Get-Series','Get-SeriesProfile',
+            'Get-ExtraItems','Add-ExtraSwitch','Remove-ExtraSwitch','Get-LinkedFrameGen','Set-LearnedFsrScale','Get-HardwareSupport','Get-Launch','Set-ReflectionSettings','Resolve-AmdNrQuick','Get-Profile','Get-ProfileDisplay','Get-Series','Get-SeriesProfile',
             'Remove-Star','Get-GameResolution','Get-GameUltrawide','Get-GameQuality','Get-GameDisplay',
             'Get-GameFsrVersion','Set-FrameGenKey','Get-ThemeHex','Set-UploadPolicy','Set-LensEffects',
             'Select-PlayEngine','Test-FlareEngine','Get-LensEffectsIssue','Test-WantOldEngine') -or
@@ -134,7 +134,7 @@ if ($Reference) {
     foreach ($file in Get-ChildItem -LiteralPath $referenceDir -File -Recurse) {
         $name = $file.FullName.Substring($referenceDir.Length + 1)
         # The optical variants are checked against the build above. The capture predates them.
-        if ($name -in 'soft-bloom\7c649c422f6208e4.pixel.dxil','vignette\soft-bloom\7c649c422f6208e4.pixel.dxil') { continue }
+        if ($name -match '^(vignette\\)?(soft-bloom|focused)\\7c649c422f6208e4\.pixel\.dxil$') { continue }
         if ($name.StartsWith('finalgather\') -or $name.Contains('\counters\')) { continue }
         $candidate = Join-Path $dir "radeon-lighting\$name"
         if (!(Test-Path -LiteralPath $candidate)) { $candidate = Join-Path $dir $name }
@@ -164,13 +164,14 @@ foreach ($vendor in 'NVIDIA','Intel') {
     }
 }
 $Defaults.Extra = 'JAXE_RADEON_LIGHTING=0'
-$native = Get-Launch $hw $Defaults
-if ($native.Env.JAXE_RADEON_LIGHTING -or $native.Env.JAXE_STARBURST -or $native.Env.JAXE_SOFT_BLOOM) {
-    throw 'Lighting presets must be opt-in'
+$focused = Get-Launch $hw $Defaults
+if ($focused.Env.JAXE_FOCUSED_FLARES -ne '1' -or $focused.Env.JAXE_RADEON_LIGHTING -or
+    $focused.Env.JAXE_STARBURST -or $focused.Env.JAXE_SOFT_BLOOM) {
+    throw 'Focused must be the default independently of the Radeon lighting pack'
 }
 $Defaults.LensEffects = 'Soft'
 $soft = Get-Launch $hw $Defaults
-if ($soft.Env.JAXE_STARBURST -ne '65' -or $soft.Env.JAXE_LENS_GHOSTS -ne '50' -or
+if ($soft.Env.JAXE_FOCUSED_FLARES -ne '0' -or $soft.Env.JAXE_STARBURST -ne '65' -or $soft.Env.JAXE_LENS_GHOSTS -ne '50' -or
     $soft.Env.JAXE_SOFT_BLOOM -ne '1' -or $soft.Env.JAXE_RADEON_LIGHTING) {
     throw 'Soft effects must work independently of the Radeon lighting pack'
 }
@@ -179,6 +180,14 @@ $Defaults.Extra = ''
 $Defaults.FrameRate = '60'
 $Defaults.CompileThreads = 'Few'
 $defaultLaunch = Get-Launch $hw $Defaults
+if ($defaultLaunch.Env.JAXE_FOCUSED_FLARES -ne '0') { throw 'Native must opt out of Focused' }
+if ($defaultLaunch.Env.Contains('JAXE_BORG_TRACE')) { throw 'Borg tracing must stay off by default' }
+foreach ($mode in '1','0') {
+    $Defaults.Extra = "JAXE_BORG_TRACE=$mode"
+    $trace = Get-Launch $hw $Defaults
+    if ($trace.Env.JAXE_BORG_TRACE -ne $mode -or $trace.Env.JAXE_BORG_FIX) { throw "Borg trace switch $mode" }
+}
+$Defaults.Extra = ''
 if ($defaultLaunch.Env.Contains('JAXE_FOG_FIX')) { throw 'Launcher must inherit the engine fog default' }
 foreach ($mode in '0','1','history','coords') {
     $Defaults.Extra = "JAXE_FOG_FIX=$mode"

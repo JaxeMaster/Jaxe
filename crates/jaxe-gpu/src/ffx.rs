@@ -317,7 +317,9 @@ type Dispatch = unsafe extern "C" fn(*mut Context, *const Header) -> u32;
 /// The runtime's five calls. A context is not thread-safe
 /// (`frame-interpolation-api.md`, "Thread safety"): each is used under a
 /// lock of its own.
-pub struct Api {
+pub struct Api(Exports);
+
+pub(crate) struct Exports {
     pub create: Create,
     pub destroy: Destroy,
     pub configure: Configure,
@@ -325,11 +327,37 @@ pub struct Api {
     pub dispatch: Dispatch,
 }
 
+impl Api {
+    /// A caller may retain this handle across locks or another runtime call.
+    /// Check again at the actual call, including cleanup and fallback paths.
+    pub(crate) fn call(&self, run: impl FnOnce(&Exports) -> u32) -> u32 {
+        if device_available() {
+            run(&self.0)
+        } else {
+            ERROR
+        }
+    }
+}
+
 static API: OnceLock<Api> = OnceLock::new();
 
-/// The runtime, once [`prepare`] loaded it.
+/// The runtime, once [`prepare`] loaded it. `None` too once the host device
+/// was removed: the runtime goes on there, makes its objects, gets none and
+/// calls them, which ends the run before the removal is reported.
 pub fn api() -> Option<&'static Api> {
-    API.get()
+    let api = API.get()?;
+    device_available().then_some(api)
+}
+
+fn device_available() -> bool {
+    let Some(reason) = crate::descriptor::host::device_removed() else {
+        return true;
+    };
+    static SAID: std::sync::Once = std::sync::Once::new();
+    SAID.call_once(|| {
+        tracing::error!(%reason, "FidelityFX: the host device was removed; the runtime is not called any more")
+    });
+    false
 }
 
 /// A [`BackendDx12`] for the host device; `None` before the device is made.
@@ -373,7 +401,9 @@ pub fn versions(create_desc_type: u64) -> Vec<(u64, String)> {
         names: std::ptr::null_mut(),
     };
     // SAFETY: the runtime's query with no context; it writes the count.
-    if unsafe { (api.query)(std::ptr::null_mut(), &mut q.header) } != OK || count == 0 {
+    if unsafe { api.call(|exports| (exports.query)(std::ptr::null_mut(), &mut q.header)) } != OK
+        || count == 0
+    {
         return Vec::new();
     }
     let mut ids = vec![0u64; count as usize];
@@ -381,7 +411,7 @@ pub fn versions(create_desc_type: u64) -> Vec<(u64, String)> {
     q.ids = ids.as_mut_ptr();
     q.names = names.as_mut_ptr();
     // SAFETY: arrays of `count` entries, as the first call said.
-    if unsafe { (api.query)(std::ptr::null_mut(), &mut q.header) } != OK {
+    if unsafe { api.call(|exports| (exports.query)(std::ptr::null_mut(), &mut q.header)) } != OK {
         return Vec::new();
     }
     ids.iter()
@@ -410,7 +440,9 @@ pub fn provider(context: &mut Context) -> Option<String> {
         name: std::ptr::null(),
     };
     // SAFETY: a context the runtime made; it writes the name's pointer.
-    if unsafe { (api.query)(context, &mut q.header) } != OK || q.name.is_null() {
+    if unsafe { api.call(|exports| (exports.query)(context, &mut q.header)) } != OK
+        || q.name.is_null()
+    {
         return None;
     }
     // SAFETY: a terminated string the runtime keeps.
@@ -465,13 +497,13 @@ fn load() -> Result<String, String> {
     );
     // SAFETY: the loader's exports, of these signatures (`ffx_api.h`).
     let api = unsafe {
-        Api {
+        Api(Exports {
             create: std::mem::transmute::<usize, Create>(create),
             destroy: std::mem::transmute::<usize, Destroy>(destroy),
             configure: std::mem::transmute::<usize, Configure>(configure),
             query: std::mem::transmute::<usize, Query>(query),
             dispatch: std::mem::transmute::<usize, Dispatch>(dispatch),
-        }
+        })
     };
     let _ = API.set(api);
     let names = |kind| {

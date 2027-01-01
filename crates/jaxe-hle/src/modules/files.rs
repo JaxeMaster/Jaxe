@@ -63,6 +63,17 @@ pub fn mount(root: &Path) -> Option<char> {
     Some(letter.into())
 }
 
+/// Keep the same virtual letter for paths cached by a running title. Existing
+/// OS file handles remain attached to the files they originally opened.
+pub(super) fn remount_storage(from: &Path, to: &Path) {
+    let (from, to) = (root_wide(from), root_wide(to));
+    for (_, path) in drives().iter_mut() {
+        if *path == from {
+            *path = to.clone();
+        }
+    }
+}
+
 /// Gives the host folder `root` a drive letter the console fixes (titles
 /// open their package as `G:\..` and temporary files as `T:\..`). A host
 /// drive of that letter is hidden from the title.

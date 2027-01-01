@@ -484,6 +484,143 @@ mod sampler {
         )
     }
 
+    // Show the runtime in this process, including manual installs and Wine.
+    // A Vulkan loader by itself does not mean the game uses RADV.
+    fn graphics_driver() -> &'static str {
+        if !jaxe_shader::emit::on_vkd3d() {
+            return "DX12 (native)";
+        }
+        // SAFETY: name is NUL terminated. This only inspects an already loaded module.
+        let radv = unsafe {
+            windows_sys::Win32::System::LibraryLoader::GetModuleHandleA(c"vulkan_radeon.dll".as_ptr().cast())
+        };
+        if !radv.is_null() { "RADV (experimental)" } else { "vkd3d-proton" }
+    }
+
+    fn module_loaded(key: &str) -> bool {
+        std::env::var_os(key).is_some_and(|path| {
+            use std::os::windows::ffi::OsStrExt;
+            if !std::path::Path::new(&path).is_absolute() {
+                return false;
+            }
+            let wide: Vec<u16> = path.encode_wide().chain([0]).collect();
+            // SAFETY: NUL-terminated full path. Only check for an existing module, never load or call it.
+            !unsafe { windows_sys::Win32::System::LibraryLoader::GetModuleHandleW(wide.as_ptr()) }
+                .is_null()
+        })
+    }
+
+    fn major(v: &str) -> &str {
+        v.trim().split('.').next().unwrap_or("?")
+    }
+
+    // The FFX input can be 3.1 even while DittoSR does the upscale. A loaded
+    // proxy alone cannot confirm which shader model it ultimately selected.
+    fn upscaler_row(
+        kind: u32, fsr: Option<&str>, variant: &str, loaded: bool, anr: crate::anr::Status,
+    ) -> Row {
+        use crate::anr::Status;
+        let active = Tone::Rgb(GENERATED);
+        if kind == crate::dlss::FSR {
+            match anr {
+                Status::Starting(name) => return line("UPSCALER", format!("{name} STARTING"), Tone::Dim),
+                Status::Active(name) => return line("UPSCALER", name, active),
+                Status::Inactive => {}
+            }
+        }
+        let (name, tone) = match (kind, fsr) {
+            (crate::dlss::DLSS, _) => ("DLSS".to_owned(), active),
+            (crate::dlss::XESS, _) => (
+                format!("XESS {}", crate::xess::version().unwrap_or_default()),
+                active,
+            ),
+            (crate::dlss::FSR, _) if variant == "noexcuse" => {
+                if loaded {
+                    ("NOEXCUSE-SR LOADED".to_owned(), active)
+                } else {
+                    ("NOEXCUSE-SR NOT LOADED".to_owned(), Tone::Dim)
+                }
+            }
+            (crate::dlss::FSR, _) if variant == "dittosr" => {
+                if loaded {
+                    ("DITTOSR 0.7.1 LOADED".to_owned(), active)
+                } else {
+                    ("DITTOSR NOT LOADED".to_owned(), Tone::Dim)
+                }
+            }
+            (crate::dlss::FSR, Some(v)) => {
+                let name = match (variant, loaded, major(v)) {
+                    ("fp8-exact", true, "4") => "FSR 4 FP8 EXACT LOADED".to_owned(),
+                    ("exact", true, "4") => format!("FSR 4 EXACT ({v})"),
+                    ("lite", true, _) => "FSR 4.1.2 LITE REQUESTED".to_owned(),
+                    ("nr-exact", true, "4") => "FSR 4 EXACT AMD-NR SET".to_owned(),
+                    ("nr-lossy", true, "4") => "FSR 4 LOSSY AMD-NR SET".to_owned(),
+                    ("nr-exact-experimental", true, "4") => "FSR 4 EXACT EXP AMD-NR SET".to_owned(),
+                    ("nr-lossy-experimental", true, "4") => "FSR 4 LOSSY EXP AMD-NR SET".to_owned(),
+                    (_, _, n) => format!("FSR {n} ({v})"),
+                };
+                (name, active)
+            }
+            (_, Some(v)) => (format!("FSR {} ({v}) GAME", major(v)), VALUE),
+            _ => ("GAME OWN".to_owned(), Tone::Dim),
+        };
+        line("UPSCALER", name, tone)
+    }
+
+    // Only the live generator supplies the multiplier. A launcher choice can
+    // add the route to that generator, never turn an idle one into an active one.
+    fn frame_gen_row(
+        xe_active: bool,
+        xe_status: Option<(String, u32)>,
+        running: Option<crate::dlssfg::Generator>,
+        each: u32,
+        route: &str,
+        loaded: bool,
+    ) -> Row {
+        use crate::dlssfg::Generator;
+        let active = Tone::Rgb(GENERATED);
+        let (name, tone) = match running {
+            _ if xe_active => {
+                let via = match route {
+                    "xefg-opti" if loaded => " OPTISCALER",
+                    "xefg-nr" if loaded => " AMD-NR",
+                    _ => "",
+                };
+                match xe_status {
+                    Some((v, shown)) => (format!("XESS FG {v} {shown}X{via}"), active),
+                    None => (format!("XESS FG WAITING{via}"), Tone::Dim),
+                }
+            }
+            Some(Generator::Anr) if each > 0 => (format!("ANR {}X", each + 1), active),
+            Some(Generator::Dlss) if each > 0 => {
+                let label = match route {
+                    "anr" if loaded => "ANR OPTISCALER".to_owned(),
+                    "anr" => "DLSS (ANR NOT LOADED)".to_owned(),
+                    _ => std::env::var("JAXE_FG_LABEL")
+                        .unwrap_or_else(|_| "DLSS".to_owned())
+                        .to_uppercase(),
+                };
+                (format!("{label} {}X", each + 1), active)
+            }
+            // Jaxe supplies the 2x input. The external swap chain controls the output count.
+            Some(Generator::Fsr) if each > 0 && route == "noexcuse-fg" => {
+                if loaded {
+                    ("NOEXCUSE-FG LOADED".to_owned(), active)
+                } else {
+                    ("NOEXCUSE-FG NOT LOADED".to_owned(), Tone::Dim)
+                }
+            }
+            Some(Generator::Fsr) if each > 0 => {
+                let v = crate::dlssfg::fsr_version();
+                let via = if route == "fsr-nr" && loaded { " AMD-NR" } else { "" };
+                (format!("FSR {} ({v}) {}X{via}", major(&v), each + 1), active)
+            }
+            _ if route == "manual" => ("MANUAL OPTISCALER UNKNOWN".to_owned(), Tone::Dim),
+            _ => ("OFF".to_owned(), Tone::Dim),
+        };
+        line("FRAME GEN", name, tone)
+    }
+
     fn neural_row(shown: &str, loaded: bool, native: Option<(String, bool)>) -> Row {
         // The proxy DLL can load without a usable runtime or model.
         match native {
@@ -576,6 +713,67 @@ mod sampler {
 
     fn gb(bytes: u64) -> f64 {
         bytes as f64 / f64::from(1u32 << 30)
+    }
+
+    /// Full F1 uses total usable RAM as the fixed scale. The remainder includes
+    /// the OS and shared pages as well as other processes.
+    fn ram_rows(rows: &mut Vec<Row>, s: &Readings, compact: bool) {
+        use jaxe_core::i18n::text;
+        const GAME: [u8; 3] = [121, 218, 234];
+        const OTHER_RAM: [u8; 3] = [189, 163, 247];
+        // Keep the figures within five cells even on machines with over a TB.
+        let amount = |gb: f64| {
+            if gb >= 999.95 {
+                format!("{gb:.0}")
+            } else {
+                format!("{gb:.1}")
+            }
+        };
+        if let Some(available) = s.available.filter(|&n| s.total > 0 && n <= s.total) {
+            let used = s.total - available;
+            let game = s.resident.filter(|&n| n <= used);
+            let summary = match (compact, game) {
+                (true, Some(n)) => format!("RAM  Jaxe {} GB", amount(gb(n))),
+                _ => format!("RAM {}/{} GB", amount(gb(used)), amount(gb(s.total))),
+            };
+            let left = format!("{} GB {}", amount(gb(available)), text("perf.ram_avail"));
+            rows.push(line(&summary, left, VALUE));
+            if !compact && let Some(game) = game {
+                let share = |n: u64| {
+                    (u128::from(n) * u128::from(u16::MAX) / u128::from(s.total)) as u16
+                };
+                let first = share(game);
+                rows.push(Row {
+                    band: Band::Meter {
+                        parts: vec![(first, GAME), (share(used) - first, OTHER_RAM)],
+                        mark: None,
+                        thick: 4,
+                    },
+                    spans: Vec::new(),
+                });
+                rows.push(Row {
+                    band: Band::Plain,
+                    spans: vec![
+                        span(0, format!("Jaxe {} GB", amount(gb(game))), Tone::Rgb(GAME)),
+                        right(
+                            format!("{} {} GB", text("perf.ram_other"), amount(gb(used - game))),
+                            Tone::Rgb(OTHER_RAM),
+                        ),
+                    ],
+                });
+            }
+        } else if let Some(game) = s.resident {
+            rows.push(line("RAM  Jaxe", format!("{:.1} GB", gb(game)), VALUE));
+        }
+        if !compact && let Some((used, limit)) = s.commit_mib.filter(|&(_, limit)| limit > 0) {
+            let value = |mib: usize| amount(mib as f64 / 1024.0);
+            let left = limit.saturating_sub(used);
+            rows.push(line(
+                &format!("{} {}/{} GB", text("perf.commit"), value(used), value(limit)),
+                format!("{} GB {}", value(left), text("perf.commit_left")),
+                VALUE,
+            ));
+        }
     }
 
     /// A pool's colour, distinct from the others' on the panel's dark
@@ -1291,16 +1489,8 @@ mod sampler {
             {
                 memory(&mut rows, g[0][0], g[0][1], true, false);
             }
-            if on(RAM)
-                && let Some(used) = readings.resident
-            {
-                let all = used + readings.available.unwrap_or(0);
-                rows.push(bar(
-                    "RAM",
-                    used as f32 / all.max(1) as f32,
-                    format!("{:.1} GB", gb(used)),
-                    Tone::Rgb(WHITE),
-                ));
+            if on(RAM) {
+                ram_rows(&mut rows, &readings, true);
             }
             // Detached HUD items also arrive here with just their own bit set.
             let cpu = cpu_text(None, readings, mask | CPU);
@@ -1497,11 +1687,8 @@ mod sampler {
                     .is_some_and(|[game, cache]| game.is_some() && game == cache);
                 drive_rows(&mut rows, &readings, shared);
             }
-            if on(RAM)
-                && let Some(resident) = readings.resident
-            {
-                let all = resident + readings.available.unwrap_or(0);
-                rows.push(bar("RAM", resident as f32 / all.max(1) as f32, format!("{:.1} GB", gb(resident)), VALUE));
+            if on(RAM) {
+                ram_rows(&mut rows, &readings, false);
             }
             // The card's memory as asked once above for this refresh.
             if let Some(g) = groups {
@@ -1552,18 +1739,22 @@ mod sampler {
                 }
             }
             if on(SYSTEM) {
+                // Reuse two duplicate readouts for the RAM split and commit.
+                // A separate Hardware & session panel keeps its own summary.
+                let detail = if on(RAM) {
+                    right(format!("SESSION {}", session()), VALUE)
+                } else {
+                    let ram = readings
+                        .resident
+                        .map_or_else(String::new, |n| format!("{:.1} GB  ", gb(n)));
+                    right(format!("{ram}{mean_ms:.1} MS"), VALUE)
+                };
+                let room = detail.column.saturating_sub(2).min(22) as usize;
                 rows.push(Row {
                     band: Band::Plain,
-                    spans: {
-                        let mut v = vec![span(0, cut(cpu_name(), 22), Tone::Rgb(NAME))];
-                        let ram = readings
-                            .resident
-                            .map_or_else(String::new, |n| format!("{:.1} GB  ", gb(n)));
-                        v.push(right(format!("{ram}{mean_ms:.1} MS"), Tone::Rgb(WHITE)));
-                        v
-                    },
+                    spans: vec![span(0, cut(cpu_name(), room), Tone::Rgb(NAME)), detail],
                 });
-                if let Some(available) = readings.available {
+                if !on(RAM) && let Some(available) = readings.available {
                     let total = readings.total;
                     let used = total.saturating_sub(available);
                     let percent = used as f64 * 100.0 / total.max(1) as f64;
@@ -1608,13 +1799,15 @@ mod sampler {
                         v
                     },
                 });
-                rows.push(Row {
-                    band: Band::Plain,
-                    spans: vec![
-                        span(0, "SESSION", Tone::Rgb(NAME)),
-                        right(session(), Tone::Rgb(WHITE)),
-                    ],
-                });
+                if !on(RAM) {
+                    rows.push(Row {
+                        band: Band::Plain,
+                        spans: vec![
+                            span(0, "SESSION", Tone::Rgb(NAME)),
+                            right(session(), VALUE),
+                        ],
+                    });
+                }
             }
             // Host pipelines made and loaded so far; and, while any is being
             // made, those being made now and those queued behind them (the
@@ -1628,26 +1821,36 @@ mod sampler {
                 (false, true) => ("IDLE", Tone::Dim),
                 (false, false) => ("OFF", Tone::Dim),
             };
-            let major = |v: &str| v.trim().split('.').next().unwrap_or("?").to_owned();
             if on(RENDER) {
                 if let Ok(console) = std::env::var("JAXE_CONSOLE_SHOWN") {
                     rows.push(line("PROFILE", console, VALUE));
                 }
                 let profile = std::env::var("JAXE_GPU_PROFILE_SHOWN").unwrap_or_default();
-                let profile = ["RX 9000", "RX 7000", "RX 6000", "RX 5000", "Legacy"]
-                    .into_iter()
-                    .find(|name| name.eq_ignore_ascii_case(profile.trim()))
-                    .unwrap_or("Other");
+                let profile = [
+                    "RX 9000",
+                    "RX 7000",
+                    "RX 6000",
+                    "RX 5000",
+                    "Legacy",
+                    "Vega",
+                    "GTX 9xx",
+                    "GTX 10xx",
+                    "GTX 16xx",
+                    "RTX 20xx",
+                    "RTX 30xx",
+                    "RTX 40xx",
+                    "RTX 50xx",
+                    "NVIDIA",
+                    "Intel Arc",
+                ]
+                .into_iter()
+                .find(|name| name.eq_ignore_ascii_case(profile.trim()))
+                .unwrap_or("Other");
                 rows.push(line(jaxe_core::i18n::text("perf.gpu_profile"), profile, VALUE));
+                rows.push(line(jaxe_core::i18n::text("perf.gpu_driver"), graphics_driver(), VALUE));
                 rows.push(line("RT", rt_line.0, rt_line.1));
                 let nr_shown = std::env::var("JAXE_NR_SHOWN").unwrap_or_default();
-                let nr_loaded = !nr_shown.is_empty()
-                    && std::env::var("JAXE_NR_PROXY").is_ok_and(|p| {
-                        let wide: Vec<u16> = p.encode_utf16().chain(Some(0)).collect();
-                        // SAFETY: a NUL-ended path; only looks up a module already loaded, takes no reference.
-                        !unsafe { windows_sys::Win32::System::LibraryLoader::GetModuleHandleW(wide.as_ptr()) }
-                            .is_null()
-                    });
+                let nr_loaded = !nr_shown.is_empty() && module_loaded("JAXE_NR_PROXY");
                 rows.push(neural_row(&nr_shown, nr_loaded, crate::nr::status()));
                 let pt = std::env::var("JAXE_PT_SHOWN").unwrap_or_default();
                 let pt = match pt.as_str() {
@@ -1655,21 +1858,13 @@ mod sampler {
                     _ => ("OFF".to_owned(), Tone::Dim),
                 };
                 rows.push(line("PATH TRACING", pt.0, pt.1));
-                // Upscaler: who upscales and which version runs. The title's own FSR call is answered by AMD's PC
-                // runtime too (its version shows), so "GAME" means the title picked it, not that the console's runs.
-                let up = match (crate::dlss::upscaler(), crate::fsr::version()) {
-                    (crate::dlss::DLSS, _) => ("DLSS".to_owned(), Tone::Rgb(GENERATED)),
-                    (crate::dlss::XESS, _) => (
-                        format!("XESS {}", crate::xess::version().unwrap_or_default()),
-                        Tone::Rgb(GENERATED),
-                    ),
-                    (crate::dlss::FSR, Some(v)) => {
-                        (format!("FSR {} ({v})", major(&v)), Tone::Rgb(GENERATED))
-                    }
-                    (_, Some(v)) => (format!("FSR {} ({v}) GAME", major(&v)), VALUE),
-                    _ => ("GAME OWN".to_owned(), Tone::Dim),
-                };
-                rows.push(line("UPSCALER", up.0, up.1));
+                rows.push(upscaler_row(
+                    crate::dlss::upscaler(),
+                    crate::fsr::version().as_deref(),
+                    &std::env::var("JAXE_UPSCALER_VARIANT").unwrap_or_default(),
+                    module_loaded("JAXE_UPSCALER_MODULE"),
+                    crate::anr::status(),
+                ));
                 // Its mode (XeSS: the one it was made with; others: by the render size's part of the output's) at the
                 // last upscale (the sizes stand under the rate).
                 let [rw, _, ow, _] = crate::dlss::sizes();
@@ -1693,31 +1888,14 @@ mod sampler {
                 }
             }
             if on(FRAME_GEN) {
-                let each = crate::dlssfg::generated_each();
-                let fg = match crate::dlssfg::running() {
-                    _ if crate::xefg::active() => match crate::xefg::status() {
-                        Some((v, shown)) => (format!("XESS FG {v} {shown}X"), Tone::Rgb(GENERATED)),
-                        None => ("XESS FG WAITING".to_owned(), Tone::Dim),
-                    },
-                    // JAXE_FG_LABEL: the launcher names a DLSS-G stand-in (ANR through OptiScaler) so the panel does not say DLSS.
-                    Some(crate::dlssfg::Generator::Dlss) if each > 0 => {
-                        let name =
-                            std::env::var("JAXE_FG_LABEL").unwrap_or_else(|_| "DLSS".to_owned());
-                        (
-                            format!("{} {}X", name.to_uppercase(), each + 1),
-                            Tone::Rgb(GENERATED),
-                        )
-                    }
-                    Some(_) if each > 0 => {
-                        let v = crate::dlssfg::fsr_version();
-                        (
-                            format!("FSR {} ({v}) {}X", major(&v), each + 1),
-                            Tone::Rgb(GENERATED),
-                        )
-                    }
-                    _ => ("OFF".to_owned(), Tone::Dim),
-                };
-                rows.push(line("FRAME GEN", fg.0, fg.1));
+                rows.push(frame_gen_row(
+                    crate::xefg::active(),
+                    crate::xefg::status(),
+                    crate::dlssfg::running(),
+                    crate::dlssfg::generated_each(),
+                    &std::env::var("JAXE_FG_ROUTE").unwrap_or_default(),
+                    module_loaded("JAXE_FG_MODULE"),
+                ));
                 // Anti-Lag 2: on, with the driver's per-frame updates (they grow while it works, in the world only: the
                 // update runs at the start of each simulation tick).
                 let al = match crate::antilag::status() {
@@ -1778,6 +1956,86 @@ mod sampler {
     mod tests {
         use super::super::{ALL_ITEMS, ITEMS};
         use super::*;
+
+        fn check_label(row: Row, label: &str, value: &str) {
+            assert_eq!(row.spans[0].text, label);
+            assert_eq!(row.spans[1].text, value);
+            assert!(usize::from(row.spans[1].column) > label.len(), "{row:?}");
+        }
+
+        #[test]
+        fn upscaler_shows_provider_separately_from_ffx_input_and_fallback() {
+            use crate::anr::Status::Inactive;
+            use crate::dlss::{DLSS, FSR, OWN};
+            for (variant, loaded, v, expected) in [
+                ("fp8-exact", true, "4.1.2", "FSR 4 FP8 EXACT LOADED"),
+                ("fp8-exact", false, "4.1.2", "FSR 4 (4.1.2)"),
+                ("fp8-exact", true, "3.1.6", "FSR 3 (3.1.6)"),
+                ("noexcuse", true, "4.1.2", "NOEXCUSE-SR LOADED"),
+                ("noexcuse", false, "4.1.2", "NOEXCUSE-SR NOT LOADED"),
+                ("dittosr", true, "3.1.6", "DITTOSR 0.7.1 LOADED"),
+                ("dittosr", false, "3.1.6", "DITTOSR NOT LOADED"),
+                ("", false, "3.1.6", "FSR 3 (3.1.6)"),
+                ("exact", true, "4.1.2", "FSR 4 EXACT (4.1.2)"),
+                ("exact", true, "3.1.6", "FSR 3 (3.1.6)"),
+                ("exact", false, "4.1.2", "FSR 4 (4.1.2)"),
+                ("lite", true, "4.1.2", "FSR 4.1.2 LITE REQUESTED"),
+                ("lite", false, "4.1.2", "FSR 4 (4.1.2)"),
+                ("nr-exact", true, "4.1.2", "FSR 4 EXACT AMD-NR SET"),
+                ("nr-lossy-experimental", true, "4.1.2", "FSR 4 LOSSY EXP AMD-NR SET"),
+            ] {
+                check_label(upscaler_row(FSR, Some(v), variant, loaded, Inactive), "UPSCALER", expected);
+            }
+            check_label(upscaler_row(DLSS, None, "dittosr", true, Inactive), "UPSCALER", "DLSS");
+            check_label(upscaler_row(OWN, None, "lite", true, Inactive), "UPSCALER", "GAME OWN");
+        }
+
+        #[test]
+        fn upscaler_shows_pending_anr_then_the_actual_provider() {
+            use crate::anr::Status::{Active, Inactive, Starting};
+            use crate::dlss::{DLSS, FSR};
+            for (status, expected) in [
+                (Starting("ANR SR"), "ANR SR STARTING"),
+                (Starting("ANR RR"), "ANR RR STARTING"),
+                (Active("ANR SR"), "ANR SR"),
+                (Active("ANR RR"), "ANR RR"),
+                (Inactive, "FSR 3 (3.1.6)"),
+            ] {
+                check_label(upscaler_row(FSR, Some("3.1.6"), "", false, status), "UPSCALER", expected);
+            }
+            check_label(upscaler_row(FSR, Some("4.1.2"), "", false, Inactive), "UPSCALER", "FSR 4 (4.1.2)");
+            check_label(upscaler_row(DLSS, None, "", false, Starting("ANR RR")), "UPSCALER", "DLSS");
+        }
+
+        #[test]
+        fn frame_gen_shows_only_the_live_generator_and_its_reported_multiplier() {
+            use crate::dlssfg::Generator::{Dlss, Fsr};
+            let xe = |route, loaded| {
+                frame_gen_row(true, Some(("2.1.0".into(), 2)), None, 0, route, loaded)
+            };
+            check_label(xe("xefg-opti", true), "FRAME GEN", "XESS FG 2.1.0 2X OPTISCALER");
+            check_label(xe("xefg-opti", false), "FRAME GEN", "XESS FG 2.1.0 2X");
+            check_label(xe("xefg-nr", true), "FRAME GEN", "XESS FG 2.1.0 2X AMD-NR");
+            check_label(xe("", false), "FRAME GEN", "XESS FG 2.1.0 2X");
+            let waiting = frame_gen_row(true, None, None, 0, "xefg-opti", true);
+            check_label(waiting, "FRAME GEN", "XESS FG WAITING OPTISCALER");
+            let fg = |g, n, route| frame_gen_row(false, None, g, n, route, true);
+            check_label(fg(Some(Dlss), 2, "anr"), "FRAME GEN", "ANR OPTISCALER 3X");
+            check_label(fg(Some(Dlss), 0, "anr"), "FRAME GEN", "OFF");
+            check_label(fg(None, 0, "xefg-opti"), "FRAME GEN", "OFF");
+            check_label(fg(None, 0, "manual"), "FRAME GEN", "MANUAL OPTISCALER UNKNOWN");
+            check_label(fg(Some(Fsr), 1, "noexcuse-fg"), "FRAME GEN", "NOEXCUSE-FG LOADED");
+            check_label(fg(None, 0, "noexcuse-fg"), "FRAME GEN", "OFF");
+            check_label(
+                frame_gen_row(false, None, Some(Fsr), 1, "noexcuse-fg", false),
+                "FRAME GEN",
+                "NOEXCUSE-FG NOT LOADED",
+            );
+            let fsr = fg(Some(Fsr), 1, "fsr-nr");
+            assert!(fsr.spans[1].text.starts_with("FSR "));
+            assert!(fsr.spans[1].text.ends_with(" 2X AMD-NR"));
+            assert!(!fg(Some(Fsr), 1, "xefg-nr").spans[1].text.contains("AMD-NR"));
+        }
 
         #[test]
         fn f9_proxy_requests_do_not_claim_active_neural_rendering() {
@@ -1941,6 +2199,31 @@ mod sampler {
                 let [r, g, b] = accent();
                 assert!(p.pixels.iter().filter(|&&q| q == [r, g, b, 255]).count() > p.width as usize);
             }
+        }
+
+        #[test]
+        fn ram_without_consistent_residency_never_subtracts_commit() {
+            let mut s = Readings {
+                total: 32 << 30,
+                available: Some(12 << 30),
+                private_commit: Some(14 << 30),
+                ..Default::default()
+            };
+            for resident in [None, Some(21 << 30)] {
+                s.resident = resident;
+                for compact in [false, true] {
+                    let mut rows = Vec::new();
+                    ram_rows(&mut rows, &s, compact);
+                    assert_eq!(rows.len(), 1);
+                    assert_eq!(rows[0].spans[0].text, "RAM 20.0/32.0 GB");
+                }
+            }
+            s.resident = None;
+            s.available = None;
+            s.commit_mib = Some((0, 0));
+            let mut rows = Vec::new();
+            ram_rows(&mut rows, &s, false);
+            assert!(rows.is_empty());
         }
 
         #[test]

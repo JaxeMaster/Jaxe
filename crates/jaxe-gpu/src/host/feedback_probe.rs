@@ -184,8 +184,12 @@ fn sampler_feedback_maps_only_the_requested_bc7_mip() {
     );
     let code = std::fs::read(&shader).unwrap();
     std::fs::remove_file(shader).unwrap();
-    // SAFETY: private descriptor pair and readback fence. The dispatch requests
-    // a level via feedback only, without reading any unbacked BC7 blocks.
+    let counts = crate::mip_samples::Counters::new(2).unwrap();
+    let sampled = std::sync::Arc::<std::sync::atomic::AtomicU64>::default();
+    let unused = std::sync::Arc::<std::sync::atomic::AtomicU64>::default();
+    counts.bind(0, sampled.clone());
+    counts.bind(1, unused.clone());
+    // SAFETY: private descriptor pair, retained counter UAV, tier-2 null tile reads and a readback fence.
     unsafe {
         let d8: ID3D12Device8 = device.cast().unwrap();
         let mut options = D3D12_FEATURE_DATA_D3D12_OPTIONS7::default();
@@ -304,6 +308,7 @@ fn sampler_feedback_maps_only_the_requested_bc7_mip() {
         list.SetPipelineState(&pso);
         list.SetComputeRootSignature(&root);
         list.SetComputeRootDescriptorTable(0, table);
+        list.SetComputeRootUnorderedAccessView(1, counts.gpu_address());
         list.Dispatch(1, 1, 1);
         list.ResourceBarrier(&[transition(&feedback, uav, resolve)]);
         list.cast::<ID3D12GraphicsCommandList1>()
@@ -345,9 +350,14 @@ fn sampler_feedback_maps_only_the_requested_bc7_mip() {
             }
         }
         out.Unmap(0, None);
-        assert_eq!(wants, vec![(2, 2, 1)]);
-        // The returned level determines the visible range of a new backing.
-        let (replacement, extra) = mip_tiles::reserve(h, desc, wants[0].2).unwrap();
+        assert_eq!(counts.sample(123), 1);
+        assert_eq!(counts.sample(124), 0);
+        assert_eq!(sampled.load(std::sync::atomic::Ordering::Relaxed), 123);
+        assert_eq!(unused.load(std::sync::atomic::Ordering::Relaxed), 0);
+        assert_eq!(wants, vec![(2, 2, 1), (22, 4, 9)]);
+        // The bound view spans all eleven mips. Only two cells were touched.
+        let first = wants.iter().map(|&(_, _, level)| level).min().unwrap();
+        let (replacement, extra) = mip_tiles::reserve(h, desc, first).unwrap();
         assert_eq!(extra.first(), 1);
         assert!(extra.bytes() >= before);
         let (wait, empty) = h.small_list().unwrap();

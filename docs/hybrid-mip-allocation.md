@@ -2,6 +2,10 @@
 
 Jaxe automatically uses tiled backing for eligible streamed textures. To use ordinary placed textures, set `JAXE_MIP_TILES=0` and restart. Remove the override or set it to `1` to restore automatic selection. The setting does not change the HUD, frame limit or save data.
 
+## Hardware sampler feedback probe
+
+The diagnostic `jaxe feedback-shader INPUT OUTPUT --instruction OFFSET --texture SRV --feedback UAV` generates a validated DXIL variant for an explicit-LOD pixel sample. Use decimal offsets and heap indices. Bind an SRV and a distinct paired MinMip UAV on a feedback-capable device for replay. Keep the variant out of ordinary caches. The device test samples a missing level and a backed tail, decodes touched regions and uses the finest requested level for a separate allocation. Gameplay retention still uses bound views. This diagnostic does not drive automatic eviction.
+
 ## When the pool is useful
 
 A streamed texture can already be small. For example, when a 2048 × 2048 texture starts at its second level, the host usually creates a 1024 × 1024 resource. That compact resource has no unused prefix. If additional detail is likely to stream in, reserving the full virtual chain can let Jaxe map the higher levels later without copying the rest of the texture.
