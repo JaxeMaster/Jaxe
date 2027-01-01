@@ -117,13 +117,34 @@ impl Song {
             .make_audio_decoder(track.codec_params.as_ref()?.audio()?, &Default::default())
             .ok()?;
         let (mut artist, mut title) = wav.unwrap_or_default();
-        if let Some(tags) = format.metadata().current() {
+        // The probe can queue the ID3v1 footer before the Unicode header.
+        // Prefer ID3v2 per field, even when the legacy text looks valid.
+        let mut metadata = format.metadata();
+        let mut artist_rank = 0;
+        let mut title_rank = 0;
+        while let Some(tags) = metadata.current() {
+            use symphonia::core::meta::well_known::{METADATA_ID_ID3V1, METADATA_ID_ID3V2};
+            let rank = match tags.info.metadata {
+                METADATA_ID_ID3V1 => 1,
+                METADATA_ID_ID3V2 => 3,
+                _ => 2,
+            };
             for tag in &tags.media.tags {
-                match &tag.std {
-                    Some(StandardTag::Artist(s)) => artist = display(s, 40),
-                    Some(StandardTag::TrackTitle(s)) => title = display(s, 64),
-                    _ => {}
+                let (value, limit, field, priority) = match &tag.std {
+                    Some(StandardTag::Artist(s)) => (s, 40, &mut artist, &mut artist_rank),
+                    Some(StandardTag::TrackTitle(s)) => (s, 64, &mut title, &mut title_rank),
+                    _ => continue,
+                };
+                if rank > *priority {
+                    let text = display(value, limit);
+                    if !text.is_empty() {
+                        *field = text;
+                        *priority = rank;
+                    }
                 }
+            }
+            if metadata.pop().is_none() {
+                break;
             }
         }
         if title.is_empty() {
@@ -686,6 +707,16 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "set RADIO_TEST_MP3 and RADIO_TEST_LABEL to a tagged file and its playlist label"]
+    fn decoded_mp3_matches_playlist_label() {
+        let path = PathBuf::from(std::env::var_os("RADIO_TEST_MP3").unwrap());
+        let label = std::env::var("RADIO_TEST_LABEL").unwrap();
+        let song = Song::open(&path).unwrap();
+        // Keep private library metadata out of the test output.
+        assert!(format!("{} - {}", song.artist, song.title) == label, "playlist label mismatch");
+    }
+
+    #[test]
     fn unicode_id3_tags_reach_the_player_with_decodable_mp3_audio() {
         let dir = Music::temp("id3");
         let path = dir.0.join("placeholder.mp3");
@@ -717,6 +748,7 @@ mod tests {
             let mut file = b"ID3".to_vec();
             file.extend([version, 0, 0, 0, 0, 0, tags.len() as u8]);
             file.extend(tags);
+            let frames = file.len();
             // Empty MPEG-1 Layer III frames at 128 kb/s, 44.1 kHz.
             for _ in 0..5 {
                 file.extend([0xff, 0xfb, 0x90, 0x64]);
@@ -728,6 +760,30 @@ mod tests {
             let mut pcm = [1.; 64];
             assert_eq!(song.fill(&mut pcm, 1.), 32);
             assert_eq!(pcm, [0.; 64]);
+            drop(song);
+
+            // Older tag writers also append a lossy Latin-1 footer. It
+            // should supply missing fields but never replace ID3v2 text.
+            let mut footer = [0u8; 128];
+            footer[..6].copy_from_slice(b"TAG???");
+            footer[33..39].copy_from_slice(b"Legacy");
+            let mut both = std::fs::read(&path).unwrap();
+            both.extend(footer);
+            std::fs::write(&path, &both).unwrap();
+            let song = Song::open(&path).unwrap();
+            assert_eq!((song.artist.as_str(), song.title.as_str()), (artist, title));
+            drop(song);
+
+            // The newer tag has a title and an album but no artist.
+            both[10..14].copy_from_slice(b"TALB");
+            std::fs::write(&path, &both).unwrap();
+            let partial = Song::open(&path).unwrap();
+            assert_eq!((partial.artist.as_str(), partial.title.as_str()), ("Legacy", title));
+            drop(partial);
+
+            std::fs::write(&path, &both[frames..]).unwrap();
+            let legacy = Song::open(&path).unwrap();
+            assert_eq!((legacy.artist.as_str(), legacy.title.as_str()), ("Legacy", "???"));
         }
     }
 
