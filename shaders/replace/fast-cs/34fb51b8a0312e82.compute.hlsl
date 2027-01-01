@@ -265,6 +265,7 @@ void main(uint3 dtid : SV_DispatchThreadID)
 
     // 5. Temporal reprojection and diffuse GI accumulation.
     float4 reprojW = 0.0f;
+    bool4 prevHasSpec = false;
     float3 diffOut = curDiff;
     float  blendFactor = 0.0f;
     float  specHistFactor = 1.0f;
@@ -291,7 +292,9 @@ void main(uint3 dtid : SV_DispatchThreadID)
         Texture2D<float4> prevNormTex  = ResourceDescriptorHeap[min(tab1_384.z, NULL_VIEW_SLOT)];
         Texture2D<float4> prevMetaTex  = ResourceDescriptorHeap[min(tab1_128.x, NULL_VIEW_SLOT)];
 
-        float4 gPrevDepth = abs(prevDepthTex.GatherRed(s0, gatherUV));
+        float4 signedDepth = prevDepthTex.GatherRed(s0, gatherUV);
+        prevHasSpec = signedDepth < 0.0f;
+        float4 gPrevDepth = abs(signedDepth);
         float4 gPrevNormX = prevNormTex.GatherRed(s0, gatherUV);
         float4 gPrevNormY = prevNormTex.GatherGreen(s0, gatherUV);
         uint4  gPrevMeta  = asuint(prevMetaTex.GatherRed(s0, gatherUV));
@@ -589,13 +592,19 @@ void main(uint3 dtid : SV_DispatchThreadID)
 #endif
         float3 tmSpec  = tonemap_fwd(curSpec, tonemapScale);
 
-        if (blendFactor > 0.0f)
+        // Only negative depth marks a primary specular write. Keep the
+        // diffuse and translucent weights independent of that marker.
+        float4 specW = select(prevHasSpec, reprojW, 0.0f);
+        float specSum = dot(specW, 1.0f.xxxx);
+        if (blendFactor > 0.0f && specSum > 0.0f)
         {
+            if (any(specW != reprojW))
+                specW *= rcp(specSum);
             Texture2D<float4> prevSpecTex = ResourceDescriptorHeap[min(tab1_128.y, NULL_VIEW_SLOT)];
             float4 gSpecR = prevSpecTex.GatherRed(s1, gatherUV);
             float4 gSpecG = prevSpecTex.GatherGreen(s1, gatherUV);
             float4 gSpecB = prevSpecTex.GatherBlue(s1, gatherUV);
-            float3 prevSpec = weighted_gather_rgb(reprojW, gSpecR, gSpecG, gSpecB) * prevExp;
+            float3 prevSpec = weighted_gather_rgb(specW, gSpecR, gSpecG, gSpecB) * prevExp;
             float3 tmPrevSpec = tonemap_fwd(prevSpec, tonemapScale);
             float specBlend = (blendFactor * specHistFactor) * viewAlign;
 #if defined(JAXE_MOTION_DENOISE) && defined(JAXE_SHADE_DENOISE)
