@@ -331,6 +331,12 @@ try {
     Read-Form
     $beforePicks = [IO.File]::ReadAllText("$dir\launcher-wrote.ini")
     Start-Benchmark $s $hw | Out-Null
+    foreach ($line in 'game: frame_rate = 60','game: frame_gen = off','game: resolution = 1920x1080') {
+        if ($line -notin $runs[-1]) {
+            $actual = $runs[-1] -match '^game: (frame_rate|frame_gen|resolution) ='
+            throw "Benchmark lost $line after reading Play settings ($actual)"
+        }
+    }
     if ($script:lastArguments[-2] -ne '--' -or $script:lastArguments[-1] -ne '-skipToIIS' -or
         $script:lastStartupProfile -or $s.Intro -ne 'Play') { throw 'Benchmark must skip the intro independently of Play' }
     if (!($runs[-1] -match '^release=2026\.12\.22\.2 mode=benchmark startedUtc=')) { throw 'Benchmark mislabeled as Play' }
@@ -342,8 +348,9 @@ try {
         [IO.File]::ReadAllText("$personal\0") -ne 'personal') { throw 'Benchmark save isolation failed' }
     $firstData = $env:JAXE_DATA_DIR
     $boxes.Intro = 'Skip'
-    $env:JAXE_BENCH_SET = 'Intro=Play'
+    $env:JAXE_BENCH_SET = 'Intro=Play;FrameRate=30'
     Start-Benchmark $s $hw | Out-Null
+    if ('game: frame_rate = 30' -notin $runs[-1]) { throw 'Benchmark ignored explicit FrameRate=30' }
     if ('-skipToIIS' -in $script:lastArguments) { throw 'Benchmark ignored explicit Intro=Play' }
     Read-Form
     $bench = [ordered]@{_Bench=1}
