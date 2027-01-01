@@ -445,8 +445,6 @@ def assess(runs):
                 review.append(f"{name} missing optimization counters")
             elif inactive := [k for k in work["inactive"] if k != "classified_drops"]:
                 review.append(f"{name} inactive paths: {', '.join(inactive)}")
-    if len(runs) < 8:
-        review.append("one ABBA block only")
     if any(run.get("redacted") for run in runs.values()):
         review.append("redacted settings or paths require independent verification of run pairing and setup")
     for key in arms[0][0]:

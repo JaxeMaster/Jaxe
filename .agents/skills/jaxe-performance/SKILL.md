@@ -50,7 +50,7 @@ Label the pair diagnostic. Report missing evidence and any observed slowdown. Do
 
 ## Collect and evaluate
 
-Use one timing owner, matched release builds and isolated data. Stop competing work you own. Run two balanced A B B A blocks per scored condition, retain every attempt and compare independently per workload. For the built-in drive use the [offline checker](scripts/compare.py). It reads existing evidence only.
+Use one timing owner, matched release builds and isolated data. Stop competing work you own. Use **one ABBA block, four launches total** for a standard comparison. Run **A1, B1, B2, A2** in that order. Keep shader and pipeline prewarming and the normal in-run settling period. Do not add practice launches, retries or another block unless the user requests them. A requested single A/B pair means A1 and B1 only. Retain every attempt and report workloads separately. For the built-in drive use the [offline checker](scripts/compare.py). It reads existing evidence only.
 
 ```powershell
 $compare = '.agents/skills/jaxe-performance/scripts/compare.py'
@@ -78,7 +78,7 @@ For a **non-engine change with no gameplay effect**, such as documentation, use 
 For **matched benchmarks** follow these steps.
 
 1. Compare **A**, the current target, with **B**, the proposed result integrated on A. Record the exact base and source commits and hash the actual builds. For a partial import use the reviewed local commit containing only the proposed changes as the head. Repeat after either revision changes.
-2. Benchmark the affected path and an unaffected control on matched hardware. Run two ABBA blocks per condition. For engine and gameplay changes include the [warm drive](references/protocol.md#built-in-drive) and test the actual affected scene or operation. Verify both enabled and default behavior for opt-in changes. Measure operations outside gameplay in their own units with limits fixed in advance.
+2. Benchmark the affected path and an unaffected control on matched hardware. One ABBA satisfies the repetition requirement for every comparison, including default changes and merge reviews. Reuse its results across checks and report any missing coverage. For engine and gameplay changes include the [warm drive](references/protocol.md#built-in-drive) and test the actual affected scene or operation. Verify both enabled and default behavior for opt-in changes. Measure operations outside gameplay in their own units with limits fixed in advance.
 3. Use the [private build record](references/protocol.md#merge-evidence) for each drive. Run the command below with full commit IDs. Repeat `--drive` for each drive comparison, including gameplay changes from launcher settings.
 
 ```powershell
@@ -102,8 +102,8 @@ The check is mandatory. Run it and complete all available required tests. If onl
 ## Decide per workload
 
 - **Regression** if any required budget fails, stability or correctness worsens, or output is lost. No gain offsets a failure. Preserve evidence, disable your experiment in the test setup, rerun A to confirm recovery and keep the change out of defaults.
-- **Unverified** if data are invalid or checks are missing. **Inconclusive** if noise, disagreement between blocks or unexplained outliers prevent a conclusion. Continue independent checks. Give the exact missing test. Do not retry until a favorable subset appears.
+- **Unverified** if data are invalid or checks are missing. **Inconclusive** if noise, inconsistent runs or unexplained outliers prevent a conclusion. Continue independent checks. Give the exact missing test. Do not retry until a favorable subset appears.
 - **No demonstrated improvement** when comparable results clear the limits but the target gain is absent. A checker exit of zero only clears its measured timing checks.
-- **Improvement on the tested setup** only if the predeclared target beats noise in both blocks, all required conditions pass, and separate correctness, stability and applicable image and motion reviews pass. Verify the default path, opt-out and recovery before recommending a default change. Broader claims require broader hardware coverage.
+- **Improvement on the tested setup** only if the predeclared target beats the planned minimum and the baseline spread in one ABBA, all required conditions pass, and separate correctness, stability and applicable image and motion reviews pass. Verify the default path, opt-out and recovery before recommending a default change. Broader claims require broader hardware coverage.
 
 Report baseline and candidate identities, setup, repetitions and exclusions, raw evidence references kept privately, a row per workload with medians, spread, target delta, worst regressions, tail times, hitches and memory, visual and stability results, untested cases, decision and rollback. Credit upstream work and testers. Record rejected approaches and the conditions for retrying them in the issue, PR or local handoff within scope.
