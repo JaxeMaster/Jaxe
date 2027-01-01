@@ -30,6 +30,8 @@ struct Fixture {
     unsigned first=0,tiles=0,available=4;
     bool stall=false;
     bool onPlayer=true,cutscene=false,riding=false,missing=false,fail=false;
+    bool partner=false,persistent=false,switching=false,wrongPartner=false;
+    unsigned jasonWrites=0,partnerQueries=0;
     unsigned alpha=255, drawn=0, next=0;
     void* user=nullptr;
     Tick tick=nullptr;
@@ -56,7 +58,27 @@ struct Fixture {
             memcpy(c.out,&rotation,12); c.retc=2;return 0;
         }
 #endif
-        if(n=="PLAYER::PLAYER_PED_ID") {
+        if(n=="PLAYER::_GET_PLAYER_CHARACTER_HASH") {
+            assert(c.argc==1 && a[0]==0);
+            c.out[0]=onPlayer?0xd058819fu:0x072b3ff4u;
+        } else if(n=="PLAYER::_GET_PARTNER_PED") {
+            assert(!onPlayer && c.argc==0);
+            ++partnerQueries;
+            c.out[0]=wrongPartner?33:partner?11:0;
+            c.out[1]=c.out[0]?0x100000002:0;
+            c.retc=2;
+        } else if(n=="PERSCHAR::_IS_PERSISTENT_CHARACTER_ENTITY_READY") {
+            assert(a[0]==0xd058819fu);
+            c.out[0]=persistent;
+        } else if(n=="PERSCHAR::_QUERY_PERSCHAR_INDEX_FROM_HASH") {
+            assert(persistent && a[0]==0xd058819fu);
+            c.out[0]=44;c.out[1]=55;c.retc=2;
+        } else if(n=="PERSCHAR::_GET_PERSCHAR_PED_INDEX") {
+            assert(a[0]==44 && a[1]==55);
+            c.out[0]=11;c.out[1]=0x100000002;c.retc=2;
+        } else if(n=="STREAMING::IS_PLAYER_SWITCH_IN_PROGRESS") {
+            c.out[0]=switching;
+        } else if(n=="PLAYER::PLAYER_PED_ID") {
             c.out[0]=onPlayer?11:22;
             c.out[1]=0x100000002;
             c.retc=2;
@@ -94,8 +116,9 @@ struct Fixture {
         else if(n=="ENTITY::IS_ENTITY_OCCLUDED") c.out[0]=occluded;
         else if(n=="CLOCK::GET_CLOCK_HOURS") c.out[0]=10;
         else if(n=="ENTITY::SET_ENTITY_ALPHA") {
+            if(a[0]==22) ++jasonWrites;
             assert(a[0]==11 && a[1]==0x100000002 && c.argc==4);
-            assert(a[2]==255 || (drawn>=2 && onPlayer && !cutscene && (!riding || !hud)));
+            assert(a[2]==255 || (drawn>=2 && (onPlayer || partner || persistent) && !cutscene && (!riding || !hud)));
             alpha=(unsigned)a[2];
         } else if(n=="ENTITY::DOES_ENTITY_EXIST") c.out[0]=1;
         else if(n=="ENTITY::GET_ENTITY_ALPHA") c.out[0]=alpha;

@@ -223,8 +223,29 @@ struct SceneFixture {
         auto seated=frame(true,false);
         assert(f.alpha==0 && f.drawn==before+2 && seated!=blocked);
         f.riding=false; f.occluded=false;
-        frame(false,false); assert(f.alpha==0);
+        auto controlled=frame(false,false); assert(f.alpha==0);
         puts("PASS door entry, seated/occluded pose, exit, same-player alpha reset");
+        f.switching=true;f.onPlayer=false;
+        auto absent=frame(false,false);
+        assert(controlled!=absent && std::all_of(absent.begin(),absent.end(),
+               [&](unsigned pixel){return pixel==absent.front();}));
+        assert(f.alpha==255 && f.partnerQueries==0);
+        f.switching=false;f.partner=true;
+        for(unsigned i=0;i<3;i++) frame(false,false);
+        assert(frame(false,false)==controlled && f.alpha==0 && f.partnerQueries>0 && !f.jasonWrites);
+        auto partnerBlocked=frame(true,false);
+        assert(partnerBlocked!=controlled && partnerBlocked!=absent);
+        f.partner=false;f.persistent=true;
+        assert(frame(true,false)==partnerBlocked && f.alpha==0);
+        f.persistent=false;f.wrongPartner=true;
+        unsigned previous=f.drawn;
+        assert(frame(false,false)==absent && f.alpha==255 && f.drawn==previous);
+        f.wrongPartner=false;
+        assert(frame(false,false)==absent && f.alpha==255);
+        f.onPlayer=true;
+        for(unsigned i=0;i<3;i++) frame(false,false);
+        assert(frame(false,false)==controlled && f.alpha==0 && !f.jasonWrites);
+        puts("PASS Jason unchanged, matching Lucia pixels, partner occlusion, persistent lookup, unload and return");
         Sleep(180); f.tick(f.user,.016); assert(f.alpha==255);
         puts("PASS missing scene draw releases the original player");
     }

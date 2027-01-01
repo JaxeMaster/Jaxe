@@ -29,10 +29,14 @@ constexpr const char* names[]={
     "ENTITY::IS_ENTITY_IN_AIR","INTERIOR::GET_INTERIOR_FROM_ENTITY","CLOCK::GET_CLOCK_HOURS","CLOCK::GET_CLOCK_MINUTES",
     "ENTITY::_GET_LAST_DRAWN_ROTATION_OF_ENTITY_BONE","MOBILE::_IS_PED_MOBILE_PHONE_ACTIVE",
     "MISC::_GET_PAUSE_STATE_FLAGS","ENTITY::GET_ENTITY_HEALTH","PED::GET_PED_LAST_DAMAGE_BONE",
-    "PED::GET_PED_BONE_INDEX","PED::_IS_BLOODY"
+    "PED::GET_PED_BONE_INDEX","PED::_IS_BLOODY",
+    "PLAYER::_GET_PLAYER_CHARACTER_HASH","PLAYER::_GET_PARTNER_PED",
+    "PERSCHAR::_IS_PERSISTENT_CHARACTER_ENTITY_READY","PERSCHAR::_QUERY_PERSCHAR_INDEX_FROM_HASH",
+    "PERSCHAR::_GET_PERSCHAR_PED_INDEX"
 };
 enum Native { Player,Model,Bone,World,CamPos,CamRot,Fov,Alpha,SetAlpha,Scene,Switch,Fade,Riding,Occluded,Exists,
-              Air,Inside,Hours,Minutes,Rotation,Phone,Paused,Health,DamageBone,PedBone,Bloody };
+              Air,Inside,Hours,Minutes,Rotation,Phone,Paused,Health,DamageBone,PedBone,Bloody,
+              Protagonist,Partner,Ready,Character,CharacterPed };
 constexpr const char* joints[]={
     "skel_pelvis","skel_spine0","skel_head","skel_l_upperarm","skel_l_forearm","skel_l_hand",
     "skel_r_upperarm","skel_r_forearm","skel_r_hand","skel_l_thigh","skel_l_calf","skel_l_foot",
@@ -286,6 +290,30 @@ struct Runtime {
             return {-.86f*cosf(t)*day,.05f+.3f*day,0,.24f+.19f*day};
         } catch(...) { return {}; }
     }
+    Ped target(Ped player) {
+        if(!player) return {};
+        if(invoke(Model,{player.lo,player.hi}).out[0]==luciaModel) return player;
+        // The partner may already be loaded during ordinary single-player
+        // play. Never request a spawn or write to the controlled character.
+        constexpr unsigned jason=0x072b3ff4u,lucia=0xd058819fu;
+        if(!pass || !hashes[Protagonist] ||
+           (unsigned)invoke(Protagonist,{0}).out[0]!=jason) return {};
+        auto verified=[&](Call c)->Ped {
+            Ped id{c.out[0],c.out[1]};
+            if(!id || id==player || !flag(Exists,{id.lo,id.hi}) ||
+                invoke(Model,{id.lo,id.hi}).out[0]!=luciaModel) return {};
+            return id;
+        };
+        if(hashes[Partner]) try {
+            auto partner=verified(invoke(Partner,{},2));
+            if(partner) return partner;
+        } catch(...) {}
+        if(!hashes[Ready] || !hashes[Character] || !hashes[CharacterPed] ||
+           !flag(Ready,{lucia})) return {};
+        auto handle=invoke(Character,{lucia},2);
+        if(!handle.out[0] && !handle.out[1]) return {};
+        return verified(invoke(CharacterPed,{handle.out[0],handle.out[1]},2));
+    }
     bool sample() {
         if(toggle.exchange(false)) enabled=!enabled;
         if(!enabled || flag(Switch) || flag(Fade)) return false;
@@ -295,9 +323,10 @@ struct Runtime {
         int menu=0;
         if(!pass && api->menu && api->menu(api->ctx,&menu)==0 && menu) return false;
         auto player=invoke(Player,{},2);
-        Ped id{player.out[0],player.out[1]};
+        Ped controlled{player.out[0],player.out[1]};
+        Ped id=target(controlled);
+        if(!id) return false;
         auto [l,h]=id;
-        if(!id || invoke(Model,{l,h}).out[0]!=luciaModel) return false;
         if(menuPause && hidden==id && tracking==id) {
             std::lock_guard lock(guard);
             if(pending.time && shown) { paused=true; return true; }
@@ -314,6 +343,8 @@ struct Runtime {
             resolveHands(id);
             resolveFace(id);
             tracking=id;
+            reportedFace=false;
+            if(id!=controlled) log("Lucia | tracking partner");
         }
         unsigned alpha=(unsigned)invoke(Alpha,{l,h}).out[0];
         // The game can reset opacity during an on-foot outfit update. Keep
@@ -363,9 +394,9 @@ struct Runtime {
             Vec pos=vector(CamPos)-origin, angles=vector(CamRot,{2});
             float fov=std::bit_cast<float>((unsigned)invoke(Fov).out[0]);
             s.camera=Camera::make(pos,angles,fov);
-            seat.update(s.camera,riding);
+            seat.update(s.camera,riding && id==controlled);
         } catch(...) {return recent();}
-        if(pass && hashes[Phone] && std::min((s.pose[5]-s.camera.pos).length(),
+        if(pass && id==controlled && hashes[Phone] && std::min((s.pose[5]-s.camera.pos).length(),
                                              (s.pose[8]-s.camera.pos).length())<.85f) {
             try {s.effects.phone=flag(Phone,{l,h});} catch(...) {}
         }
