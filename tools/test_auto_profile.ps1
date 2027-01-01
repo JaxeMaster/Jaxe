@@ -1,10 +1,10 @@
 # Run the actual first-start block, Detect button and launch resolver against synthetic hardware.
-param([string]$Launcher = "$PSScriptRoot\..\release\jaxe.ps1", [switch]$Wpf, [switch]$Upgrade, [switch]$Polaris, [switch]$Rdna1)
+param([string]$Launcher = "$PSScriptRoot\..\release\jaxe.ps1", [switch]$Wpf, [switch]$Advice, [switch]$Upgrade, [switch]$Polaris, [switch]$Rdna1)
 $ErrorActionPreference = 'Stop'
 $source = & "$PSScriptRoot\Export-Launcher.ps1" -Launcher $Launcher
 $source = $source.Replace('[System.Windows.Forms.Screen]::PrimaryScreen.Bounds', '$script:screen')
 # Run in a fresh STA process. Exercise real controls in a disposable, offline launcher.
-if ($Wpf) {
+if ($Wpf -or $Advice) {
     $fixture = Join-Path $env:TEMP ('jaxe-profile-ui-' + [guid]::NewGuid().ToString('N'))
     $oldLocal = $env:LOCALAPPDATA
     try {
@@ -35,6 +35,197 @@ if ($Wpf) {
         . "$fixture\launcher.ps1"
         $script:gameTimer.Stop()
         $script:padTimer.Stop()
+        if ($Advice) {
+            $system = @{ Build=26100; Windows='Windows'; Boot='UEFI' }
+            function Set-TestAdapter($gpu, $mb, $pci, $kind='discrete') {
+                $probe = ConvertFrom-GpuProbe "JAXE_DXGI`t$kind`t$pci`t$mb`tunknown`t$gpu`n" ''
+                Set-RebarStatus $probe $system
+            }
+            function Assert-AdviceKeys([string]$keys) {
+                $actual = @($script:adviceItems | ForEach-Object Key) -join ','
+                if ($actual -ne $keys) { throw "Expected [$keys] for $($barChip.Tag.Gpu), got [$actual]" }
+            }
+            function Click-Advice($button) {
+                $button.RaiseEvent([Windows.RoutedEventArgs]::new([Windows.Controls.Primitives.ButtonBase]::ClickEvent))
+            }
+            $s.ProfileRules = 'Updated'
+            $s.StreamBudget = '6000 MB'
+            Set-Val ProfileRules
+            Set-Val StreamBudget
+            Set-TestAdapter 'NVIDIA GeForce GTX 1050 Ti' 4096 '10DE:1C82'
+            $before = Get-Launch $hw $s -ForGame
+            if (($before.Cmd -join ' ') -notmatch '--stream-budget 6000') { throw 'Fixture did not emit the fixed budget' }
+            if (!$advicePanel -or $advicePanel.Visibility -ne 'Visible') { throw 'Play did not flag 6000 MB on a 4 GB card' }
+            Assert-AdviceKeys StreamBudget
+            Select-Page $pGr.Index
+            $row = $script:uiRows.StreamBudget
+            $icon = $row.Border.FindName('Advice')
+            if ($icon.Visibility -ne 'Visible' -or !$icon.ToolTip) { throw 'Lazy row lost its warning' }
+            Click-Advice $adviceToggle
+            if ($adviceDetails.Visibility -ne 'Visible') { throw 'Review button did not expand' }
+            Click-Advice $adviceHide
+            Assert-AdviceKeys ''
+            if ($icon.Visibility -ne 'Collapsed' -or !$s.AdviceDismissed) { throw 'Dismiss left a warning visible' }
+            $s = Load-Settings
+            Show-Tier -FromEdit
+            Assert-AdviceKeys ''
+            if (((Get-Launch $hw $s -ForGame).Cmd -join ' ') -ne ($before.Cmd -join ' ')) { throw 'Dismiss changed command' }
+            Save-ProfileSlot 1
+            if ((Get-ProfileSlots).Slot1.Settings.AdviceDismissed) { throw 'Dismissal leaked to saved slot' }
+            $row.Ctl.SelectedItem = $row.Ctl.Items | Where-Object Tag -eq '5500 MB'
+            Assert-AdviceKeys StreamBudget
+            Click-Advice $script:adviceItems[0].Button
+            $s = Load-Settings
+            $after = Get-Launch $hw $s -ForGame
+            if ($s.StreamBudget -ne 'Auto' -or $after.Cmd -contains '--stream-budget' -or
+                (Get-Val $row.Ctl) -ne 'Auto') { throw 'Apply failed to remove the override across restart' }
+            Assert-AdviceKeys ''
+            'PASS fixed pool, lazy marker, dismissal, reload, edit, button, command and control'
+            function Set-TestPick($key, $value) {
+                $s[$key] = $value
+                Set-Val $key
+                Show-Tier -FromEdit
+            }
+            Set-TestPick Console 'Series X'
+            Set-TestPick StreamBudget '3200 MB'
+            Assert-AdviceKeys ''
+            Set-TestPick StreamBudget Auto
+            Set-TestPick Console Profile
+            Set-TestPick D_texture_streaming_quality high
+            Set-TestPick MemoryManagement Off
+            Set-TestPick Resolution 4K
+            Set-TestPick FrameGen 'FSR 2x'
+            Set-TestPick Taa Off
+            Set-TestPick StreamBudget '6000 MB'
+            $all = 'StreamBudget,D_texture_streaming_quality,Resolution,FrameGen,Taa'
+            foreach ($case in @(
+                @('Intel(R) Arc(TM) A380 Graphics',6144,'8086:56A5'),
+                @('NVIDIA GeForce RTX 3050 Laptop GPU',4096,'10DE:25A2'),
+                @('AMD Radeon RX 5600 XT',6144,'1002:731F'),
+                @('Radeon RX 580 Series',4096,'1002:67DF'),
+                @('Unknown discrete GPU',4096,'ABCD:1234')
+            )) {
+                Set-TestAdapter @case
+                Assert-AdviceKeys $all
+            }
+            $stale = $script:adviceItems[0].Button
+            Set-TestAdapter 'AMD Radeon RX 7600' 8176 '1002:7480'
+            Assert-AdviceKeys 'MemoryManagement,D_texture_streaming_quality,Resolution,Taa'
+            Click-Advice $stale
+            if ($s.StreamBudget -ne '6000 MB') { throw 'Stale suggestion changed an unrelated adapter' }
+            Set-TestAdapter 'Intel(R) Arc(TM) B580 Graphics' 12288 '8086:E20B'
+            Assert-AdviceKeys Taa
+            Set-TestAdapter 'AMD Radeon RX 9070 XT' 16320 '1002:7550'
+            Assert-AdviceKeys Taa
+            Set-TestAdapter 'NVIDIA GeForce RTX 4080' 16384 '10DE:2704'
+            Assert-AdviceKeys Taa
+            Set-TestAdapter 'Intel(R) Iris(R) Xe Graphics' 128 '8086:9A49' uma
+            Assert-AdviceKeys 'D_texture_streaming_quality,Taa'
+            if ($adviceToggle.Label.Text -match 'VRAM') { throw 'Shared memory counted as dedicated' }
+            foreach ($kind in 'remote','software','unknown') {
+                Set-TestAdapter 'Unknown' 1024 '1234:ABCD' $kind
+                Assert-AdviceKeys Taa
+            }
+            Set-RebarStatus $null $system
+            Assert-AdviceKeys Taa
+            Set-TestAdapter 'Intel(R) Arc(TM) A380 Graphics' 6144 '8086:56A5'
+            Assert-AdviceKeys $all
+            Click-Advice $adviceToggle
+            foreach ($lang in $LangShow.Keys) {
+                if ($lang -eq 'English') { continue }
+                Initialize-LauncherLanguage $lang
+                $table = $script:i18n[$lang]
+                foreach ($id in 'title','apply','hide','all','pool','manage','texture','shared','size','fg','cap','taa','sample','over') {
+                    if (!$table["advice.$id"]) { throw "Missing $id in $lang" }
+                }
+                $null = $table['advice.sample'] -f 6,4900,4400
+                $s.Language = $lang
+                Show-Tier -FromEdit
+                if (!$adviceToggle.Label.Text.StartsWith(($table['advice.title'] -f 5))) { throw "Stale language in $lang" }
+            }
+            $s.Language = 'English'
+            Show-Tier -FromEdit
+            Click-Advice $script:adviceItems[0].Button
+            if ($s.StreamBudget -ne 'Auto' -or $s.MemoryManagement -ne 'Auto' -or $s.Resolution -ne '4K' -or
+                $s.Taa -ne 'Off') { throw 'Streaming fix must change just the pool and its required Auto policy' }
+            Select-Page $pDe.Index
+            $s.DrawDistance = '75%'
+            Set-Val DrawDistance
+            Click-Advice $adviceAll
+            Assert-AdviceKeys ''
+            $s = Load-Settings
+            $launch = Get-Launch $hw $s -ForGame
+            if ($launch.Env.JAXE_MEMORY_AUTO -ne 1 -or $launch.Game.resolution -ne '1920x1080' -or
+                $launch.Game.texture_streaming_quality -ne 'low' -or $launch.Game.frame_gen -ne 'off' -or
+                $s.DrawDistance -ne '75%' -or $s.Taa -ne 'Default') { throw 'Apply all did not reach the launch' }
+            $TitleId = 'synthetic'
+            Set-GameSettings $launch.Game
+            $iniText = [IO.File]::ReadAllText("$DataRoot\$TitleId\settings.ini")
+            foreach ($line in 'resolution = 1920x1080','texture_streaming_quality = low','frame_gen = off') {
+                if (!$iniText.Contains($line)) { throw "Missing $line in game settings" }
+            }
+            Set-TestPick FrameRate '30 game, 60 shown'
+            Assert-AdviceKeys FrameRate
+            Click-Advice $script:adviceItems[0].Button
+            if ($s.FrameRate -ne '30' -or (Get-Launch $hw $s).Env.JAXE_XESS_FG) { throw 'Implicit generation still active' }
+            Set-TestPick FrameGen 'XeSS 3x (OptiScaler)'
+            Set-TestPick AmdNrFgMode 'XeFG 3x'
+            Assert-AdviceKeys FrameGen
+            Click-Advice $script:adviceItems[0].Button
+            if ($s.AmdNrFgMode -ne 'Off' -or (Get-Launch $hw $s).Env.JAXE_XESS_FG) { throw 'Linked generation still active' }
+            Set-TestPick StreamBudget '6000 MB'
+            $xt.Text = 'JAXE_STREAM_FLOOR_MB=4800'
+            Read-Form
+            Show-Tier
+            Assert-AdviceKeys ''
+            Set-TestPick StreamBudget Auto
+            Set-TestPick MemoryManagement Off
+            $xt.Text = 'JAXE_MEMORY_AUTO=1'
+            Read-Form
+            Show-Tier
+            Assert-AdviceKeys ''
+            'PASS mixed adapters, device tiers, shared memory, failure, conflicts, linked settings and emitted game file'
+
+            $log = "$fixture\logs\run-20260101-120000.log.err"
+            $meta = "$fixture\logs\settings-20260101-120000.txt"
+            [IO.File]::WriteAllText($meta,'release=unknown mode=play startedUtc=2026-01-01T12:00:00Z')
+            $prefix = '2026-01-01T12:'
+            $sample = 'Z  INFO jaxe_gpu::hostmem: the layer''s memory on the host device, MB: the card''s own memory in use '
+            $lines = @(
+                "$($prefix)00:01Z  INFO jaxe_gpu::cardmem::auto: automatic memory profile (0 inactive) size=6 bytes=6442450944 policy_bytes=6442450944 discrete=true adaptive=true",
+                "$($prefix)00:02$($sample)6300 of a budget of 4000,",
+                "$($prefix)00:03Z  INFO jaxe_gpu::session: boot stage=first_scene elapsed_ms=3000",
+                "$($prefix)00:10Z  INFO jaxe_gpu::host: 60.0 fps, test, 8000 draws/frame",
+                "$($prefix)00:15$($sample)5100 of a budget of 5000,",
+                "$($prefix)01:15$($sample)4900 of a budget of 4400,"
+            )
+            [IO.File]::WriteAllLines($log,$lines)
+            $last = Get-LastSession $fixture
+            Set-LastSessionCard $last
+            if (!$last.RepeatedOver -or $last.Vram.Used -ne 4900 -or $last.Vram.Budget -ne 4400 -or
+                $uiLsCard.Child.Children[1].Text -notmatch '4900.*4400' -or $sessionTip.Text -notmatch 'Repeated VRAM') {
+                throw 'Missing repeated pressure or paired historical budget'
+            }
+            $recovery = @($lines[0..4]) + "$($prefix)00:45$($sample)3500 of a budget of 5000," + $lines[5]
+            [IO.File]::WriteAllLines($log,$recovery)
+            if ((Get-LastSession $fixture).RepeatedOver) { throw 'Recovery did not break the pressure sequence' }
+            [IO.File]::WriteAllLines($log,($lines -replace 'policy_bytes=6442450944','policy_bytes=4294967296'))
+            if ((Get-LastSession $fixture).Vram) { throw 'Simulated capacity counted as real hardware' }
+            foreach ($bad in '3500 of a budget of 5000,','5100 of a budget of 0,','bad sample') {
+                $lines[4] = "$($prefix)00:15$sample$bad"
+                [IO.File]::WriteAllLines($log,$lines)
+                if ((Get-LastSession $fixture).RepeatedOver) { throw 'One spike triggered pressure warning' }
+            }
+            [IO.File]::WriteAllLines($log,($lines -replace 'discrete=true','discrete=false'))
+            if ((Get-LastSession $fixture).Vram) { throw 'Shared GPU history shown as VRAM' }
+            [IO.File]::WriteAllLines($log,$lines)
+            [IO.File]::WriteAllText($meta,'release=unknown mode=benchmark startedUtc=2026-01-01T12:00:00Z')
+            $last = Get-LastSession $fixture
+            Set-LastSessionCard $last
+            if ($last.Vram -or $uiLsCard.Child.Children[1].Children[1].Text -ne '60 fps') { throw 'Benchmark or stale history leaked' }
+            'PASS measured memory, irregular samples, spike, missing data, shared GPU and non-Play controls'
+            return
+        }
         function Assert-Inspector($key, $expected) {
             # Use the same row event as a player. Selection changes must refresh the
             # current inspector without needing a second mouse enter.

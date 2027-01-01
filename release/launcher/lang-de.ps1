@@ -1,4 +1,18 @@
 @'
+advice.title|Einstellungen pr\u00fcfen ({0})
+advice.hide|Ausblenden
+advice.all|Alle \u00fcbernehmen
+advice.apply|\u00dcbernehmen
+advice.pool|Bei diesem Limit k\u00f6nnte Streaming fast den gesamten Grafikspeicher belegen. Lass Platz zum Rendern.
+advice.manage|Die automatische Speicherverwaltung ist aus. Bei Speichermangel kann Auto die Texturdetails verringern.
+advice.texture|Hohes Texturstreaming ben\u00f6tigt mehr Grafikspeicher. Das Profil w\u00e4hlt hier Niedrig.
+advice.shared|Die GPU nutzt den Arbeitsspeicher mit. Das Profil w\u00e4hlt Niedrig, um weniger Texturen zu laden.
+advice.size|4K ben\u00f6tigt gr\u00f6\u00dfere Bildpuffer. Versuche 1080p, um Speicher zu sparen.
+advice.fg|Die Bilderzeugung ben\u00f6tigt zus\u00e4tzliche Puffer. Ausschalten kann Grafikspeicher freigeben.
+advice.cap|Dieses Limit aktiviert die Bilderzeugung. Mit 30 bleibt die Spielrate gleich und die Zusatzbilder entfallen.
+advice.taa|Die Bilderzeugung hat Vorrang und l\u00e4sst TAA aktiv. Standard entspricht dem Startwert.
+advice.over|Mehrere Messwerte lagen \u00fcber dem VRAM-Budget. Versuche Auto f\u00fcr den Streaming-Speicher oder weniger Texturdetails.
+advice.sample|H\u00f6chste gemessene VRAM-Auslastung der {0}-GB-GPU   {1} MiB genutzt / {2} MiB Budget
 opt.Focused|Fokussiert
 lens.focused|Blendet Strahlen am Bildrand aus, entfernt farbige Geisterbilder und begrenzt den Lichtschein. Neustart erforderlich.
 btn.updateFg|Neuestes NoExcuse-FG holen
