@@ -471,7 +471,7 @@ g.In a vehicle|Em ve\u00edculo
 g.Everywhere|Em qualquer lugar
 g.Safe drilling and light revs|Furar cofres e acelerar de leve
 g.Hold W to start the engine. At the rev gauge, W raises the revs and S lowers them. Release both to hold.|Segure W para ligar o motor. Quando aparecer o conta-giros, W aumenta a rota\u00e7\u00e3o e S a reduz. Solte as duas teclas para manter a rota\u00e7\u00e3o.
-g.Hold the letter O for half throttle while driving or 50% RT on foot.|Segure a letra O para acelerar a 50% ao dirigir ou usar RT a 50% a p\u00e9.
+g.Hold O to drive at the Light RT setting (F10, default 50%) or use 50% RT on foot.|Segure O para acelerar conforme Light RT (F10, padr\u00e3o 50%) ou usar RT a 50% a p\u00e9.
 g.Keep holding O. Press 9 for less or 0 for more.|Continue segurando O. Pressione 9 para diminuir ou 0 para aumentar a press\u00e3o.
 g.Hold U for 50% LT. Press 7 for less or 8 for more.|Segure U para usar LT a 50%. Pressione 7 para diminuir ou 8 para aumentar a press\u00e3o.
 g.Full RT to hook the cable when the drill is detected.|RT at\u00e9 o fim para prender o cabo quando a furadeira for detectada.

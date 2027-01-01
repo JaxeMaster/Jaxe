@@ -183,6 +183,8 @@
     "menu.identity.about": "Save first. Select a name to restart, or a fresh copy for new save handles. Reload a slot after switching.",
     "menu.quit.question": "Quit to Desktop?",
     "menu.quit.keys": "Enter / A   Quit       Esc / B   Stay",
+    "menu.controls.rt_start": "Light RT start",
+    "menu.controls.rt_start_about": "Throttle on each new Light RT press while driving. On foot it stays at 50%.",
     "menu.camera.center_label": "Vehicle auto-center",
     "menu.camera.center_about": "F8 cycles Auto, Off and On. Set the Auto delay under Picture.",
     "menu.camera.auto": "Driving camera auto-center · Auto",

@@ -186,6 +186,8 @@
     "menu.identity.about": "Erst speichern. Ein Name startet neu. Eine Kopie gilt für neu geöffnete Spielstände. Danach laden.",
     "menu.quit.question": "Zum Desktop zurückkehren?",
     "menu.quit.keys": "Enter / A   Beenden       Esc / B   Bleiben",
+    "menu.controls.rt_start": "Light RT beim Start",
+    "menu.controls.rt_start_about": "Gas bei jedem neuen Druck auf Light RT am Steuer. Zu Fuß bleiben es 50 %.",
     "menu.camera.center_label": "Kamerazentrierung",
     "menu.camera.center_about": "F8 wechselt zwischen Auto, Aus und Ein. Die Verzögerung für Auto steht unter Bild.",
     "menu.camera.auto": "Kamerazentrierung · Auto",

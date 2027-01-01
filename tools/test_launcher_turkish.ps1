@@ -404,7 +404,7 @@ try {
                         Assert-Ui ($action -match 'W.*start.*W.*raise.*S.*lower.*release.*hold') 'Missing rev gauge instructions'
                     }
                     if ($key -eq $rt) {
-                        Assert-Ui ($action -match 'half throttle while driving' -and $action -match '50% RT on foot') 'Missing seated or on-foot Light RT instructions'
+                        Assert-Ui ($action -match 'Light RT setting.*F10.*default 50%' -and $action -match '50% RT on foot') 'Missing seated or on-foot Light RT instructions'
                     }
                 }
                 else { Assert-Ui ($action -ne $english[$key]) "Untranslated trigger action for $key in $lang" }

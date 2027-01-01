@@ -10441,7 +10441,7 @@ function Show-ControlsGuide {
         @('Backspace', 'B button (vehicle action)'), @('Aircraft', 'W / S throttle, A / D yaw, Num8 / Num5 nose, Num4 / Num6 roll, G gear'))
     $triggers = @(
         @('W / S', 'Hold W to start the engine. At the rev gauge, W raises the revs and S lowers them. Release both to hold.'),
-        @('O', 'Hold the letter O for half throttle while driving or 50% RT on foot.'),
+        @('O', 'Hold O to drive at the Light RT setting (F10, default 50%) or use 50% RT on foot.'),
         @('O + 9 / 0', 'Keep holding O. Press 9 for less or 0 for more.'),
         @('U + 7 / 8', 'Hold U for 50% LT. Press 7 for less or 8 for more.'),
         @('G', 'Full RT to hook the cable when the drill is detected.'),

@@ -185,6 +185,8 @@
     "menu.identity.about": "請先存檔。選取名稱會重新啟動。副本只影響之後開啟的存檔。請重新讀檔。",
     "menu.quit.question": "退出到桌面？",
     "menu.quit.keys": "Enter / A   退出       Esc / B   留在遊戲",
+    "menu.controls.rt_start": "Light RT 初始油門",
+    "menu.controls.rt_start_about": "駕駛時每次按下 Light RT 的初始油門。步行時仍為 50%。",
     "menu.camera.center_label": "駕駛鏡頭自動回正",
     "menu.camera.center_about": "按 F8 在自動、關閉和開啟之間切換。在畫面分頁設定自動回正延遲。",
     "menu.camera.auto": "駕駛鏡頭自動回正 · 自動",
