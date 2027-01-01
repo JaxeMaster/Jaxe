@@ -383,6 +383,7 @@ msg.shaderOffer|Les param\u00e8tres des shaders ont chang\u00e9. Pr\u00e9parer l
 msg.shaderReset|Tout le cache a \u00e9t\u00e9 sauvegard\u00e9 dans {0}. Le jeu le reconstruira au besoin. Le prochain d\u00e9marrage peut \u00eatre plus long.
 tool.Shader Cache Folder|Dossier du cache
 tooldesc.Shader Cache Folder|D\u00e9place tout le cache, y compris les shaders et les donn\u00e9es de jeu d\u00e9cod\u00e9es, sur un autre disque sans recompiler. Le dossier par d\u00e9faut est %LOCALAPPDATA%\\jaxe\\cache.
+msg.cacheRetry|Certains fichiers de l\u2019ancien cache n\u2019ont pas pu \u00eatre d\u00e9plac\u00e9s. Jaxe utilisera le cache s\u00e9lectionn\u00e9 et r\u00e9essaiera la prochaine fois.
 msg.cacheOverlap|Choisissez un dossier distinct. Aucun des deux dossiers de cache ne doit contenir l\u2019autre.
 msg.pickCache|Choisissez un dossier pour le cache de Jaxe. Le dossier actuel est {0}.
 msg.cacheMoved|Le cache de Jaxe se trouve maintenant dans {0}.

@@ -61,10 +61,35 @@ try {
     Initialize-Cache
     if ([IO.File]::ReadAllText("$old\old.txt") -ne 'old' -or $saved) { throw 'Moved equal or nested source' }
 
+    # Force a real sharing violation inside a nested merge. Keep untransferred
+    # entries until a later launch can retry, even after an earlier file moved.
     $Cache = "$Root\cache-other"
-    [void][IO.Directory]::CreateDirectory($Cache)
+    $s.CacheDir = $Cache
+    foreach ($dir in $old, $Cache) { [void][IO.Directory]::CreateDirectory("$dir\pipelines") }
+    $locked = "$old\pipelines\busy.bin"
+    [IO.File]::WriteAllText($locked, 'recover')
     [IO.File]::WriteAllText("$Cache\old.txt", 'keep')
+    $message = ''
+    $handle = [IO.File]::Open($locked, 'Open', 'Read', 'None')
+    try { Initialize-Cache } finally { $handle.Dispose() }
+    if ($message -notmatch 'selected cache' -or $saved -or $Cache -ne $s.CacheDir -or
+        [IO.File]::ReadAllText($locked) -ne 'recover' -or [IO.File]::ReadAllText("$Cache\old.txt") -ne 'keep') {
+        throw 'Migration failure lost cache data or failed to explain recovery'
+    }
+    # Reproduce the reported Windows error separately from the real sharing violation.
+    & {
+        $NoGui = $true
+        function Show-Msg { throw 'Headless startup opened a dialog' }
+        function Move-Item { throw [ComponentModel.Win32Exception]::new(87) }
+        $warning = Initialize-Cache 3>&1
+        if ("$warning" -notmatch 'selected cache' -or ![IO.File]::Exists($locked)) {
+            throw 'Headless migration lost the warning or the pending file'
+        }
+    }
     Initialize-Cache
+    if ([IO.File]::ReadAllText("$Cache\pipelines\busy.bin") -ne 'recover') { throw 'Retry lost the locked file' }
+    'PASS failed move preserves remaining files and retries on next startup'
+
     if ((Test-Path -LiteralPath $old) -or [IO.File]::ReadAllText("$Cache\old.txt") -ne 'keep' -or
         [IO.File]::ReadAllText("$Cache\jaxe-cache\current.txt") -ne 'current') { throw 'Sibling merge failed' }
     $pick = "$Root\separate"

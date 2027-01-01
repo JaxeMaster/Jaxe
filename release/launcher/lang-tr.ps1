@@ -406,6 +406,7 @@ msg.shaderOffer|Shader ayarlar\u0131 de\u011fi\u015fti. Tak\u0131lmalar\u0131 az
 msg.shaderReset|T\u00fcm \u00f6nbellek {0} konumuna yedeklendi. Oyun gerekti\u011finde \u00f6nbelle\u011fi yeniden olu\u015fturacak. Bir sonraki a\u00e7\u0131l\u0131\u015f daha uzun s\u00fcrebilir.
 tool.Shader Cache Folder|Shader \u00d6nbelle\u011fi
 tooldesc.Shader Cache Folder|Shader'lar ve kodu \u00e7\u00f6z\u00fclm\u00fc\u015f oyun verileri dahil t\u00fcm \u00f6nbelle\u011fi yeniden derlemeden ba\u015fka bir s\u00fcr\u00fcc\u00fcye ta\u015f\u0131r. Varsay\u0131lan klas\u00f6r %LOCALAPPDATA%\\jaxe\\cache.
+msg.cacheRetry|Eski \u00f6nbellekteki baz\u0131 dosyalar ta\u015f\u0131namad\u0131. Jaxe se\u00e7ilen \u00f6nbelle\u011fi kullanacak ve bir sonraki sefer tekrar deneyecek.
 msg.cacheOverlap|Ayr\u0131 bir klas\u00f6r se\u00e7in. \u00d6nbellek klas\u00f6rleri birbirinin i\u00e7inde olamaz.
 msg.pickCache|Jaxe \u00f6nbelle\u011fi i\u00e7in bir klas\u00f6r se\u00e7. Ge\u00e7erli klas\u00f6r {0}.
 msg.cacheMoved|Jaxe \u00f6nbelle\u011fi art\u0131k {0} konumunda.

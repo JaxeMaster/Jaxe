@@ -383,6 +383,7 @@ msg.shaderOffer|Han cambiado los ajustes de shaders. \u00bfQuieres preparar ahor
 msg.shaderReset|Se ha guardado toda la cach\u00e9 en {0}. El juego la reconstruir\u00e1 seg\u00fan sea necesario. El pr\u00f3ximo inicio puede tardar m\u00e1s.
 tool.Shader Cache Folder|Carpeta de cach\u00e9
 tooldesc.Shader Cache Folder|Mueve toda la cach\u00e9, incluidos los shaders y los datos del juego decodificados, a otra unidad sin recompilar. La carpeta predeterminada es %LOCALAPPDATA%\\jaxe\\cache.
+msg.cacheRetry|No se pudieron mover algunos archivos de la cach\u00e9 anterior. Jaxe usar\u00e1 la cach\u00e9 seleccionada y volver\u00e1 a intentarlo la pr\u00f3xima vez.
 msg.cacheOverlap|Elige una carpeta separada. Ninguna de las dos carpetas de cach\u00e9 puede contener a la otra.
 msg.pickCache|Elige una carpeta para la cach\u00e9 de Jaxe. La actual es {0}.
 msg.cacheMoved|La cach\u00e9 de Jaxe ahora est\u00e1 en {0}.
