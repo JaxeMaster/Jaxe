@@ -25,7 +25,7 @@ fn night(hour: Option<i32>) -> bool {
 /// dereference title memory from the GPU submission threads.
 pub fn set_headlight_hour(hour: Option<i32>) {
     static ON: OnceLock<bool> = OnceLock::new();
-    if *ON.get_or_init(|| std::env::var("JAXE_STEADY_HEADLIGHTS").as_deref() == Ok("1")) {
+    if *ON.get_or_init(|| std::env::var_os("JAXE_STEADY_HEADLIGHTS").is_none_or(|v| v == "1")) {
         let frame = if night(hour) {
             crate::frame::current()
         } else {
