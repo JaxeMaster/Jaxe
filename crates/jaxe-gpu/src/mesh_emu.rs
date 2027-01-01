@@ -128,6 +128,7 @@ pub(crate) struct Scratch {
     pub compact_commands: bool,
     second: OnceLock<Option<ID3D12Resource>>,
     output_bytes: u32,
+    pub(crate) command_slots: u32,
     max_groups: u32,
     pub chunks: u32,
     pub output: ID3D12Resource,
@@ -149,6 +150,25 @@ const RX_HEADER: u64 = RX_MAX_CHUNKS as u64 * ARG_BYTES;
 const RX_INDIRECT_BYTES: u64 = RX_HEADER + 2 * 65536 * 4;
 const _: () = assert!(RX_INDIRECT_BYTES >= 2 * RX_HEADER);
 pub(crate) const PAIR_ARGS: u32 = 2;
+pub(crate) const RECORDS: u32 = 3;
+
+/// A counted batch carries the number of records already consumed. The
+/// GPU owns the count, so even a skipped record needs cleared commands.
+/// safe_indirect_count has bounded every argument offset to a u32.
+pub(crate) fn batches(
+    args: [u32; 8],
+    records_per_batch: u32,
+) -> impl Iterator<Item = [u32; 8]> {
+    (0..args[0]).step_by(records_per_batch as usize).map(move |first| {
+        let mut batch = args;
+        batch[0] = (args[0] - first).min(records_per_batch);
+        batch[4] += first * args[1];
+        if args[6] > RECORDS {
+            batch[6] += first;
+        }
+        batch
+    })
+}
 
 fn parse_chunks(value: Option<&str>) -> u32 {
     value
@@ -309,6 +329,11 @@ impl Scratch {
         if self.rdna1 { rx_passes(cap) } else { self.chunks }
     }
 
+    /// The output budget limits a single pass, never the dispatch.
+    pub(crate) fn indirect_passes(&self, cap: u32) -> u32 {
+        self.chunks.max(rx_passes(cap))
+    }
+
     pub(crate) fn can_index(&self, group_bytes: u32, primitives: u32) -> bool {
         self.indexed.as_ref().is_some_and(|idx| {
             // Select the unpack shader with the original budget. At 384 MiB
@@ -362,7 +387,8 @@ impl Scratch {
     ) -> Option<Self> {
         // SAFETY: scratch owns both buffers for its lifetime.
         let output_bytes = u32::try_from(unsafe { output.GetDesc() }.Width).ok()?;
-        if unsafe { indirect.GetDesc() }.Width < 2 * ARG_BYTES {
+        let command_slots = u32::try_from(unsafe { indirect.GetDesc() }.Width / ARG_BYTES).ok()?;
+        if command_slots < 2 {
             return None;
         }
         Some(Self {
@@ -372,6 +398,7 @@ impl Scratch {
             compact_commands: false,
             second: OnceLock::new(),
             output_bytes,
+            command_slots,
             max_groups: MAX_GROUPS,
             chunks: 1,
             output,
@@ -474,6 +501,12 @@ pub(crate) fn check_scratch_recovery(draw: fn(&Scratch)) {
             };
             let (cached, sizes) = attempt(3000, failures);
             assert!(sizes.is_empty() && std::ptr::eq(scratch, cached.unwrap()));
+            for bytes in [2560, 8192, 35840] {
+                let cap = scratch.capacity(bytes);
+                let passes = scratch.indirect_passes(cap);
+                assert!(passes <= scratch.command_slots);
+                assert!(u64::from(if passes > 1 { cap & !3 } else { cap }) * u64::from(passes) >= 65535);
+            }
             draw(scratch);
         }
     }
@@ -548,7 +581,7 @@ cbuffer PrepArgs : register(b0) {
     uint max_primitives;
     uint args_offset;
     uint count_offset;
-    uint input_kind;  // 0 records, 1 counted records, 2 independent single calls
+    uint input_kind;  // 0/1 mapped, 2 pair, 3 separate records, 4 + first counted record
     uint extra_chunks;
 };
 
@@ -576,6 +609,22 @@ void commands(uint total, uint start) {
 
 [numthreads(1, 1, 1)]
 void main() {
+    // Give each record a complete set of commands. The mesh CS adds
+    // the local chunk base, so no aggregate group-ID map is needed.
+    if (input_kind >= 3u) {
+        uint active = max_cmds;
+        if (input_kind >= 4u) {
+            uint count = count_buf.Load(count_offset);
+            uint first = input_kind - 4u;
+            active = count > first ? min(count - first, max_cmds) : 0u;
+        }
+        for (uint r = 0; r < max_cmds; ++r) {
+            uint groups = 0;
+            if (r < active) groups = args_buf.Load(args_offset + r * stride_bytes);
+            commands(groups <= 65535u ? groups : 0u, r * (extra_chunks + 1));
+        }
+        return;
+    }
     // The single-record path adds the chunk base in the mesh CS.
     if (max_cmds == 1u && input_kind != 1u) {
         uint gx = args_buf.Load(args_offset);

@@ -2320,7 +2320,7 @@ pub(crate) fn drawn() -> u64 {
 // native path, count the recorded call once, including ExecuteIndirect
 // (one GPU-generated dispatch). A failed first bind records no draw.
 fn record_mesh_chunks(
-    draws: &crate::readers::Tally,
+    draws: Option<&crate::readers::Tally>,
     total: u32,
     capacity: u32,
     mut record: impl FnMut(u32, u32) -> bool,
@@ -2334,7 +2334,7 @@ fn record_mesh_chunks(
         if !record(base, n) {
             return false;
         }
-        if base == 0 {
+        if base == 0 && let Some(draws) = draws {
             draws.add(1);
         }
         base += n;
@@ -2372,7 +2372,7 @@ impl MeshFailure {
 // The two calls in a pair share PREP only. Each gets its own group IDs,
 // command slots, draw order and accounting. Never replay a drawn prefix.
 fn record_mesh_calls(
-    draws: &crate::readers::Tally,
+    draws: Option<&crate::readers::Tally>,
     work: u32,
     cap: u32,
     paired: bool,
@@ -2397,11 +2397,40 @@ fn record_mesh_calls(
     Ok(())
 }
 
+fn record_base(slot: u32, chunks: u32, cap: u32) -> u32 {
+    (slot % chunks) * cap
+}
+
+#[test]
+fn indirect_batches_restart_local_ids_and_count_one_call() {
+    use crate::mesh_emu::{RECORDS, batches};
+    let draws = crate::readers::Tally::new();
+    let mut ids = Vec::new();
+    for counted in [false, true] {
+        let kind = RECORDS + u32::from(counted);
+        let input = [5, 12, 0, 0, 4, 8, kind, 0];
+        let mut offsets = Vec::new();
+        for (i, batch) in batches(input, 2).enumerate() {
+            offsets.push((batch[0], batch[4], batch[6]));
+            let tally = (i == 0).then_some(&draws);
+            record_mesh_calls(tally, batch[0] * 8, 4, false, |slot, _, _, _| {
+                ids.push(record_base(slot, 2, 4));
+                true
+            }).unwrap();
+        }
+        let step = if counted { 2 } else { 0 };
+        assert_eq!(offsets, [(2, 4, kind), (2, 28, kind + step), (1, 52, kind + 2 * step)]);
+        assert_eq!(ids, [0, 4].repeat(5));
+        ids.clear();
+    }
+    assert_eq!(draws.get(), 2);
+}
+
 #[test]
 fn paired_mesh_restarts_group_ids_without_replaying_a_partial_draw() {
     let draws = crate::readers::Tally::new();
     let mut seen = Vec::new();
-    record_mesh_calls(&draws, 8, 4, true, |slot, base, n, second_start| {
+    record_mesh_calls(Some(&draws), 8, 4, true, |slot, base, n, second_start| {
         assert_eq!(second_start, slot == 2);
         seen.push((slot, base, n));
         true
@@ -2409,7 +2438,7 @@ fn paired_mesh_restarts_group_ids_without_replaying_a_partial_draw() {
     assert_eq!(seen, [(0, 0, 4), (1, 4, 4), (2, 0, 4), (3, 4, 4)]);
     assert_eq!(draws.get(), 2);
     for failure in 0..4 {
-        let outcome = record_mesh_calls(&draws, 8, 4, true, |slot, _, _, _| slot != failure);
+        let outcome = record_mesh_calls(Some(&draws), 8, 4, true, |slot, _, _, _| slot != failure);
         let failure_kind = outcome.unwrap_err();
         let consumed = failure_kind.pair_result().consumed() as u32;
         assert_eq!(failure_kind == MeshFailure::FirstComplete, failure == 2);
@@ -2431,7 +2460,7 @@ fn mesh_pair_applies_transient_bindings_once_even_when_the_second_draw_retries()
         let draws = crate::readers::Tally::new();
         let mut state = State::default();
         let mut edits = Edits(&words);
-        let result = record_mesh_calls(&draws, 8, 4, true, |slot, _, _, second_start| {
+        let result = record_mesh_calls(Some(&draws), 8, 4, true, |slot, _, _, second_start| {
             if second_start {
                 edits.apply(&mut state);
             }
@@ -2454,20 +2483,20 @@ fn mesh_pair_applies_transient_bindings_once_even_when_the_second_draw_retries()
 #[test]
 fn emulated_mesh_counts_one_draw_per_recorded_call() {
     let draws = crate::readers::Tally::new();
-    assert!(record_mesh_chunks(&draws, 0, 3, |_, _| unreachable!()));
-    assert!(!record_mesh_chunks(&draws, 1, 0, |_, _| unreachable!()));
-    assert!(!record_mesh_chunks(&draws, 1, 3, |_, _| false));
+    assert!(record_mesh_chunks(Some(&draws), 0, 3, |_, _| unreachable!()));
+    assert!(!record_mesh_chunks(Some(&draws), 1, 0, |_, _| unreachable!()));
+    assert!(!record_mesh_chunks(Some(&draws), 1, 3, |_, _| false));
     assert_eq!(draws.get(), 0);
     let mut chunks = Vec::new();
-    assert!(record_mesh_chunks(&draws, 7, 3, |base, n| {
+    assert!(record_mesh_chunks(Some(&draws), 7, 3, |base, n| {
         chunks.push((base, n));
         true
     }));
     assert_eq!(chunks, [(0, 3), (3, 3), (6, 1)]);
     assert_eq!(draws.get(), 1);
-    assert!(record_mesh_chunks(&draws, 1, 4096, |_, _| true));
+    assert!(record_mesh_chunks(Some(&draws), 1, 4096, |_, _| true));
     assert_eq!(draws.get(), 2);
-    assert!(!record_mesh_chunks(&draws, 7, 3, |base, _| base == 0));
+    assert!(!record_mesh_chunks(Some(&draws), 7, 3, |base, _| base == 0));
     assert_eq!(draws.get(), 3);
 }
 
@@ -7448,31 +7477,57 @@ impl State {
         indirect: Option<(u64, u64, [u32; 8])>,
         edits: &mut crate::mesh_emu::pairs::Edits<'_>,
     ) -> Result<(), MeshFailure> {
-        use crate::host::transition;
-        use crate::mesh_emu::{ARG_BYTES, PAIR_ARGS, Scratch};
+        use crate::mesh_emu::{RECORDS, Scratch, batches};
         let emu = p.mesh_emu.as_ref().ok_or(MeshFailure::Unstarted)?;
         let s = Scratch::get().ok_or(MeshFailure::Unstarted)?;
-        let paired = indirect.is_some_and(|(_, _, params)| params[6] == PAIR_ARGS);
-        let mapped = indirect.is_some_and(|(_, _, params)| params[0] != 1 || params[6] == 1);
-        let mut cap = s.draw_capacity(emu.info.group_bytes(), mapped);
+        let multi = indirect.is_some_and(|(_, _, params)| params[0] > 1);
+        let mut cap = s.draw_capacity(emu.info.group_bytes(), multi);
         let indexed = s.indexed.as_ref().filter(|_| emu.indexed);
         if let Some(idx) = indexed {
             cap = cap.min(idx.capacity(emu.info.max_primitives));
         }
-        let chunks = if indirect.is_some() { s.passes(cap) } else { 1 };
+        let chunks = if indirect.is_some() { s.indirect_passes(cap) } else { 1 };
         if chunks > 1 {
-            // Each map slice is a raw root SRV at a 16-byte boundary.
+            // Keep each continuation at the existing four-group boundary.
             cap &= !3;
         }
-        if cap == 0 {
+        if cap == 0 || chunks > s.command_slots {
             return Err(MeshFailure::Unstarted);
         }
+        let layout = (s, cap, chunks);
+        if let Some((args, counter, params)) = indirect && params[6] >= RECORDS {
+            // Complete each batch and return scratch to COMMON before
+            // replacing its commands. The count buffer is read on the GPU.
+            for (i, batch) in batches(params, s.command_slots / chunks).enumerate() {
+                let input = Some((args, counter, batch));
+                self.emulated_mesh_batch(list, p, total, input, edits, layout, i == 0)?;
+            }
+            return Ok(());
+        }
+        self.emulated_mesh_batch(list, p, total, indirect, edits, layout, true)
+    }
+
+    fn emulated_mesh_batch(
+        &mut self,
+        list: &HostList,
+        p: &HostPipeline,
+        total: u32,
+        indirect: Option<(u64, u64, [u32; 8])>,
+        edits: &mut crate::mesh_emu::pairs::Edits<'_>,
+        (s, cap, chunks): (&crate::mesh_emu::Scratch, u32, u32),
+        first_batch: bool,
+    ) -> Result<(), MeshFailure> {
+        use crate::host::transition;
+        use crate::mesh_emu::{ARG_BYTES, PAIR_ARGS};
+        let emu = p.mesh_emu.as_ref().ok_or(MeshFailure::Unstarted)?;
+        let indexed = s.indexed.as_ref().filter(|_| emu.indexed);
+        let paired = indirect.is_some_and(|(_, _, params)| params[6] == PAIR_ARGS);
+        let records = indirect.map_or(1, |(_, _, params)| params[0]);
         let l = &list.list;
         let common = D3D12_RESOURCE_STATE_COMMON;
         let uav = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
         let srv = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
-        // The indirect argument records and the slot map share one buffer.
-        // They are both read-only throughout the mesh compute and draw.
+        // The shared mesh signature also binds the argument buffer as an SRV.
         let input = if indirect.is_some() {
             srv | D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT
         } else {
@@ -7494,7 +7549,6 @@ impl State {
         unsafe {
             let out = s.output.GetGPUVirtualAddress();
             let args_base = s.indirect.GetGPUVirtualAddress();
-            let map = args_base + u64::from(chunks) * ARG_BYTES;
             // Direct work without a map never binds or reads the argument
             // resource. For indirect work PREP and output are independent.
             let use_args = !s.compact_commands || indirect.is_some() || emu.cs_map_param.is_some();
@@ -7538,9 +7592,10 @@ impl State {
             let mut index_bound = false;
             // The true group count lives on the GPU. Record a bounded
             // number of command pairs, consuming each output before reuse.
-            let work = if indirect.is_some() { chunks * cap } else { total };
+            let work = if indirect.is_some() { records * chunks * cap } else { total };
             let mut reused = 0;
-            let complete = record_mesh_calls(&DRAWN, work, cap, paired, |slot, base, n, second_start| {
+            let draws = first_batch.then_some(&DRAWN);
+            let complete = record_mesh_calls(draws, work, cap, paired, |slot, base, n, second_start| {
                 // All first-draw slices have finished. The second call
                 // starts at base zero and binds all of its own roots.
                 if second_start {
@@ -7572,20 +7627,16 @@ impl State {
                 if !keep_cs {
                     l.SetComputeRootUnorderedAccessView(emu.cs_uav_param, out);
                 }
-                if let Some(i) = emu.cs_base_param && (!keep_cs || !mapped) {
-                    l.SetComputeRoot32BitConstant(
-                        i,
-                        if mapped {
-                            jaxe_shader::emit::INDIRECT_SLOT_MAP_FLAG
-                        } else {
-                            base
-                        },
-                        0,
-                    );
+                if let Some(i) = emu.cs_base_param {
+                    // A new record restarts its group IDs. The slot itself
+                    // remains absolute within the current command buffer.
+                    let local = if records == 1 { base } else { record_base(slot, chunks, cap) };
+                    l.SetComputeRoot32BitConstant(i, local, 0);
                 }
-                if let Some(i) = emu.cs_map_param && (!keep_cs || mapped) {
-                    let offset = if mapped { u64::from(base) * 4 } else { 0 };
-                    l.SetComputeRootShaderResourceView(i, map + offset);
+                if let Some(i) = emu.cs_map_param && !keep_cs {
+                    // No map lookup with an explicit group base. Still
+                    // bind a valid aligned SRV for the shared signature.
+                    l.SetComputeRootShaderResourceView(i, args_base);
                 }
                 mark(crate::cardzones::MESH_COMPUTE);
                 if indirect.is_some() {
@@ -10285,7 +10336,7 @@ impl State {
                 0,
                 (gpu & 15) as u32,
                 (count_gpu & 15) as u32,
-                has_count,
+                if safe == 1 && has_count == 0 { 0 } else { crate::mesh_emu::RECORDS + has_count },
                 0,
             ];
             let p = self.quad_pipeline(p);

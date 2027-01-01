@@ -55,7 +55,7 @@ impl State {
             return Outcome::Observed;
         }
         let Some(s) = Scratch::get().filter(|s| {
-            rdna1 || (s.passes(s.capacity(emu.info.group_bytes())) == 1 && s.pair_output().is_some())
+            rdna1 || (s.indirect_passes(s.capacity(emu.info.group_bytes())) == 1 && s.pair_output().is_some())
         }) else {
             return Outcome::Scratch;
         };
