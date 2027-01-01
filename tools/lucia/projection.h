@@ -19,14 +19,31 @@ struct Camera {
 // Filter alternating errors in the pelvis relative to the rendered camera.
 // Steady travel, intentional pans, cuts and on-foot poses stay unfiltered.
 struct SeatCamera {
-    Vec older{},previous{};
+    Vec older{},previous{},lastDrawn{};
     Camera last{};
     unsigned count=0;
-    void update(Camera& c,bool seated) {
-        if(!seated) {count=0;return;}
-        Vec local{c.pos.dot(c.right),c.pos.dot(c.up),c.pos.dot(c.forward)};
+    bool update(Camera& c,bool seated,Vec origin={},Vec drawn={}) {
+        if(!seated) {count=0;lastDrawn={};return false;}
+        auto relative=[&](Vec p){return Vec{p.dot(c.right),p.dot(c.up),p.dot(c.forward)};};
+        Vec local=relative(c.pos);
         if(count && (last.forward.dot(c.forward)<.992f || last.up.dot(c.up)<.992f ||
                      fabsf(last.focal-c.focal)>.035f || (local-previous).length()>1.4f)) count=0;
+        // All joints use the same simulation pose. Correct its translation
+        // only if a fresh rendered pelvis agrees with the previous seat in
+        // camera space. Ignore frozen bone data and unrelated camera cuts.
+        bool aligned=false;
+        Vec delta=drawn-origin;
+        if(count && drawn.length()>0 && lastDrawn.length()>0 && (drawn-lastDrawn).length()>.001f &&
+           delta.length()<1.4f) {
+            Vec candidate=relative(c.pos-delta);
+            float error=(candidate-previous).length();
+            if(error<.18f && error+.02f<(local-previous).length()) {
+                local=candidate;
+                c.pos=c.pos-delta;
+                aligned=true;
+            }
+        }
+        lastDrawn=drawn;
         if(count>=2) {
             Vec a=previous-older,b=local-previous;
             if(a.dot(b)<0 && (local-older).length()<.7f*(a.length()+b.length())) {
@@ -36,6 +53,7 @@ struct SeatCamera {
         }
         older=previous; previous=local; last=c;
         count=std::min(2u,count+1);
+        return aligned;
     }
 };
 struct Rect {

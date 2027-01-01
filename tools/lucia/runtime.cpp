@@ -32,11 +32,11 @@ constexpr const char* names[]={
     "PED::GET_PED_BONE_INDEX","PED::_IS_BLOODY",
     "PLAYER::_GET_PLAYER_CHARACTER_HASH","PLAYER::_GET_PARTNER_PED",
     "PERSCHAR::_IS_PERSISTENT_CHARACTER_ENTITY_READY","PERSCHAR::_QUERY_PERSCHAR_INDEX_FROM_HASH",
-    "PERSCHAR::_GET_PERSCHAR_PED_INDEX"
+    "PERSCHAR::_GET_PERSCHAR_PED_INDEX","ENTITY::_GET_LAST_DRAWN_POSITION_OF_ENTITY_BONE"
 };
 enum Native { Player,Model,Bone,World,CamPos,CamRot,Fov,Alpha,SetAlpha,Scene,Switch,Fade,Riding,Occluded,Exists,
               Air,Inside,Hours,Minutes,Rotation,Phone,Paused,Health,DamageBone,PedBone,Bloody,
-              Protagonist,Partner,Ready,Character,CharacterPed };
+              Protagonist,Partner,Ready,Character,CharacterPed,DrawnPosition };
 constexpr const char* joints[]={
     "skel_pelvis","skel_spine0","skel_head","skel_l_upperarm","skel_l_forearm","skel_l_hand",
     "skel_r_upperarm","skel_r_forearm","skel_r_hand","skel_l_thigh","skel_l_calf","skel_l_foot",
@@ -73,6 +73,7 @@ struct Runtime {
     bool calibrated=false;
     Frame reference{};
     SeatCamera seat{};
+    bool reportedSeat=false;
     Effects effects{};
     unsigned health=0,hitCount=0;
     std::atomic<ULONGLONG> escape{0};
@@ -394,7 +395,15 @@ struct Runtime {
             Vec pos=vector(CamPos)-origin, angles=vector(CamRot,{2});
             float fov=std::bit_cast<float>((unsigned)invoke(Fov).out[0]);
             s.camera=Camera::make(pos,angles,fov);
-            seat.update(s.camera,riding && id==controlled);
+            bool driver=riding && id==controlled;
+            Vec drawn{};
+            if(driver && hashes[DrawnPosition]) try {
+                drawn=vector(DrawnPosition,{l,h,indices[0]});
+            } catch(...) {}
+            if(seat.update(s.camera,driver,origin,drawn) && !reportedSeat) {
+                log("Lucia | aligned seated pose to rendered pelvis");
+                reportedSeat=true;
+            }
         } catch(...) {return recent();}
         if(pass && id==controlled && hashes[Phone] && std::min((s.pose[5]-s.camera.pos).length(),
                                              (s.pose[8]-s.camera.pos).length())<.85f) {

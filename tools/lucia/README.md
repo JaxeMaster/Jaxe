@@ -17,7 +17,9 @@ The launcher opts in with `JAXE_LUCIA_RIG=1`. The plugin registers with `jaxe_ch
 
 The importer preserves eight weights per vertex and recognizes finger chains such as `RightHandIndex1` through `RightHandIndex3` below a mapped wrist. The thumb uses two joints. A hand without a complete set uses its wrist. Existing fifteen-joint exports still work. Select **Use in game (experimental)** again to include finger data from the saved model.
 
-During vehicle entry and exit, the scene pass continues to sample the body pose. It limits the seated crown height and filters camera motion relative to the controlled driver. It has no measurement of the actual roof. The plugin uses neck and lip positions or head rotation when available. The face remains in the imported expression. The game controls weapons, cigarettes and other props. Exact contact depends on the imported face, matching bone names and the current pose.
+During vehicle entry and exit, the scene pass continues to sample the body pose. It limits seated crown height without measuring the actual roof. For a controlled rider the plugin compares the current pelvis with the last rendered position. It uses the latter only when it moves and better matches the previous seat position relative to the camera. Look for `aligned seated pose to rendered pelvis` in the VISE log. If that sample is unavailable, the plugin still filters alternating motion. A camera cut resets the filter.
+
+The plugin uses neck and lip positions or head rotation when available. The face remains in the imported expression. The game controls weapons, cigarettes and other props. Exact contact depends on the imported face, matching bone names and the current pose.
 
 Health loss with a reported damage bone can add up to four marks on the imported surface. These estimate a body region. They cannot reproduce the exact impact point or native damage decals. Healing can clear the marks.
 

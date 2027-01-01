@@ -222,6 +222,21 @@ struct SceneFixture {
         }
         auto seated=frame(true,false);
         assert(f.alpha==0 && f.drawn==before+2 && seated!=blocked);
+        // The script pose sometimes advances a tick ahead of the visible car.
+        // Compare the actual silhouette with the seated reference throughout.
+        unsigned worst=0;
+        for(unsigned j=1;j<=16;j++) {
+            f.travel.x=.5f*j;
+            f.simulationLead.x=j%3==2?.375f:0;
+            auto moving=frame(true,false);
+            unsigned mismatch=0;
+            for(unsigned k=0;k<moving.size();k++)
+                mismatch+=(moving[k]==seated.front())!=(seated[k]==seated.front());
+            worst=std::max(worst,mismatch);
+        }
+        printf("Seated silhouette max difference %u pixels in 16 moving frames\n",worst);
+        assert(worst<100 && f.drawnPositions>=16 && f.alpha==0);
+        f.travel=f.simulationLead={};
         f.riding=false; f.occluded=false;
         auto controlled=frame(false,false); assert(f.alpha==0);
         puts("PASS door entry, seated/occluded pose, exit, same-player alpha reset");

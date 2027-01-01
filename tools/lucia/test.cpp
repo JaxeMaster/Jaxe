@@ -16,6 +16,8 @@ struct Fixture {
     Hands hands{};
 #ifdef SCENE_TEST
     Vec upper{},lower{},rotation{};
+    Vec travel{},simulationLead{};
+    unsigned drawnPositions=0;
     bool paused=false,phone=false,noDepth=false,dropPose=false;
     unsigned hp=100;
     static unsigned keyOf(const char* label) {
@@ -53,6 +55,13 @@ struct Fixture {
             c.out[0]=1;return 0;
         }
         if(n=="PED::GET_PED_BONE_INDEX") {c.out[0]=a[2];return 0;}
+        if(n=="ENTITY::_GET_LAST_DRAWN_POSITION_OF_ENTITY_BONE") {
+            assert(riding && onPlayer && a[0]==11 && a[1]==0x100000002 && c.argc==3 && !a[2]);
+            ++drawnPositions;
+            if(!travel.length()) return -1;
+            Vec p=pose[0]+travel;
+            memcpy(c.out,&p,12); c.retc=2;return 0;
+        }
         if(n=="ENTITY::_GET_LAST_DRAWN_ROTATION_OF_ENTITY_BONE") {
             assert(c.argc==5 && a[2]==2 && a[4]==2);
             memcpy(c.out,&rotation,12); c.retc=2;return 0;
@@ -104,9 +113,16 @@ struct Fixture {
             assert(a[0]==11 && a[1]==0x100000002 && a[2]<43);
             unsigned i=(unsigned)a[2];
             Vec p=i<15 ? pose[i] : hands.side[(i-15)/14][(i-15)%14];
+#ifdef SCENE_TEST
+            p=p+travel+simulationLead;
+#endif
             memcpy(c.out,&p,12); c.retc=2;
         } else if(n=="CAMERA::GET_FINAL_RENDERED_CAM_COORD") {
-            memcpy(c.out,&eye,12); c.retc=2;
+            Vec camera=eye;
+#ifdef SCENE_TEST
+            camera=camera+travel;
+#endif
+            memcpy(c.out,&camera,12); c.retc=2;
         } else if(n=="CAMERA::GET_FINAL_RENDERED_CAM_ROT") {
             assert(c.argc==1 && a[0]==2);
             memcpy(c.out,&angles,12); c.retc=2;
@@ -221,6 +237,14 @@ int wmain(int argc,wchar_t** argv) {
     auto cut=Camera::make({4,0,1},{0,0,1.57f},51);
     filter.update(cut,true); assert(cut.pos.x==4);
     filter.update(cut,false); assert(!filter.count);
+    auto travel=Camera::make({0,-4,1},{},51);
+    assert(!filter.update(travel,true,{6,0,0},{6,0,0}));
+    auto stale=travel;
+    stale.pos.x=-.3f;
+    assert(!filter.update(stale,true,{6.3f,0,0},{6,0,0}) && stale.pos.x==-.3f);
+    auto turned=Camera::make({-.6f,-4,1},{0,0,.4f},51);
+    assert(!filter.update(turned,true,{7.3f,0,0},{7,0,0}) && turned.pos.x==-.6f);
+    assert(!filter.update(cut,false) && !filter.count && filter.lastDrawn.length()==0);
     puts("PASS camera-relative driving jitter, turn and exit");
 #ifdef SCENE_TEST
     assert(init(&h,&info)==0 && f.tick && !f.hud && renderer);
