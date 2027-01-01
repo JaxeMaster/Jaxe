@@ -28,7 +28,7 @@ mod font;
 pub mod hook;
 mod playstation;
 
-/// Frame order in the Auto icon movie.
+/// Logical frame numbers, independent of which device starts the Auto movie.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 #[repr(u8)]
 pub enum Device {
@@ -96,6 +96,22 @@ pub fn visible_frame() -> u32 {
     }
 }
 
+// Every cached Auto movie must agree on the physical order, even after
+// switching devices. Only the icon movie can select the initial artwork.
+static FIRST_DEVICE: OnceLock<u32> = OnceLock::new();
+
+#[cfg(any(windows, test))]
+fn movie_frame(logical: u32) -> u32 {
+    let first = FIRST_DEVICE.get().copied().unwrap_or(0);
+    if logical == first {
+        0
+    } else if logical == 0 {
+        first
+    } else {
+        logical
+    }
+}
+
 /// What the icon movie's button pictures become.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Style {
@@ -121,7 +137,7 @@ impl Style {
         match self {
             Self::KeyCaps => key_caps(movie, glyph),
             Self::PlayStation => playstation::playstation(movie, glyph),
-            Self::Auto => auto_movie(movie, glyph),
+            Self::Auto => auto_movie(movie, glyph, &FIRST_DEVICE),
         }
     }
 }
@@ -843,8 +859,9 @@ pub(crate) fn key_caps(
     movie.replace_shapes(&bodies).ok_or(Refusal::Unreadable)
 }
 
-/// Builds an 8-frame dynamic icon movie:
-/// - Frame 0: original Xbox shapes (unchanged)
+/// Builds an 8-frame dynamic icon movie. Logical frames 0 and the
+/// initial device swap places so new sprites start with the selected art.
+/// - Frame 0: original Xbox shapes
 /// - Frame 1: PlayStation symbols
 /// - Frame 2: Keyboard and mouse on foot
 /// - Frame 3: Keyboard and mouse while driving
@@ -859,9 +876,10 @@ pub(crate) fn key_caps(
     not(any(windows, test)),
     expect(dead_code, reason = "only the Windows hook draws multi-style prompts")
 )]
-pub(crate) fn auto_movie(
+fn auto_movie(
     movie: &[u8],
     glyph: &dyn Fn(char) -> Option<Glyph>,
+    first_device: &OnceLock<u32>,
 ) -> Result<Vec<u8>, Refusal> {
     let Icons { movie, icons } = read_icons(movie)?;
     let ps_bodies = playstation::playstation_bodies(&movie, &icons, glyph);
@@ -882,12 +900,28 @@ pub(crate) fn auto_movie(
     let mut ids = (1..=u16::MAX).filter(|id| !used.contains(id));
     let mut extra_shapes = Vec::new();
     let mut sprite_frames = HashMap::<u16, Vec<_>>::new();
-    for bodies in [ps_bodies, kb_bodies, driving, snap_gun, garage, rev, garage_driving] {
+    let first = *first_device.get_or_init(|| u32::from(DEVICE.load(Ordering::Relaxed)));
+    let mut initial = HashMap::new();
+    let styles = [
+        ps_bodies,
+        kb_bodies,
+        driving,
+        snap_gun,
+        garage,
+        rev,
+        garage_driving,
+    ];
+    for (frame, bodies) in (1..).zip(styles) {
         let mut replacements = HashMap::with_capacity(bodies.len());
         for body in bodies {
             let id = ids.next().ok_or(Refusal::Unreadable)?;
             replacements.insert(body.id(), id);
             extra_shapes.push(body.with_id(id));
+        }
+        // The displaced frame uses the untouched Xbox shape IDs. Missing
+        // glyphs in any other style still fall back to those same originals.
+        if frame == first {
+            initial = std::mem::take(&mut replacements);
         }
         for icon in &icons {
             let frame = icon
@@ -900,7 +934,7 @@ pub(crate) fn auto_movie(
     }
 
     movie
-        .multi_frame(&extra_shapes, &sprite_frames)
+        .multi_frame_with_initial(&extra_shapes, &sprite_frames, &initial)
         .ok_or(Refusal::Unreadable)
 }
 
@@ -1182,8 +1216,11 @@ mod tests {
         }
     }
 
+    static DEVICE_TEST: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
     #[test]
     fn break_in_frames_are_shown_only_for_mouse_and_keyboard_prompts() {
+        let _guard = DEVICE_TEST.lock().unwrap();
         use super::{
             Device, GARAGE_FRAME, SNAP_GUN_FRAME, select_device, set_garage, set_snap_gun,
             visible_frame,
@@ -1324,13 +1361,83 @@ mod tests {
     }
 
     #[test]
-    fn auto_movie_packs_xbox_playstation_keycaps_and_the_steps_into_seven_frames() {
+    fn auto_starts_drop_and_throw_on_the_keyboard_art_before_any_timeline_jump() {
+        use super::{Device, Style, select_device};
+        use jaxe_formats::gfx::{Change, Movie};
+
+        // Mix PlaceObject with PlaceObject2 for the Drop icon.
+        let icons = known_icons();
+        let mut fixture = parts(&icons);
+        let drop = icons.iter().position(|(n, _)| *n == 32).unwrap();
+        let shape = icons[drop].1[0].to_le_bytes();
+        fixture.sprites[drop].1[0] = tag(4, &[shape[0], shape[1], 1, 0, 0]);
+        let original = fixture.movie();
+        let keys = Style::KeyCaps.redraw(&original, &square).unwrap();
+        let _guard = DEVICE_TEST.lock().unwrap();
+        select_device(Device::Keyboard);
+        let auto = Style::Auto.redraw(&original, &square).unwrap();
+        select_device(Device::Xbox);
+        let again = Style::Auto.redraw(&original, &square).unwrap();
+        assert_eq!(auto, again);
+
+        // Compare the actual placed shapes, ignoring their newly allocated IDs.
+        let art = |bytes: &[u8], number: u32, frame: u16| {
+            let movie = Movie::parse(bytes).unwrap();
+            let id = movie
+                .classes()
+                .unwrap()
+                .into_iter()
+                .find(|(_, name)| icon_number(name) == Some(number))
+                .unwrap()
+                .0;
+            let sprite = movie
+                .sprites()
+                .unwrap()
+                .into_iter()
+                .find(|s| s.id == id)
+                .unwrap();
+            let shapes: HashMap<_, _> = shape_bodies(bytes).into_iter().collect();
+            sprite
+                .placements
+                .iter()
+                .filter(|p| p.frame == frame)
+                .map(|p| {
+                    let (Change::Place(id) | Change::Replace(id)) = p.change else {
+                        panic!("expected artwork");
+                    };
+                    (p.depth, shapes[&id][2..].to_vec())
+                })
+                .collect::<Vec<_>>()
+        };
+        for number in [32, 37] {
+            let keyboard = art(&keys, number, 0);
+            let xbox = art(&original, number, 0);
+            assert_ne!(keyboard, xbox);
+            assert_eq!(art(&auto, number, 0), keyboard, "initial icon {number}");
+            assert_eq!(
+                art(
+                    &auto,
+                    number,
+                    super::movie_frame(Device::Xbox as u32) as u16
+                ),
+                xbox
+            );
+        }
+        assert_eq!(super::movie_frame(Device::PlayStation as u32), 1);
+        assert_eq!(super::movie_frame(Device::Keyboard as u32), 0);
+        for step in 3..=7 {
+            assert_eq!(super::movie_frame(step), step);
+        }
+    }
+
+    #[test]
+    fn auto_movie_packs_xbox_playstation_keycaps_and_the_steps_into_eight_frames() {
         let mut icons = known_icons();
         // Unknown icon keeps 1 frame and original picture.
         icons.push((3, vec![1, 2]));
         let original = icon_movie(&icons);
 
-        let auto = super::Style::Auto.redraw(&original, &square).unwrap();
+        let auto = super::auto_movie(&original, &square, &std::sync::OnceLock::from(0)).unwrap();
         let parsed = jaxe_formats::gfx::Movie::parse(&auto).expect("auto movie must parse");
 
         // Every original shape must remain intact (frame 0 = Xbox).

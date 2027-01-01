@@ -118,7 +118,7 @@ const SPRITE_DEF_MOVIE_DATA_OFFSET: usize = 0x20;
 const SPRITE_DEF_FRAME_COUNT_OFFSET: usize = 0x30;
 const MOVIE_DATA_LOAD_TASK_OFFSET: usize = 0x40;
 const LOAD_TASK_URL_OFFSET: usize = 0x48;
-/// Frame count of every 3-style prompt icon sprite (`0=Xbox, 1=PS, 2=KeyCaps, 3=Driving, 4=SnapGun, 5=Garage, 6=Rev, 7=GarageDriving`).
+/// Auto sprites contain three device styles and five contextual keyboard frames.
 const AUTO_ICON_FRAMES: u32 = 8;
 
 /// Live multi-frame button icon sprites currently instantiated across all Scaleform
@@ -494,6 +494,7 @@ fn redrawn(original: Box<[u8]>) -> Option<&'static [u8]> {
                 ),
                 Style::Auto => tracing::info!(
                     bytes = redrawn.len(),
+                    initial_device = super::FIRST_DEVICE.get().copied(),
                     "prompts: dynamic 3-style (Xbox/PS/KBM) icon movie built"
                 ),
             }
@@ -702,7 +703,7 @@ unsafe fn sprite_movie_impl(sprite: *mut c_void) -> usize {
     unsafe { *(as_root.wrapping_add(AS_ROOT_MOVIE_IMPL_OFFSET) as *const usize) }
 }
 
-/// Switches `sprite` to frame `want` (`0=Xbox, 1=PS, 2=KeyCaps, 3=Driving, 4=SnapGun, 5=Garage, 6=Rev, 7=GarageDriving`) once Frame 0
+/// Switches `sprite` to physical frame `want` once frame zero
 /// has executed (`flags & 0x0020 != 0`) and the sprite is not unloaded.
 /// Returns `true` when `sprite` is now on `want`.
 ///
@@ -744,7 +745,7 @@ unsafe fn sync_icon_sprite(sprite: *mut c_void, want: u32, title: &Title) -> boo
     if cur == want && !playing() {
         return true;
     }
-    // Frame zero is Xbox artwork. A short-lived prompt may be replaced before
+    // Frame zero holds the initial style. A prompt may be replaced before
     // another advance, so give a missed initial jump one retry after stopping.
     let attempts = if cur == 0 && want != 0 && (newly_enabled || playing()) {
         2
@@ -910,7 +911,7 @@ extern "system" fn sprite_execute_frame0(sprite: *mut c_void) {
     if !unsafe { is_our_icon_sprite(sprite, title) } {
         return;
     }
-    let want = super::visible_frame();
+    let want = super::movie_frame(super::visible_frame());
     // SAFETY: `sprite` is live on its owning `MovieImpl`'s thread.
     let movie_impl = unsafe { sprite_movie_impl(sprite) };
     let synced = unsafe { sync_icon_sprite(sprite, want, title) };
@@ -948,7 +949,7 @@ extern "system" fn sprite_advance_frame(sprite: *mut c_void, next_frame: u8, fra
         return;
     };
     if !sprite.is_null() {
-        let want = super::visible_frame();
+        let want = super::movie_frame(super::visible_frame());
         // SAFETY: this sprite is live on the owning movie's UI thread.
         if unsafe { is_our_icon_sprite(sprite, title) } {
             unsafe { sync_icon_sprite(sprite, want, title) };

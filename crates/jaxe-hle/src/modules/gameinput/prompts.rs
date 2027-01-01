@@ -37,6 +37,7 @@ pub(super) fn cursor(x: i32, y: i32) {
 
 #[derive(Default)]
 pub(super) struct Activity {
+    polled: bool,
     previous: [PadState; PADS],
     keys: [u64; 4],
 }
@@ -49,13 +50,24 @@ impl Activity {
         source: &dyn Source,
     ) {
         let mouse = MOUSE.swap(false, Ordering::Relaxed);
-        if let Some(device) = self.changed(
-            pads,
-            keys,
-            mouse,
-            mouse::controls_mode() != mouse::ControlsMode::Pad,
-            |slot| source.playstation(slot),
-        ) && visible_frame().min(Device::Keyboard as u32) != device as u32
+        let allow_keys = mouse::mnk_enabled();
+        let mut device = self.changed(pads, keys, mouse, allow_keys, |slot| {
+            source.playstation(slot)
+        });
+        // Auto may build its movie before the first keypress. Only seed an
+        // empty startup poll, never an idle poll after a controller switch.
+        if !self.polled {
+            self.polled = true;
+            if device.is_none()
+                && allow_keys
+                && pads.iter().all(Option::is_none)
+                && visible_frame() == Device::Xbox as u32
+            {
+                device = Some(Device::Keyboard);
+            }
+        }
+        if let Some(device) = device
+            && visible_frame().min(Device::Keyboard as u32) != device as u32
         {
             select_device(device);
             tracing::info!(?device, "prompts: active device changed");
@@ -100,6 +112,59 @@ impl Activity {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn auto_without_a_pad_starts_on_keyboard_even_before_the_first_key() {
+        use super::super::{Rumbler, mnk::alone};
+        const NAME: &str = "modules::gameinput::prompts::tests::auto_without_a_pad_starts_on_keyboard_even_before_the_first_key";
+        struct Host;
+        impl Source for Host {
+            fn playstation(&self, _: usize) -> bool {
+                true
+            }
+            fn pad(&mut self, _: usize) -> Option<PadState> {
+                unreachable!()
+            }
+            fn keys(&mut self) -> Vec<KeyState> {
+                unreachable!()
+            }
+            fn rumbler(&self) -> Rumbler {
+                unreachable!()
+            }
+        }
+
+        for mode in ["auto", "pad"] {
+            if alone(NAME, None, &[("JAXE_CONTROLS", mode)]).is_none() {
+                continue;
+            }
+            let mut pads = [None; PADS];
+            let mut activity = Activity::default();
+            activity.poll(&pads, &[], &Host);
+            let start = if mouse::mnk_enabled() {
+                Device::Keyboard
+            } else {
+                Device::Xbox
+            };
+            assert_eq!(visible_frame(), start as u32);
+            pads[0] = Some(PadState {
+                buttons: 1,
+                ..Default::default()
+            });
+            activity.poll(&pads, &[], &Host);
+            assert_eq!(visible_frame(), Device::PlayStation as u32);
+            pads[0] = None;
+            activity.poll(&pads, &[], &Host);
+            assert_eq!(visible_frame(), Device::PlayStation as u32);
+            Activity::default().poll(&pads, &[], &Host);
+            assert_eq!(visible_frame(), Device::PlayStation as u32);
+            select_device(Device::Xbox);
+            pads[1] = Some(PadState::default());
+            Activity::default().poll(&pads, &[], &Host);
+            assert_eq!(visible_frame(), Device::Xbox as u32);
+            return;
+        }
+    }
+
     #[test]
     fn physical_input_switches_without_held_keys_or_idle_pads_stealing_focus() {
         let mut a = Activity::default();
