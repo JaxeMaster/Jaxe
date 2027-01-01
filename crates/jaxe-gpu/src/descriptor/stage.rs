@@ -286,6 +286,8 @@ unsafe impl Sync for Staged {}
 impl Drop for Staged {
     fn drop(&mut self) {
         if let Some(heap) = heap() {
+            #[cfg(feature = "diagnostics")]
+            crate::shows::returned(std::iter::once(cpu(heap, self.slot).ptr));
             heap.free
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
@@ -499,6 +501,8 @@ impl Drop for Ended {
             for &slot in &slots {
                 heap.framed[slot as usize].store(std::ptr::null_mut(), Relaxed);
             }
+            #[cfg(feature = "diagnostics")]
+            crate::shows::returned(slots.iter().map(|&slot| cpu(heap, slot).ptr));
             heap.free
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
@@ -2892,6 +2896,85 @@ pub(crate) fn line(frames: f64) {
         per(N::EndedSets.into()),
     );
     ways::line(frames);
+}
+
+#[cfg(all(test, feature = "diagnostics"))]
+#[test]
+#[ignore = "owns the staging heap and diagnostics counters, requires Windows D3D12"]
+fn returned_views_leave_live_counts_but_still_detect_late_binds() {
+    use crate::shows::{counts, listed, stale_any, wrote};
+
+    let host = crate::host::host().unwrap();
+    let _views = heap()
+        .is_none()
+        .then(|| super::host::HostHeap::new(false, 32).unwrap());
+    let heap = heap().unwrap();
+    assert_eq!(heap.next.fetch_add(2, Relaxed), 0);
+    let buffer = || host.uav_buffer(crate::hostmem::Pool::Copies, 65536).unwrap();
+    let free = || heap.free.lock().unwrap().clone();
+    let kept = |slot, resource| Staged {
+        slot,
+        index: heap.base + slot,
+        resource: Some(resource),
+        why: 0,
+    };
+    let bind = |slot| {
+        listed(
+            &[heap.base + slot],
+            |index| cpu(heap, index - heap.base).ptr,
+            || "late lookup".into(),
+        );
+    };
+    assert_eq!(counts(), [0; 4]);
+
+    let first = buffer();
+    wrote(cpu(heap, 0), Some(&first), "kept");
+    drop(kept(0, first));
+    assert_eq!(free(), [0]);
+    bind(0);
+    let after_kept = counts();
+
+    let mut live = Live::default();
+    live.begin();
+    let set = FrameSet::new();
+    let second = buffer();
+    wrote(cpu(heap, 1), Some(&second), "frame");
+    set.inner.lock().unwrap().slots.push(1);
+    set.inner.lock().unwrap().resources.push(second);
+    drop(set);
+    assert_eq!(free(), [0]);
+    bind(1);
+    assert_eq!(counts(), after_kept);
+    live.end();
+    assert_eq!(free(), [0, 1]);
+    bind(1);
+    let after_set = counts();
+
+    // Reuse both handles. Deliberately omit the second slot's owner.
+    heap.free.lock().unwrap().clear();
+    let shared = buffer();
+    for slot in 0..2 {
+        wrote(cpu(heap, slot), Some(&shared), "reused");
+    }
+    assert!(!stale_any());
+
+    // Even a rewrite to the same object must reactivate the slot.
+    drop(kept(1, shared.clone()));
+    assert_eq!(heap.free.lock().unwrap().pop(), Some(1));
+    wrote(cpu(heap, 1), Some(&shared), "same object");
+    drop(kept(0, shared));
+    bind(0);
+    bind(1);
+    let after_mixed = counts();
+    for slot in 0..2 {
+        wrote(cpu(heap, slot), None, "cleared");
+        bind(slot);
+    }
+    assert!(!stale_any());
+    assert_eq!(
+        [after_kept, after_set, after_mixed, counts()],
+        [[0, 0, 0, 1], [0, 0, 0, 2], [1, 1, 0, 4], [1, 1, 1, 4]],
+    );
 }
 
 #[cfg(test)]

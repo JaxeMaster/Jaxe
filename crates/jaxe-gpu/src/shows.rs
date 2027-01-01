@@ -9,17 +9,19 @@
 //! view's own). This record does not rest on those references: every
 //! write of a view descriptor tells it the object written ([`wrote`]), and
 //! the host tells it each such object's end (`crate::host::watch_shown`).
-//! A descriptor that shows the object then is one the references missed:
-//! it is said with the place that wrote it ([`gone`]), counted until it is
-//! written again, and said again when a stage's list of slots names it
-//! ([`listed`]): that stage's program reads the destroyed object.
+//! Only a live descriptor needs an owner when the object ends ([`gone`]).
+//! A returned staging slot still contains the old descriptor. Keep its
+//! history until the next write so [`listed`] can detect late binds too.
 //!
 //! In a build without diagnostics the functions are empty.
 
 use windows::Win32::Graphics::Direct3D12::{D3D12_CPU_DESCRIPTOR_HANDLE, ID3D12Resource};
 
 #[cfg(feature = "diagnostics")]
-pub(crate) use on::{WHAT, gone, heap, line, listed, stale_any};
+pub(crate) use on::{WHAT, gone, heap, line, listed, returned, stale_any};
+
+#[cfg(all(test, feature = "diagnostics"))]
+pub(crate) use on::counts;
 
 /// The descriptor at `at` was written by `by`: a view of `object`, or one
 /// of no host object (a null view, a constant view, a structure's).
@@ -54,6 +56,7 @@ mod on {
         object: usize,
         by: &'static str,
         frame: u64,
+        returned: bool,
     }
 
     /// A descriptor that shows a destroyed object.
@@ -64,6 +67,7 @@ mod on {
         frames: [u64; 2],
         /// Whether a list that names it was said.
         said: bool,
+        returned: bool,
     }
 
     /// A host view heap's slots, for a descriptor's place: its first
@@ -90,9 +94,9 @@ mod on {
     static RECORD: Mutex<Option<Record>> = Mutex::new(None);
     /// The stale descriptors now ([`Record::stale`]'s length).
     static STALE: AtomicUsize = AtomicUsize::new(0);
-    /// Since the start: objects destroyed while a descriptor showed them,
+    /// Since the start: objects destroyed while a live descriptor showed them,
     /// those descriptors, the ones written again since, and binds whose
-    /// list named one.
+    /// list named any stale descriptor, including a returned one.
     static N: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
     const N_OBJECTS: usize = 0;
     const N_SLOTS: usize = 1;
@@ -156,15 +160,29 @@ mod on {
         format!("a descriptor of another heap at {at:#x}")
     }
 
+    /// Called after the last live list, before publishing slots for reuse.
+    /// No owner is needed now, but a bind can still read the old descriptor.
+    pub(crate) fn returned(handles: impl Iterator<Item = usize>) {
+        let mut guard = record();
+        let Some(r) = guard.as_mut() else { return };
+        for at in handles {
+            if let Some(s) = r.shown.get_mut(&at) {
+                s.returned = true;
+            }
+        }
+    }
+
     pub(super) fn wrote(at: usize, object: Option<&ID3D12Resource>, by: &'static str) {
         let frame = crate::frame::current();
         let raw = object.map_or(0, |o| o.as_raw() as usize);
         let first = {
             let mut guard = record();
             let r = guard.get_or_insert_with(Default::default);
-            if r.stale.remove(&at).is_some() {
+            if let Some(old) = r.stale.remove(&at) {
                 STALE.store(r.stale.len(), Relaxed);
-                N[N_REWRITTEN].fetch_add(1, Relaxed);
+                if !old.returned {
+                    N[N_REWRITTEN].fetch_add(1, Relaxed);
+                }
             }
             let old = if raw == 0 {
                 r.shown.remove(&at)
@@ -175,6 +193,7 @@ mod on {
                         object: raw,
                         by,
                         frame,
+                        returned: false,
                     },
                 )
             };
@@ -240,17 +259,17 @@ mod on {
             if at.is_empty() {
                 return;
             }
-            N[N_OBJECTS].fetch_add(1, Relaxed);
-            N[N_SLOTS].fetch_add(at.len() as u64, Relaxed);
             let shape: std::sync::Arc<str> = shape.into();
             for (at, s) in at {
                 r.shown.remove(&at);
-                said.push(format!(
-                    "{}, written {} in frame {}",
-                    place(&r.heaps, at),
-                    s.by,
-                    s.frame
-                ));
+                if !s.returned {
+                    said.push(format!(
+                        "{}, written {} in frame {}",
+                        place(&r.heaps, at),
+                        s.by,
+                        s.frame
+                    ));
+                }
                 r.stale.insert(
                     at,
                     Stale {
@@ -258,10 +277,16 @@ mod on {
                         by: s.by,
                         frames: [s.frame, frame],
                         said: false,
+                        returned: s.returned,
                     },
                 );
             }
             STALE.store(r.stale.len(), Relaxed);
+            if said.is_empty() {
+                return;
+            }
+            N[N_OBJECTS].fetch_add(1, Relaxed);
+            N[N_SLOTS].fetch_add(said.len() as u64, Relaxed);
         }
         static SAID: AtomicU64 = AtomicU64::new(0);
         if SAID.fetch_add(1, Relaxed) < SAID_MOST {
@@ -334,11 +359,16 @@ mod on {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn counts() -> [u64; 4] {
+        std::array::from_fn(|i| N[i].load(Relaxed))
+    }
+
     /// The report's line: the counts since the start and the stale
     /// descriptors now, by where they are and what wrote them.
     pub(crate) fn line() {
         let n: [u64; 4] = std::array::from_fn(|i| N[i].load(Relaxed));
-        if n[N_OBJECTS] == 0 {
+        if n[N_OBJECTS] == 0 && n[N_LISTED] == 0 {
             return;
         }
         let (now, kinds) = {
@@ -346,7 +376,12 @@ mod on {
             let Some(r) = guard.as_ref() else { return };
             let mut kinds: std::collections::BTreeMap<(String, &'static str), u32> =
                 std::collections::BTreeMap::new();
+            let mut now = 0;
             for (&at, s) in &r.stale {
+                if s.returned {
+                    continue;
+                }
+                now += 1;
                 let place = place(&r.heaps, at);
                 let region = place
                     .split_once('(')
@@ -354,15 +389,15 @@ mod on {
                     .to_owned();
                 *kinds.entry((region, s.by)).or_default() += 1;
             }
-            (r.stale.len(), kinds)
+            (now, kinds)
         };
         let kinds: Vec<String> = kinds
             .into_iter()
             .map(|((region, by), n)| format!("{n} {region} written {by}"))
             .collect();
         tracing::debug!(
-            "  descriptors of destroyed objects (must be 0): since the start {} objects destroyed while {} descriptors showed \
-             them, {} of those written again since, {} binds whose list of slots named one; now {now}: {}",
+            "  descriptors of destroyed objects (must be 0): since the start {} objects destroyed while {} live descriptors showed \
+             them, {} of those written again since, {} binds naming stale slots (including returned slots); now {now}: {}",
             n[N_OBJECTS],
             n[N_SLOTS],
             n[N_REWRITTEN],
