@@ -10567,6 +10567,7 @@ function Show-SwitchesGuide {
         ,@('JAXE_PRIORITY_BOOST', 'keep', 'Testing: keeps Windows'' thread priority boost on (the game turns it off at start). Aimed at fewer short hitches.')
         ,@('JAXE_D3D12_BACKGROUND', '0', 'Testing: stops the driver re-optimizing shaders in the background during play. Aimed at fewer hitches; shaders may run a little less optimized.')
         ,@('JAXE_COLD_SKIP', '0', 'Turns off skipping memory checks for data that has not changed (on by default; off is slower). Only to test a problem.')
+        ,@('JAXE_BORG_FIX', '1', 'Experimental filter for spreading green light. May shorten trails from real green lights. Set 0 to disable.')
         ,@('JAXE_MOTION_DENOISE', '1', 'Speckle filter in Settings. RX 5000 uses spatial by default. Set 1 for both, motion for the previous filter, spatial for shade alone.')
         ,@('JAXE_FOG_FIX', '0', 'On by default. Reduces light trails in fog and keeps fog tile coordinates as integers on AMD. Set 0 to disable, history for trails only or coords for AMD tile coordinates only.')
         ,@('JAXE_RADEON_LIGHTING', '0', 'Off by default. Set 1 to enable or 0 to disable. Requires bundled shaders. The RX 9070 XT test used about 1.3 GB more VRAM.')

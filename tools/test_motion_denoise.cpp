@@ -24,7 +24,11 @@ void check(HRESULT h) {
         exit(2);
     }
 }
-int main() {
+int main(int argc, char **argv) {
+    // --borg <original.dxil> <filtered.dxil> compares the same temporal variant.
+    bool borg = argc == 4 && !strcmp(argv[1], "--borg");
+    if (argc != 1 && !borg)
+        return 2;
     ComPtr<IDXGIFactory6> factory;
     check(CreateDXGIFactory1(IID_PPV_ARGS(&factory)));
     ComPtr<IDXGIAdapter1> gpu;
@@ -113,13 +117,15 @@ int main() {
     constexpr U modes = 95;
     std::vector<Plane> control(modes);
     Plane motionOnly{};
-    for (U arg = 0; arg < 12; arg++) {
+    for (U arg = 0; arg < (borg ? 2 : 12); arg++) {
         U variant = arg / 4, filter = arg % 4;
         bool spatial = (filter & 2) != 0, moving = (filter & 1) != 0;
         std::string folder = filter ? filters[filter] : plain[variant];
         if (filter && *variants[variant])
             folder += std::string("/") + variants[variant];
         std::string file = "target/shader-replace/" + folder + "/34fb51b8a0312e82.compute.dxil";
+        if (borg)
+            file = argv[2 + arg];
         std::ifstream f(file, std::ios::binary);
         if (!f) {
             printf("Build jaxe first. Missing %s\n", file.c_str());
@@ -131,7 +137,7 @@ int main() {
         pd.CS = {bytes.data(), bytes.size()};
         ComPtr<ID3D12PipelineState> pso;
         check(d->CreateComputePipelineState(&pd, IID_PPV_ARGS(&pso)));
-        printf("%s (%zu bytes)\n", folder.c_str(), bytes.size());
+        printf("%s (%zu bytes)\n", borg ? file.c_str() : folder.c_str(), bytes.size());
         // 0: a foreground object moved away from the top half, the camera
         // moves over fresh history below. 1: stationary with no foreground.
         // 2: history disabled. 3: long valid history even while moving.
@@ -167,12 +173,22 @@ int main() {
         // 91-94: one previous observation, a short line along the sampling
         // direction, a diagonal contact and a weak reflection change.
         Plane lastDiffuse{};
-        for (U mode = 0; mode < modes; mode++) {
+        constexpr U borgCases = 18;
+        static_assert(3 * borgCases <= modes);
+        // Exercise diffuse, primary reflection and translucent reflection separately.
+        for (U mode = 0; mode < (borg ? 3 * borgCases : modes); mode++) {
+            const U test = mode % borgCases;
+            const bool trans = borg && mode >= 2 * borgCases;
+            const bool floatLight = borg && test >= 14 && test <= 16;
             bool packed = mode >= 6 && mode <= 9;
             bool spec = mode == 11 || mode == 13 || mode == 16 || mode == 20 ||
                         mode == 21 || mode == 23 || mode == 27 || mode == 61 ||
                         mode == 63 || mode == 68 || mode == 69 || mode == 73 || mode == 77 ||
                         mode == 80 || (mode >= 85 && mode <= 88) || mode == 94;
+            if (borg) {
+                spec = mode >= borgCases && !trans;
+                packed = false;
+            }
             keep.clear();
             ComPtr<ID3D12CommandAllocator> ca;
             check(d->CreateCommandAllocator(qd.Type, IID_PPV_ARGS(&ca)));
@@ -221,7 +237,8 @@ int main() {
             mainCB[5] = bits(H);
             mainCB[6] = bits(1.f / W);
             mainCB[7] = bits(1.f / H);
-            mainCB[8] = mode != 2;
+            mainCB[8] = borg || mode != 2;
+            mainCB[11] = borg && !floatLight;
             mainCB[31] = mainCB[66] = bits(100);
             mainCB[33] = mainCB[34] = 15;
             mainCB[35] = bits(1);
@@ -231,19 +248,27 @@ int main() {
             cam[4] = cam[8] = cam[12] = bits(1);
             cam[19] = cam[20] = bits(1);
             prev[104] = prev[109] = prev[115] = bits(1);
-            if (mode == 38 || mode == 40) prev[117] = bits(-16.f / H);
+            if (!borg && (mode == 38 || mode == 40)) prev[117] = bits(-16.f / H);
             exp[0] = exp[1] = bits(1);
             tile[630] = tile[631] = 1;
             buf(b[28], mainCB);
             buf(b[0], cam);
             buf(b[27], prev);
             buf(a[123], tile);
-            buf(a[120], {});
+            std::array<U, 1024> tonemap{};
+            if (borg) {
+                tonemap[36] = bits(1);
+                tonemap[168] = !floatLight;
+            }
+            buf(a[120], tonemap);
             buf(a[23], exp);
+            // Different exposures must still compare the same radiance.
+            if (borg && (test == 1 || test == 3))
+                exp[0] = bits(1.f / 16);
             buf(a[38], exp);
             Plane depth{}, normal{}, motion{}, mat{}, diff{}, prevZ{}, prevNorm{}, meta{}, prevDiff{},
                 rough{}, mask{}, halfLight{}, flags{};
-            for (U y = 0; y < H; y++)
+            for (U y = 0; !borg && y < H; y++)
                 for (U x = 0; x < W; x++) {
                     U j = y * W + x;
                     bool parked = mode == 1, settled = mode == 3;
@@ -408,13 +433,58 @@ int main() {
                         }
                     }
                 }
+            // Same surface, with one extreme RGB9E5 history sample. Test a
+            // still and moving camera, then controls that must keep their light.
+            if (borg) {
+                const Pixel gray{.25f, .25f, .25f, 0}, green{0, 65408, 0, 0};
+                const U seed = 22 * W + 32;
+                diff.fill(gray);
+                prevDiff.fill(test == 1 || test == 3 ? Pixel{4, 4, 4, 0} : gray);
+                depth.fill({.5f});
+                normal.fill({0, 8.f / 255.f, 128.f / 255.f, 0});
+                mat.fill({});
+                rough.fill({fl(15)});
+                prevNorm.fill({.5f, .5f});
+                prevZ.fill({spec ? -2.f : 2.f});
+                meta.fill({fl(10)});
+                flags.fill({0, fl(spec ? 4 : trans ? 8 : 0)});
+                motion.fill(test == 1 ? Pixel{.5f / W, .5f / H} : Pixel{});
+                prevDiff[seed] = green;
+                if (test == 2) diff[seed] = green;
+                if (test == 3) diff[seed + 1] = {0, 4088, 0};
+                if (test == 4) prevDiff[seed] = {65408, 65408, 65408};
+                if (test == 5) prevDiff[seed] = {65408, 0, 0};
+                if (test == 6) prevDiff[seed] = {0, .75f, 0};
+                if (test == 7) prevDiff[seed] = gray;
+                // One RGB9E5 increment across the old 4:1 cutoff. A moving
+                // emitter of the same colour must retain its prior sample.
+                if (test == 8 || test == 9) prevDiff[seed] = {16384, 65408, 0};
+                if (test == 9) diff[seed + 1] = prevDiff[seed];
+                if (test == 10) prevDiff[seed] = {0, 65408, 16384};
+                if (test == 11) prevDiff[seed] = {65408, 65408, 0};
+                if (test == 12 || test == 13 || test == 17) {
+                    // Same neutral highlight. Positive depth records that the
+                    // previous surface didn't write primary reflection history.
+                    prevDiff[seed] = {16, 16, 16};
+                    if (test != 13) prevZ[seed].x = 2.f;
+                    if (test == 17) motion.fill({.5f / W, .5f / H});
+                }
+                if (floatLight) {
+                    prevDiff[seed] = gray;
+                    if (test == 14) diff[seed].y = NAN;
+                    if (test == 15) diff[seed].y = INFINITY;
+                    if (test == 16) prevDiff[seed].y = NAN;
+                }
+            }
             mask[0].x = 0;
-            mask[W + 1].x = 1;
+            if (!borg) mask[W + 1].x = 1;
             tex(a[86], depth);
             tex(a[56], mask);
             tex(a[58], mat);
             tex(a[65], motion);
-            tex(a[80], {});
+            Plane lut{};
+            if (borg) lut[0].x = 1;
+            tex(a[80], lut);
             tex(b[1], prevZ);
             tex(b[2], normal);
             tex(b[4], meta);
@@ -423,7 +493,12 @@ int main() {
             tex(b[12], halfLight);
             tex(b[14], prevNorm);
             tex(b[15], diff);
-            tex(b[3], {});
+            if (trans) {
+                tex(b[3], diff);
+                tex(b[13], prevDiff);
+            } else {
+                tex(b[3], {});
+            }
             tex(b[8], flags);
             if (spec) {
                 if (mode == 85) prevDiff[9 * W + 9] = {.02f, .02f, .02f, 0};
@@ -441,7 +516,10 @@ int main() {
                 auto r = alloc(D3D12_HEAP_TYPE_DEFAULT, true, true);
                 b[i] = next++;
                 d->CreateUnorderedAccessView(r, nullptr, nullptr, slot(b[i]));
-                if (i == (packed ? 26 : spec ? 24 : 22))
+                U output = floatLight ? (spec ? 24 : trans ? 21 : 22)
+                         : borg ? (spec ? 19 : trans ? 20 : 23)
+                         : packed ? 26 : spec ? 24 : 22;
+                if (i == output)
                     out = r;
             }
             // D3D12 committed resources are zero initialized unless CREATE_NOT_ZEROED is used.
@@ -476,6 +554,44 @@ int main() {
             check(d->GetDeviceRemovedReason());
             Pixel *data;
             check(rb->Map(0, nullptr, (void **)&data));
+            if (floatLight) {
+                U invalid = 0;
+                for (U j = 0; j < W * H; ++j) {
+                    Pixel c = data[j];
+                    // A missing input can darken the affected channel slightly.
+                    // No black holes, non-finite RGB or leaking bright pixels.
+                    for (float channel : {c.x, c.y, c.z})
+                        invalid += !std::isfinite(channel) || channel < .2f || channel > .3f;
+                }
+                printf("borg shader %u case %u invalid channels %u\n", arg, mode, invalid);
+                if (arg && invalid) failures++;
+                rb->Unmap(0, nullptr);
+                continue;
+            }
+            if (borg) {
+                U bright = 0;
+                for (U j = 0; j < W * H; ++j) {
+                    U word = bits(data[j].x);
+                    float g = ldexpf(float((word >> 9) & 511), int(word >> 27) - 24);
+                    bright += g > 1.f;
+                }
+                printf("borg shader %u case %u bright %u\n", arg, mode, bright);
+                if (arg == 0)
+                    memcpy(control[mode].data(), data, sizeof(Plane));
+                if ((test == 2 || test == 3 || test == 9 || test == 13) && !bright)
+                    failures++;
+                const bool staleSpec = spec && (test == 12 || test == 17);
+                if (test <= 1 || test == 8 || test == 10 || staleSpec) {
+                    const auto &clean = control[mode - test + 7];
+                    // The Radeon lighting path already ignores positive-depth specular taps.
+                    if (arg == 0 ? !staleSpec && !bright : memcmp(clean.data(), data, sizeof(Plane)) != 0)
+                        failures++;
+                } else if (arg && memcmp(control[mode].data(), data, sizeof(Plane)) != 0) {
+                    failures++;
+                }
+                rb->Unmap(0, nullptr);
+                continue;
+            }
             auto at = [&](U x, U y) { return data[y * W + x].x; };
             if (packed)
                 printf("mode %u half 0x%04x\n", mode, bits(at(4, 4)));
