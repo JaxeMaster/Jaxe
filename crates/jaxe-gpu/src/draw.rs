@@ -10656,6 +10656,17 @@ impl State {
             list.note_program(label);
         };
         let probe = if kind == DISPATCH {
+            // These temporal passes use the same packed tile list and write
+            // the same sun mask. Keep this experiment separate from the
+            // argument guard and its compute-to-indirect dependency.
+            static SUN_ORDER: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| {
+                std::env::var("JAXE_SUN_UAV_ORDER").as_deref() == Ok("1")
+            });
+            if *SUN_ORDER && p.stages.first().is_some_and(|s| {
+                temporal_sun_order(&s.shader.hash, max, counter.is_some())
+            }) {
+                crate::barriers::compute_uav_wait(list);
+            }
             let irradiance = if (crate::lighting_probe::trace::enabled()
                 || crate::lighting_probe::guard::enabled()) && len >= 12
                 && p.stages.first().is_some_and(|s| s.shader.hash == "f607780aa8e502d0")
@@ -11657,6 +11668,24 @@ fn indirect_counts_preserve_all_three_dimensions() {
         [1024, 17, 1]
     );
     assert_eq!(decode_group_counts([255; 12]), [u32::MAX; 3]);
+}
+
+fn temporal_sun_order(hash: &str, max: u32, counted: bool) -> bool {
+    // RTShadowTrace32TemporalHQ, half and eighth rate respectively.
+    max == 1 && !counted && matches!(hash, "ffd9788ba9fec033" | "7ec122fc9eedf367")
+}
+
+#[test]
+fn temporal_sun_order_only_selects_single_half_and_eighth_rate_dispatches() {
+    for hash in ["ffd9788ba9fec033", "7ec122fc9eedf367"] {
+        assert!(temporal_sun_order(hash, 1, false));
+        assert!(!temporal_sun_order(hash, 0, false));
+        assert!(!temporal_sun_order(hash, 2, false));
+        assert!(!temporal_sun_order(hash, 1, true));
+    }
+    assert!(!temporal_sun_order("693d1d787d4a22eb", 1, false)); // quarter rate
+    assert!(!temporal_sun_order("191ecaed66eea3b1", 1, false)); // cascades
+    assert!(!temporal_sun_order("7ec122fc9eedf366", 1, false));
 }
 
 fn window_mask(stage: &str, hash: &str) -> bool {

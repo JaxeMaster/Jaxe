@@ -685,6 +685,7 @@ References include launcher settings, tools and tests. Check the linked consumer
 | `JAXE_SUBRENDER_ORDER` | [phase_order.rs](../apps/jaxe/src/phase_order.rs), [jaxe.ps1](../release/jaxe.ps1) |
 | `JAXE_SUBRENDER_WORKERS` | [subrender.rs](../apps/jaxe/src/subrender.rs), [jaxe.ps1](../release/jaxe.ps1) |
 | `JAXE_SUN_TILE_PACK` | [host.rs](../crates/jaxe-gpu/src/host.rs) |
+| `JAXE_SUN_UAV_ORDER` | [draw.rs](../crates/jaxe-gpu/src/draw.rs) |
 | `JAXE_SUPPORT_PACK` | [support.rs](../crates/jaxe-core/src/support.rs), [streaming.rs](../crates/jaxe-hle/src/modules/dstorage/streaming.rs), [jaxe.ps1](../release/jaxe.ps1) |
 | `JAXE_TARGET` | [xgamesave.rs](../crates/jaxe-hle/src/modules/xgamesave.rs) |
 | `JAXE_TEST` | [switch.rs](../crates/jaxe-hle/src/switch.rs) |
