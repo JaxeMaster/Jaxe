@@ -460,6 +460,18 @@ impl<'a> Movie<'a> {
         extra_shapes: &[ShapeBody],
         sprite_frames: &HashMap<u16, Vec<Vec<(Depth, u16)>>>,
     ) -> Option<Vec<u8>> {
+        self.multi_frame_with_initial(extra_shapes, sprite_frames, &HashMap::new())
+    }
+
+    /// Like [`Self::multi_frame`], but substitute character IDs in the initial
+    /// placements of the selected still sprites. Keep their transforms intact.
+    #[must_use]
+    pub fn multi_frame_with_initial(
+        &self,
+        extra_shapes: &[ShapeBody],
+        sprite_frames: &HashMap<u16, Vec<Vec<(Depth, u16)>>>,
+        initial: &HashMap<u16, u16>,
+    ) -> Option<Vec<u8>> {
         let used = self.used_ids();
         let mut extra_ids = HashSet::with_capacity(extra_shapes.len());
         for body in extra_shapes {
@@ -506,7 +518,30 @@ impl<'a> Movie<'a> {
                     if itag.code == SHOW_FRAME {
                         saw_show = true;
                     }
+                    let start = new_body.len();
                     new_body.extend(body.get(itag.start..itag.body.end)?);
+                    if !saw_show && !initial.is_empty() {
+                        let fields = body.get(itag.body.clone())?;
+                        let offset = match itag.code {
+                            PLACE_OBJECT => 0,
+                            PLACE_OBJECT_2
+                                if fields.first()? & (PLACE_NAMES_CHARACTER | PLACE_MOVES)
+                                    == PLACE_NAMES_CHARACTER =>
+                            {
+                                3
+                            }
+                            _ => continue,
+                        };
+                        if let Some(id) = initial.get(&u16_at(fields, offset)?) {
+                            if !extra_ids.contains(id) {
+                                return None;
+                            }
+                            let at = start + (itag.body.start - itag.start) + offset;
+                            new_body
+                                .get_mut(at..at + 2)?
+                                .copy_from_slice(&id.to_le_bytes());
+                        }
+                    }
                 }
                 if !saw_show {
                     new_body.extend((SHOW_FRAME << 6).to_le_bytes());
@@ -1201,6 +1236,20 @@ mod tests {
         let ps_shape = orig_shape.with_id(2);
         let kb_shape = orig_shape.with_id(3);
         let frames = HashMap::from([(10u16, vec![vec![(Depth(1), 2)], vec![(Depth(1), 3)]])]);
+        let swapped = HashMap::from([(10, vec![vec![(Depth(1), 2)], vec![(Depth(1), 1)]])]);
+        let initial = HashMap::from([(1, 3)]);
+        let start = movie
+            .multi_frame_with_initial(&[ps_shape.clone(), kb_shape.clone()], &swapped, &initial)
+            .unwrap();
+        let placements = &Movie::parse(&start).unwrap().sprites().unwrap()[0].placements;
+        assert_eq!(placements[0].change, Change::Place(3));
+        assert_eq!(placements[2].change, Change::Replace(1));
+        assert!(
+            movie
+                .multi_frame_with_initial(&[], &swapped, &initial)
+                .is_none()
+        );
+
         let built = movie
             .multi_frame(&[ps_shape, kb_shape], &frames)
             .expect("build 3-frame movie");
