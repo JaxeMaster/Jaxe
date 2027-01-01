@@ -191,6 +191,7 @@ struct Runtime {
     /// again only for the same.
     identity: Identity,
     highlights: Option<highlights::Pass>,
+    fsr4: bool,
     /// Whether the next dispatch asks the runtime to reset: the temporal
     /// history is gone after context reuse or a missed dispatch.
     reset_next: AtomicBool,
@@ -447,6 +448,7 @@ pub(crate) fn create(desc: *const u8) -> (Context, u32) {
         runs = running.as_deref().unwrap_or("?"),
         "FSR: the title's upscaler context made"
     );
+    let fsr4 = running.as_deref().is_some_and(|v| v.starts_with("4."));
     let highlights = highlights::Pass::for_provider(running.as_deref(), title.flags);
     *RUNNING.lock().unwrap_or_else(|e| e.into_inner()) = running;
     (
@@ -455,6 +457,7 @@ pub(crate) fn create(desc: *const u8) -> (Context, u32) {
                 context: Mutex::new(context),
                 anr: Mutex::default(),
                 identity,
+                fsr4,
                 highlights,
                 reset_next: AtomicBool::new(false),
             })),
@@ -984,6 +987,14 @@ pub(crate) fn dispatch(ctx: &Context, ctx_flags: u32, desc: *const u8, title_lis
                 }
                 if !native && let Some(pass) = &runtime.highlights {
                     pass.record(list, output, d.upscale);
+                }
+                if crate::headlights::enabled() && !native
+                    && ctx_flags & (MV_JITTERED | DISPLAY_RESOLUTION_MV) == 0
+                    && d.vectors_scale == [1.0, 1.0]
+                    && matches!(plan.states[2], ffx::STATE_COMPUTE_READ | ffx::STATE_PIXEL_COMPUTE_READ)
+                    && let Some(motion) = host[2]
+                {
+                    crate::headlights::remember(list, output, motion, d.render, d.upscale, d.reset != 0, runtime.fsr4);
                 }
                 crate::lighting_probe::output(list, output, d.upscale);
             }

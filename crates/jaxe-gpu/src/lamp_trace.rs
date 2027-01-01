@@ -256,7 +256,8 @@ impl Frame {
         self.copy(list, back, "screen", DXGI_FORMAT_R8G8B8A8_UNORM, false)
     }
 
-    fn stage(&self, list: &HostList, tex: &ID3D12Resource, bloom: bool) {
+    fn stage(&self, list: &HostList, tex: &ID3D12Resource, label: &str) {
+        let bloom = label != "source";
         // The non-depth SRV layout includes COPY_SOURCE. Transition
         // only the UAV and restore it before the next dispatch.
         let pair = bloom.then(|| barriers::read_first(tex, 8, false)).flatten();
@@ -271,7 +272,7 @@ impl Frame {
         let image = self.copy(
             &list.list,
             tex,
-            if bloom { "bloom" } else { "source" },
+            label,
             format,
             bloom,
         );
@@ -308,29 +309,38 @@ pub(crate) fn capture(
     used: &[UsedResource],
     table: u64,
     groups: [u32; 3],
-) {
+) -> bool {
     use crate::reflection::table_texture;
     if barriers::legacy::enabled() || !layout(replaced, used) {
-        return;
+        return false;
     }
     let (Some(input), Some(output)) = (
         table_texture(table, 8, false),
         table_texture(table, 16, true),
     ) else {
-        return;
+        return false;
     };
-    record(list, &input.texture, &output.texture, groups);
+    record(list, &input.texture, &output.texture, groups)
 }
 
-fn record(list: &HostList, input: &ID3D12Resource, output: &ID3D12Resource, groups: [u32; 3]) {
+fn record(list: &HostList, input: &ID3D12Resource, output: &ID3D12Resource, groups: [u32; 3]) -> bool {
     // SAFETY: the live mip-zero views belong to the dispatch just recorded.
     let [src, dst] = unsafe { [input.GetDesc(), output.GetDesc()] };
-    if eligible(src, dst, groups)
-        && let Some(frame) = sample(false)
-    {
-        frame.stage(list, input, false);
-        frame.stage(list, output, true);
+    if !eligible(src, dst, groups) {
+        return false;
     }
+    let trace = sample(false);
+    if let Some(frame) = &trace {
+        frame.stage(list, input, "source");
+        if crate::headlights::enabled() {
+            frame.stage(list, output, "before");
+        }
+    }
+    let changed = crate::headlights::enabled() && crate::headlights::after(list, input, output, dst);
+    if let Some(frame) = trace {
+        frame.stage(list, output, "bloom");
+    }
+    changed
 }
 
 fn eligible(src: D3D12_RESOURCE_DESC, dst: D3D12_RESOURCE_DESC, groups: [u32; 3]) -> bool {
