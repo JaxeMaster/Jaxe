@@ -227,7 +227,7 @@ try {
     Assert-Ui ($s.Taa -eq 'On (TAA 2)' -and (Get-Launch $hw $s).Game.taa -eq '2') 'Manual FSR preserves compatible TAA'
     $boxes.Taa.SelectedIndex = 0
     Initialize-SettingRow $script:uiRows.FrameGen
-    $boxes.FrameGen.SelectedIndex = 5
+    $boxes.FrameGen.SelectedIndex = [array]::IndexOf($choices.FrameGen, 'XeSS 3x (OptiScaler)')
     Assert-Ui (!$boxes.AmdNrFgMode -and $s.AmdNrFgMode -eq 'XeFG 3x') 'Linked value on a hidden row'
     Select-Page $pFg.Index
     Assert-Ui ((Get-Val $boxes.AmdNrFgMode) -eq 'XeFG 3x') 'Linked value on first display'
