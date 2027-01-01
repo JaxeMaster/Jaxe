@@ -30,6 +30,20 @@ All 60 earlier redirects survived. Of the 32 remaining sites, 29 are four bytes 
 
 The table describes a replay of Test 19 samples against the historical mappings. It cannot predict how many exceptions a new drive will avoid. This branch also keeps the newer software FMA implementation and stack sampling safeguards. It needs its own measurements.
 
+## How this compares with other loaders
+
+| Reference | What carries over to Jaxe |
+| --- | --- |
+| [SandyPascal](https://github.com/alerthw/SandyPascal/blob/df04f21f52d940f9f6bfe69d2946f5c6b30bf1f4/runtime/crates/larp-loader/native/isa_jit_patch.h#L3179-L3248) | Both inspect code outside the Windows function table and retain a handler. SandyPascal collects targets across the module. Jaxe limits this pass to reviewed regions and replaces one complete instruction at a time there. |
+| [PascalVice](https://git.chea.to/cheato/PascalVice/src/commit/f94739bca7f44e42df9a197831a31e709e0af37b/tools/ivb/aot_patch_pe.py#L209-L221) and [PascalVODKA](https://git.chea.to/cheato/PascalVODKA/src/commit/e522d75f833efc339ff9f84e6154c8b7dac4eb24/tools/ivb/ivb_lower.py) | The two projects share the same instruction lowerer at these revisions. Their launcher can select another engine and cache translated images. Jaxe uses one executable, prepares a derived image and installs extra calls in memory before execution. |
+| [vodka-ivybridge](https://github.com/Elzu400/vodka-ivybridge/blob/4c73898d5df5e9914f7601df602b05e04e07c2d8/apps/larp/src/ivy_bridge_rewriter.rs#L1-L10) | Its Ivy Bridge baseline assumes F16C. Sandy Bridge lacks it. Jaxe checks for F16C separately and leaves native conversions alone where available. |
+
+A multiply followed by an add can round twice. In binary32, `(1 + 2^-23) × (1 − 2^-23) − 1` is exactly `−2^-46` when fused but can round to zero when split. Compare against native instructions, including the status flags. [Issue #1120](https://github.com/JaxeMaster/Jaxe/issues/1120) showed that a quiet NaN could give the right result bits and still raise a spurious invalid flag. Both translated paths now inspect the original exponent bits before arithmetic.
+
+### Current draft checks
+
+A separate check mapped an expanded set of 177 locations without executing the title. Automatic AVX1 translation redirected 145. Disabling only the region pass left 77, and disabling all additional translation left zero. AVX2 also left zero. Simulating native BMI1, BMI2, FMA or F16C separately left 72, 130, 113 and 143 redirects respectively, with native sites unchanged. Keep this expanded set separate from the 160-site historical table.
+
 ## How to verify this draft
 
 1. Check the running executable hash and the CPU probe. With AVX, SSE4.2 and no AVX2, expect automatic compatibility and `translation=true`. Check the installed and skipped counts. On AVX2, expect no legacy translation even if the switch is set.

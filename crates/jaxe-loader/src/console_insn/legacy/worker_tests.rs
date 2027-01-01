@@ -785,5 +785,36 @@ fn verify_fused_rounding(base: usize, image: &crate::LoadedImage) {
             );
         }
     }
+    // A quiet NaN suppresses invalid from 0 * infinity and denormal
+    // exceptions from another operand in the same fused instruction.
+    // Check both the scalar call and the low and high packed lanes.
+    for (z, x, y) in [
+        (0x7fc0_0042, 0, 0x7f80_0000),
+        (0x7fc0_0042, 1, 0x3f80_0000),
+        (1, 0x7fc0_0042, 0x3f80_0000),
+        (0x7f80_0042, 0x7fc0_0031, 1),
+        (0x7fc0_0042, 0x7fc0_0031, 0xffc0_0002),
+        (0xff80_0000, 0x7f80_0000, 0x3f80_0000),
+    ] {
+        for lane in [0, 3, 4, 7] {
+            for control in [0x1f80, 0x1fa0, 0x9fc0] {
+                let mut input = [0x3f80_0000u32; 24];
+                input[lane] = z;
+                input[lane + 8] = x;
+                input[lane + 16] = y;
+                let expected = run(round_probe, &input, control);
+                let actual = run(copy, &input, control);
+                assert!(
+                    actual == expected,
+                    "fused z={z:x} x={x:x} y={y:x} lane={lane} ctrl={control:x} flags={:x}/{:x} bits={:x}/{:x}",
+                    actual.1,
+                    expected.1,
+                    actual.0[lane],
+                    expected.0[lane]
+                );
+            }
+        }
+    }
+    eprintln!("72 nonfinite FMA comparisons including masked status and sticky flags");
     eprintln!("4096 mixed-lane FMA rounding and status comparisons");
 }

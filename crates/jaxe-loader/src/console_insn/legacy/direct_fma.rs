@@ -28,6 +28,7 @@ struct Masks {
     even: [u32; 4],
     odd: [u32; 4],
     both: [u32; 4],
+    exponent: [u32; 4],
 }
 const SIGN: u32 = 1 << 31;
 static MASKS: Masks = Masks {
@@ -39,6 +40,7 @@ static MASKS: Masks = Masks {
     even: [SIGN, 0, SIGN, 0],
     odd: [0, SIGN, 0, SIGN],
     both: [SIGN; 4],
+    exponent: [0x7f80_0000; 4],
 };
 
 fn xmm(n: usize) -> Register {
@@ -62,6 +64,14 @@ impl Writer {
     }
     fn flush(&mut self, bytes: &mut Vec<u8>) {
         bytes.extend(self.0.take_buffer());
+    }
+    fn slow_if_nonzero(&mut self, out: &mut Vec<u8>, exits: &mut Vec<usize>) {
+        self.flush(out);
+        // Writing ECX clears the upper half. JRCXZ skips the slow jump
+        // for an empty mask and leaves integer flags intact.
+        out.extend([0xe3, 5, 0xe9]);
+        exits.push(out.len());
+        out.extend([0; 4]);
     }
     fn restore(&mut self, saved: &[usize]) -> Option<()> {
         for (i, &n) in saved.iter().enumerate() {
@@ -92,7 +102,7 @@ pub(super) fn compile(op: u32) -> Option<Vec<u8>> {
     let saved = &scratch[..if lanes == 8 { 4 } else { 3 }];
     let mut w = Writer(Encoder::new(64));
     let mut out = Vec::with_capacity(320);
-    let mut exits = Vec::with_capacity(2);
+    let mut exits = Vec::with_capacity(4);
     // PUSH/LEA, vector instructions, JRCXZ, POP and RET leave integer
     // flags intact. No ABI call or guest memory access on the hot path.
     w.emit(Ins::with1(Push_r64, RCX).ok()?)?;
@@ -117,6 +127,40 @@ pub(super) fn compile(op: u32) -> Option<Vec<u8>> {
         if high && lanes != 8 {
             break;
         }
+        w.emit(Ins::with2(Mov_r64_imm64, RCX, std::ptr::addr_of!(MASKS) as u64).ok()?)?;
+        // A quiet NaN can suppress invalid from 0 * infinity or a
+        // denormal flag from another operand. Classify as integers
+        // before any conversion or multiply can set those sticky bits.
+        // The largest masked exponent is all ones if any input is special.
+        let exp = mask(offset_of!(Masks, exponent));
+        for (tmp, input) in [(s, x), (t, y), (u, z)] {
+            let source = if high {
+                w.emit(
+                    Ins::with3(
+                        VEX_Vextractf128_xmmm128_ymm_imm8,
+                        xmm(tmp),
+                        ymm(input),
+                        1u32,
+                    )
+                    .ok()?,
+                )?;
+                xmm(tmp)
+            } else {
+                xmm(input)
+            };
+            w.emit(Ins::with3(VEX_Vpand_xmm_xmm_xmmm128, xmm(tmp), source, exp).ok()?)?;
+        }
+        for tmp in [t, u] {
+            w.emit(Ins::with3(VEX_Vpmaxud_xmm_xmm_xmmm128, xmm(s), xmm(s), xmm(tmp)).ok()?)?;
+        }
+        w.emit(Ins::with3(VEX_Vpcmpeqd_xmm_xmm_xmmm128, xmm(s), xmm(s), exp).ok()?)?;
+        let bits = if scalar {
+            VEX_Vmovd_rm32_xmm
+        } else {
+            VEX_Vmovmskps_r32_xmm
+        };
+        w.emit(Ins::with2(bits, ECX, xmm(s)).ok()?)?;
+        w.slow_if_nonzero(&mut out, &mut exits);
         w.emit(Ins::with2(Mov_r64_imm64, RCX, std::ptr::addr_of!(MASKS) as u64).ok()?)?;
         for (tmp, input, flip) in [
             (
@@ -196,12 +240,7 @@ pub(super) fn compile(op: u32) -> Option<Vec<u8>> {
             VEX_Vmovmskpd_r32_ymm
         };
         w.emit(Ins::with2(bits, ECX, b).ok()?)?;
-        w.flush(&mut out);
-        // JRCXZ skips the exceptional JMP. Only ECX was written above,
-        // so the high half of RCX is zero.
-        out.extend([0xe3, 5, 0xe9]);
-        exits.push(out.len());
-        out.extend([0; 4]);
+        w.slow_if_nonzero(&mut out, &mut exits);
         if scalar {
             w.emit(Ins::with3(VEX_Vcvtsd2ss_xmm_xmm_xmmm64, xmm(d), xmm(d), sum).ok()?)?;
         } else {
@@ -295,7 +334,7 @@ mod tests {
                         }
                     }
                     assert_eq!(saved, if lanes == 8 { 4 } else { 3 });
-                    assert_eq!(slow, if lanes == 8 { 2 } else { 1 });
+                    assert_eq!(slow, if lanes == 8 { 4 } else { 2 });
                     assert_eq!(returns, 1);
                     assert_eq!(ops.last().unwrap().mnemonic(), Mnemonic::Pop);
                 }

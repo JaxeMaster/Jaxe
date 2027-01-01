@@ -113,6 +113,15 @@ pub(super) unsafe fn four(
 ) {
     use std::arch::x86_64::*;
     assert!(x.len() >= 4 && y.len() >= 4 && z.len() >= 4 && dst.len() >= 4);
+    // Widening even a discarded NaN lane can set a flag the fused
+    // instruction would suppress. Test the raw bits before conversion.
+    let nonfinite = |v: &[u32]| v[..4].iter().any(|b| b & 0x7f80_0000 == 0x7f80_0000);
+    if nonfinite(x) || nonfinite(y) || nonfinite(z) {
+        for j in 0..4 {
+            dst[j] = lane([x[j], y[j], z[j]], neg, signs[j & 1], true);
+        }
+        return;
+    }
     let flips = [signs[0], signs[1], signs[0], signs[1]];
     let mask = [neg; 4];
     let bad: u32;
