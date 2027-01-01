@@ -169,6 +169,8 @@ pub mod overlay;
 mod pickwatch;
 mod paging;
 mod fog;
+mod headlights;
+pub use headlights::set_headlight_hour;
 pub use fog::{default_fog_percent, enable_fine_fog};
 mod phone;
 pub mod pipeline;
