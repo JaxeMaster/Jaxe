@@ -16,6 +16,7 @@ References include launcher settings, tools and tests. Check the linked consumer
 | `JAXE_AL2_GUARD` | [antilag.rs](../crates/jaxe-gpu/src/antilag.rs) |
 | `JAXE_ALIAS_BUFFER_GUARD` | [poolheap.rs](../crates/jaxe-gpu/src/poolheap.rs) |
 | `JAXE_ALIAS_HEAP_MAX_MB` | [poolheap.rs](../crates/jaxe-gpu/src/poolheap.rs) |
+| `JAXE_ALIAS_OVERLAP_LIMIT` | [poolheap.rs](../crates/jaxe-gpu/src/poolheap.rs) |
 | `JAXE_ALIAS_OWN` | [poolheap.rs](../crates/jaxe-gpu/src/poolheap.rs) |
 | `JAXE_ALIAS_PACK_SEARCH` | [poolheap.rs](../crates/jaxe-gpu/src/poolheap.rs) |
 | `JAXE_ALIAS_POOL_DUMP` | [regions.rs](../crates/jaxe-gpu/src/regions.rs) |
