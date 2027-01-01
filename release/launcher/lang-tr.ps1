@@ -1,4 +1,30 @@
 @'
+lucia.manual|Elle poz ver
+lucia.play|Animasyonu oynat veya duraklat
+lucia.matches|E\u015fle\u015fen kemik adlar\u0131    {0} / 15
+lucia.pair|\u0130ki \u00f6n kol
+lbl.LuciaReplacement|Lucia de\u011fi\u015fimi
+help.LuciaReplacement|GLB veya ZIP s\u00fcr\u00fckleyin. Deneysel katman i\u00e7in tek oyunculu modda VISE gerekir.
+lucia.apply|Oyunda kullan (deneysel)
+lucia.enabled|Tek oyunculu modda VISE ile etkin. Ctrl+F8 a\u00e7\u0131p kapat\u0131r. S\u0131f\u0131rlama devre d\u0131\u015f\u0131 b\u0131rak\u0131r.
+lucia.live|VISE ile tek oyunculu mod. Model duvarlar\u0131n arkas\u0131ndan g\u00f6r\u00fcnebilir. \u00d6nizlemeyi kaydetmek oyunu de\u011fi\u015ftirmez.
+lucia.open|\u00d6nizlemeyi a\u00e7
+lucia.link|Ba\u011flant\u0131 i\u00e7ermeyen yerel bir klas\u00f6r kullan\u0131n.
+lucia.stats|\u00dc\u00e7genler    {0:N0}\nA\u011f\u0131rl\u0131kl\u0131 k\u00f6\u015feler    {1:N0} / {2:N0}\nA\u011f\u0131rl\u0131kl\u0131 eklemler    {3} / {4}\nRenk dokular\u0131    {5}\nAnimasyonlar    {6}\nAzami \u015fekil hedefi    {7}
+lucia.static|Sabit modelde a\u011f\u0131rl\u0131kl\u0131 eklem yok.
+lucia.test|Hareketi denemek i\u00e7in eklemi d\u00f6nd\u00fcr\u00fcn. Fare tekerle\u011fiyle yak\u0131nla\u015ft\u0131r\u0131n.
+lucia.none|Model se\u00e7ilmedi
+lucia.pick|Bir GLB veya tek GLB i\u00e7eren bir ZIP se\u00e7in.
+lucia.loading|Model okunuyor...
+lucia.error|\u0130\u00e7e aktar\u0131lamad\u0131. {0}
+lucia.scope|Yaln\u0131zca \u00f6nizleme. Kaydetmek oyundaki karakteri de\u011fi\u015ftirmez.
+lucia.drop|GLB veya ZIP dosyas\u0131n\u0131 buraya b\u0131rak\u0131n
+lucia.turn|G\u00f6r\u00fcn\u00fcm\u00fc d\u00f6nd\u00fcr
+lucia.bend|Eklemi d\u00f6nd\u00fcr
+lucia.import|GLB i\u00e7e aktar
+lucia.reset|S\u0131f\u0131rla
+lucia.save|\u00d6nizlemeyi kaydet
+lucia.saved|\u00d6nizleme kaydedildi
 advice.title|Ayarlar\u0131 g\u00f6zden ge\u00e7ir ({0})
 advice.hide|Gizle
 advice.all|T\u00fcm\u00fcn\u00fc uygula

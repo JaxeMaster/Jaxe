@@ -859,7 +859,7 @@ pub(crate) fn dispatched(list: &HostList, title_list: This, d: &Dispatched) {
         held(viewport).pending = sample;
     }
     if generated_each() == 0 && !crate::xefg::on() {
-        if crate::host::screen_light::enabled() {
+        if crate::host::screen_light::depth_requested() {
             let _ = crate::host::screen_light::record(list, title_list as usize, d);
         }
         return;

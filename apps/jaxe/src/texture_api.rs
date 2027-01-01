@@ -10,6 +10,33 @@
 
 use jaxe_gpu::texture_override as tex;
 
+/// Register one opt-in local character renderer. A null callback disconnects
+/// the same owner synchronously, including any outstanding recording call.
+///
+/// # Safety
+/// The plugin must follow the recording and lifetime contract of
+/// `jaxe_gpu::character::connect` and disconnect before it unloads.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn jaxe_character_pass_v1(
+    owner: usize,
+    callback: Option<jaxe_gpu::character::Draw>,
+) -> u32 {
+    // SAFETY: the plugin owns this registration until disconnect.
+    unsafe { jaxe_gpu::character::connect(owner, callback) }.into()
+}
+
+/// # Safety
+/// Same registration contract as v1. A callback must also handle a null
+/// depth buffer on repeat presents without a new upscaler dispatch.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn jaxe_character_pass_v2(
+    owner: usize,
+    callback: Option<jaxe_gpu::character::Draw>,
+) -> u32 {
+    // SAFETY: v2 explicitly opts into the nullable depth contract.
+    unsafe { jaxe_gpu::character::connect_repeat(owner, callback) }.into()
+}
+
 /// The version of these exports. A mod checks it before it calls anything
 /// else, and leaves them alone if it is not one it knows.
 pub const VERSION: u32 = 2;

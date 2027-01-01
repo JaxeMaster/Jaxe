@@ -5955,6 +5955,18 @@ function Resolve-NativeFsrPath($settings, $hardware, $launch) {
     $folder
 }
 
+function Test-LuciaPlay($settings, $deployed, $otherMode) {
+    if (!$deployed -or $otherMode -or $settings.ModMenu -ne 'On' -or
+        $settings.Multiplayer -eq 'On' -or $settings.Contains('_Bench')) { return $false }
+    foreach ($path in 'character-previews','character-previews\lucia.jaxerig','bin\plugins\jaxe-lucia.asi') {
+        $item=Join-Path $Root $path
+        if (!(Test-Path -LiteralPath $item) -or ([IO.File]::GetAttributes($item) -band [IO.FileAttributes]::ReparsePoint)) {
+            return $false
+        }
+    }
+    return $true
+}
+
 function Start-Game($s, $hw, [string]$TuneInput, [switch]$Review, [switch]$Replay) {
     # A second Play (a key, another button) while the window waits for a download of this one's would start it twice.
     if ($script:bgBusy -or $script:closing -or ($script:tuning -and !$TuneInput)) { return }
@@ -6369,11 +6381,16 @@ function Start-Game($s, $hw, [string]$TuneInput, [switch]$Review, [switch]$Repla
             try { $env:RADV_FSR4_DLL = Get-RadvFsrProvider $l.DriverAdapter }
             catch { Write-Verbose "RADV FSR 4 provider unavailable. $_" }
         }
+        $env:JAXE_LUCIA_RIG = $null
+        if (Test-LuciaPlay $s $viseDeployed ($TuneInput -or $Replay -or $plan.Retry -or $l.Env.JAXE_INPUT_SCRIPT)) {
+            $env:JAXE_LUCIA_RIG = '1'
+        }
         $gameProcess = Start-Process -FilePath $driverEngine -WorkingDirectory $Root -ArgumentList $a -WindowStyle Hidden -RedirectStandardOutput $log -RedirectStandardError "$log.err" -PassThru -ErrorAction Stop
     } catch {
         if ($record) { Write-PlayHistory "$log.err" 'failed' $l }
         throw
     } finally {
+        $env:JAXE_LUCIA_RIG = $null
         if ($setProvider) { $env:RADV_FSR4_DLL = $null }
     }
     if (!$gameProcess) {
@@ -8875,6 +8892,7 @@ function TL($key, $en) {
 
 # ---- help texts (shown in the help panel while the mouse is over a setting) ----
 $help = @{
+    LuciaReplacement = 'Drop a GLB or ZIP to preview a character. Experimental in-game overlay requires VISE in single-player.'
     ProfileRules   = "Classic keeps the previous automatic settings. Updated uses the GPU selected by the engine and adjusts detail, output, render scale and frame cap. Manual picks stay in place. Switch back at any time."
     Console        = "Profile chooses Series X or Series S for your PC. PS5 Pro uses ray-traced shadows and needs the newest engine and more video memory. Selecting PS5 Pro also increases detail automatically on compatible desktops. Try Series S if memory runs short. Restart the game to apply changes."
     CameraFov      = "Gameplay field of view. Select 1.0 to restore the original scale. Restart to enable live F10 changes. Default uses your ultrawide options when active. Tight scopes and separate cinematic cameras keep their own view."
@@ -12733,6 +12751,8 @@ function Update-ViseMenuLabel {
         Set-RowHelp $row (Test-AutoHideHelp)
     }
 }
+. "$PSScriptRoot\launcher\character-reader.ps1"
+. "$PSScriptRoot\launcher\lucia-replacement.ps1"
 $pMo = New-UiPage 'Mods' 'Mod menus, multiplayer and the mods folder.' 'E74C' $true
 $sec = New-UiSection $pMo 'Mods and content'
 Add-Choice $sec 'Mod menu (VISE, Insert)' 'ModMenu' @('Off', 'On')
@@ -12741,6 +12761,7 @@ Add-Choice $sec 'Kerosene menu' 'Kerosene' @('Off', 'On')
 Add-Choice $sec 'Kerosene updates' 'KeroseneChannel' @('Jaxe managed', 'Latest upstream') -Combo
 Add-Choice $sec 'Multiplayer (FasterMP, F7)' 'Multiplayer' @('Off', 'On')
 Add-Choice $sec 'Mods (mods folder)' 'Mods' @('Off', 'On')
+[void](New-UiRow $sec 'Lucia Replacement' 'LuciaReplacement' 'action')
 Add-Choice $sec 'Ultimate edition' 'Ultimate' @('Off', 'On')
 Add-Choice $sec 'Repair own OptiScaler (XeSS)' 'FixOwnOpti' @('On', 'Off')
 $sec = New-UiSection $pMo 'Community mods'

@@ -88,6 +88,10 @@ pub(crate) fn enabled() -> bool {
     })
 }
 
+pub(crate) fn depth_requested() -> bool {
+    enabled() || super::character::active()
+}
+
 fn parameters(render: [u32; 2], planes: [f32; 2], fov: f32, inverse: bool) -> Option<[u32; 8]> {
     let [w, h] = render;
     let near = planes[0].min(planes[1]);
@@ -123,7 +127,10 @@ fn acquire(h: &Host, render: [u32; 2], size: u64) -> Option<Arc<Plane>> {
     {
         return Some(p.clone());
     }
-    if pool.len() >= 4 {
+    // A character pass also holds the plane on the presenting list.
+    // Allow two further in-flight captures only while it is registered.
+    let limit = if super::character::active() { 6 } else { 4 };
+    if pool.len() >= limit {
         return None;
     }
     let p = Arc::new(Plane {
@@ -245,7 +252,7 @@ pub(crate) fn record(
 }
 
 pub(crate) fn submitted(lists: &[crate::object::This]) {
-    if !enabled() {
+    if !depth_requested() && STATE.get().is_none() {
         return;
     }
     let mut state = pending();
@@ -254,9 +261,15 @@ pub(crate) fn submitted(lists: &[crate::object::This]) {
     }
 }
 
+#[derive(Clone)]
 pub(super) struct Depth(Arc<Plane>);
+impl Depth {
+    pub(super) fn buffer(&self) -> &ID3D12Resource {
+        &self.0.data
+    }
+}
 pub(super) fn take() -> Option<Depth> {
-    if !enabled() {
+    if STATE.get().is_none() {
         return None;
     }
     pending().ready.take().map(Depth)
@@ -450,6 +463,9 @@ pub(super) fn prepare(
     height: u32,
     depth: Option<&Depth>,
 ) -> Option<Arc<Work>> {
+    if !enabled() {
+        return None;
+    }
     let dims = shape(format, w, height, crate::shader_replace::contact_quality()?)?;
     if !fits(depth?.0.render, [w, height]) {
         return None;

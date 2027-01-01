@@ -11,6 +11,7 @@ mod diagnostic_tests;
 #[cfg(test)]
 mod feedback_probe;
 pub(crate) mod screen_light;
+pub mod character;
 mod frame_schedule;
 #[cfg(test)]
 mod geometry_tests;
@@ -20701,6 +20702,8 @@ impl Host {
         let plain = read_now || out == Some(crate::hdr::Out::Sdr);
         crate::mip_samples::poll();
         let light_depth = screen_light::take();
+        let character_active = character::active() && !told_hdr;
+        let character_depth = if character_active { light_depth.clone() } else { None };
         if crate::dlssfg::present(
             self,
             &p.swap_chain,
@@ -20926,7 +20929,10 @@ impl Host {
             }
             // The picture: the first plane, then the others over it. With
             // planes drawn, a saved frame is read from the picture.
-            let drawn = !whole || !over.is_empty();
+            let character = character_active && !warp && !crate::xefg::presents()
+                && crate::dlssfg::generated_each() == 0
+                && crate::planes::aspect_viewport([width, height]).is_none();
+            let drawn = !whole || !over.is_empty() || character;
             let mut state = D3D12_RESOURCE_STATE_PRESENT;
             let to = |state: &mut D3D12_RESOURCE_STATES, next: D3D12_RESOURCE_STATES| {
                 list.ResourceBarrier(&[transition(&back, *state, next)]);
@@ -21043,6 +21049,9 @@ impl Host {
                             D3D12_RESOURCE_STATE_COPY_DEST,
                         )]);
                     }
+                }
+                if character {
+                    character::record(self, copy, &back, character_depth);
                 }
                 if !composed {
                     for (i, plane) in over.iter().enumerate() {

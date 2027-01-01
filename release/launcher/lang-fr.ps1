@@ -1,4 +1,30 @@
 @'
+lucia.manual|Pose manuelle
+lucia.play|Lire ou mettre en pause
+lucia.matches|Noms reconnus    {0} / 15
+lucia.pair|Les deux avant-bras
+lbl.LuciaReplacement|Remplacer Lucia
+help.LuciaReplacement|D\u00e9posez un GLB ou ZIP. La superposition exp\u00e9rimentale exige VISE en solo.
+lucia.apply|Utiliser en jeu (essai)
+lucia.enabled|Superposition activ\u00e9e en solo avec VISE. Ctrl+F8 pour basculer. R\u00e9initialiser la d\u00e9sactive.
+lucia.live|Solo avec VISE. Le mod\u00e8le peut appara\u00eetre \u00e0 travers les murs. Enregistrer l\u2019aper\u00e7u ne modifie pas le jeu.
+lucia.open|Aper\u00e7u
+lucia.link|Utilisez un dossier local sans liens.
+lucia.stats|Triangles    {0:N0}\nSommets pond\u00e9r\u00e9s    {1:N0} / {2:N0}\nOs pond\u00e9r\u00e9s    {3} / {4}\nTextures de couleur    {5}\nAnimations    {6}\nMorphes max.    {7}
+lucia.static|Mod\u00e8le statique sans os pond\u00e9r\u00e9s.
+lucia.test|Faites pivoter un os pour tester le mouvement. Utilisez la molette pour zoomer.
+lucia.none|Aucun mod\u00e8le
+lucia.pick|Choisissez un GLB ou un ZIP contenant un seul GLB.
+lucia.loading|Lecture du mod\u00e8le...
+lucia.error|\u00c9chec de l\u2019importation. {0}
+lucia.scope|Aper\u00e7u uniquement. Enregistrer ne change pas le personnage en jeu.
+lucia.drop|D\u00e9posez un GLB ou un ZIP ici
+lucia.turn|Tourner la vue
+lucia.bend|Rotation de l\u2019os
+lucia.import|Importer un GLB
+lucia.reset|R\u00e9initialiser
+lucia.save|Enregistrer
+lucia.saved|Aper\u00e7u enregistr\u00e9
 advice.title|V\u00e9rifier les r\u00e9glages ({0})
 advice.hide|Masquer
 advice.all|Tout appliquer

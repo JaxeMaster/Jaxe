@@ -139,6 +139,7 @@ pub mod frame;
 mod halves;
 pub mod hdr;
 mod host;
+pub use host::character;
 pub use host::screen_light::replay::{replay_depth, replay_light};
 mod legacy_gpu;
 pub mod rebar;

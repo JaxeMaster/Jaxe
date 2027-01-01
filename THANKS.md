@@ -118,7 +118,7 @@ Some of these projects run separately or install on request. Their authors maint
 
 | Thanks to | Project or contribution |
 | --- | --- |
-| letilav0 and ACDevkit | [VISE](https://github.com/letilav0/VISE) and [Kerosene](https://github.com/ACDevkit/Kerosene), including the versions Jaxe patches for compatibility. |
+| letilav0 and ACDevkit | [VISE](https://github.com/letilav0/VISE) and [Kerosene](https://github.com/ACDevkit/Kerosene), including the versions Jaxe patches for compatibility. The experimental character overlay uses letilav0’s [VISE plugin API](https://github.com/letilav0/VISE/blob/v1.2.6/sdk/include/vise.h) and [BodyRig research](https://github.com/letilav0/VISE/blob/v1.2.6/docs/custom-peds.md) on player identification, bone names and visibility. |
 | traidy2222 and the FasterMP contributors | [sixm, now FasterMP](https://github.com/JaxeMaster/Jaxe/releases/tag/v2026.12.18.3), and its multiplayer server browser. |
 | modpapi, [0x000NULL](https://github.com/0x000NULL/vicehook) and the Menyoo team | ScriptHook VI’s NativeDB via ViceHook for [co-op](crates/jaxe-coop/data/addresses.tsv), ViceHook’s [native calls](crates/jaxe-coop/src/game.rs) and Menyoo’s [benchmark plugin interface](tools/jaxe-bench-plugin/src/lib.rs). |
 | StuartVoid, Zyder and worldsmithh | [Prone Firing](https://github.com/JaxeMaster/Jaxe/pull/862), building on [Zyder’s prone controls](https://github.com/65tiankehan/worldsmith-prone-firing) and WorldSmith. |
