@@ -201,7 +201,30 @@ impl Song {
     }
 }
 
+// Outside the car the two speakers form a single, slightly muffled source.
+// Smooth direction changes over a short interval as the camera turns.
+#[derive(Default)]
+struct Exterior {
+    filtered: f32,
+    pan: f32,
+}
+
+impl Exterior {
+    fn process(&mut self, pcm: &mut [f32], rate: u32, pan: f32) {
+        let low_pass = 1. - (-std::f32::consts::TAU * 2800. / rate as f32).exp();
+        let follow = 1. - (-100. / rate as f32).exp();
+        for pair in pcm.chunks_exact_mut(2) {
+            let mono = (pair[0] + pair[1]) * 0.5;
+            self.filtered += low_pass * (mono - self.filtered);
+            self.pan += follow * (pan - self.pan);
+            pair[0] = self.filtered * (1. - 0.8 * self.pan.max(0.));
+            pair[1] = self.filtered * (1. + 0.8 * self.pan.min(0.));
+        }
+    }
+}
+
 struct Output {
+    exterior: Exterior,
     client: IAudioClient,
     render: IAudioRenderClient,
     size: u32,
@@ -247,6 +270,7 @@ impl Output {
             let render = client.GetService()?;
             let size = client.GetBufferSize()?;
             Ok(Self {
+                exterior: Exterior::default(),
                 client,
                 render,
                 size,
@@ -257,7 +281,12 @@ impl Output {
     }
 
     /// False after the last queued frames have actually played.
-    fn pump(&mut self, song: &mut Song, gain: f32) -> windows::core::Result<bool> {
+    fn pump(
+        &mut self,
+        song: &mut Song,
+        gain: f32,
+        outside: Option<f32>,
+    ) -> windows::core::Result<bool> {
         // SAFETY: GetCurrentPadding and GetBuffer use frames; every stereo
         // frame copied between GetBuffer and ReleaseBuffer is exactly 8 bytes.
         unsafe {
@@ -269,6 +298,12 @@ impl Output {
             let count = song.fill(&mut self.buffer[..free as usize * 2], gain);
             if count == 0 {
                 return Ok(queued != 0);
+            }
+            if let Some(pan) = outside {
+                self.exterior
+                    .process(&mut self.buffer[..count * 2], song.rate, pan);
+            } else {
+                self.exterior = Exterior::default();
             }
             let out = self.render.GetBuffer(count as u32)?;
             std::ptr::copy_nonoverlapping(self.buffer.as_ptr().cast::<u8>(), out, count * 8);
@@ -485,7 +520,8 @@ fn play(tracks: &[PathBuf], mut gain: u8) {
             continue;
         }
         if let Some(stream) = &mut player.output {
-            match stream.pump(song, amplitude) {
+            let pan = (level != CABIN).then(|| (lease.signal >> 8) as i8 as f32 / 127.);
+            match stream.pump(song, amplitude, pan) {
                 Ok(true) => {}
                 Ok(false) => {
                     list.step(tracks.len(), false);
@@ -552,11 +588,35 @@ mod tests {
         let mut frame = [0.; 2];
         for (location, expected) in [
             (Cabin, 1.),
-            (Outside(2.), 128. / 255.),
-            (Outside(13.5), 64. / 255.),
-            (Outside(25.), 0.),
+            (
+                Outside {
+                    metres: 2.,
+                    pan: 0.,
+                },
+                128. / 255.,
+            ),
+            (
+                Outside {
+                    metres: 13.5,
+                    pan: 0.,
+                },
+                64. / 255.,
+            ),
+            (
+                Outside {
+                    metres: 25.,
+                    pan: 0.,
+                },
+                0.,
+            ),
             (Silent, 0.),
-            (Outside(1.), 128. / 255.),
+            (
+                Outside {
+                    metres: 1.,
+                    pan: 0.,
+                },
+                128. / 255.,
+            ),
             (Cabin, 1.),
         ] {
             player.listen(volume(location));
@@ -570,6 +630,29 @@ mod tests {
             }
         }
         assert_eq!(player.song.unwrap().pos, 5);
+    }
+
+    #[test]
+    fn walking_around_the_car_moves_the_audible_source_between_channels() {
+        let mut outside = Exterior::default();
+        for pan in [1., -1., 0.] {
+            let mut pcm = [0.5; 9600];
+            outside.process(&mut pcm, 48000, pan);
+            let [left, right] = [pcm[9598], pcm[9599]];
+            if pan > 0. {
+                assert!(right > 0.49 && left < 0.11);
+            } else if pan < 0. {
+                assert!(left > 0.49 && right < 0.11);
+            } else {
+                assert!(left > 0.49 && right > 0.49);
+            }
+        }
+        let mut highs = [0.; 9600];
+        for (i, pair) in highs.chunks_exact_mut(2).enumerate() {
+            pair.fill(if i % 2 == 0 { 0.5 } else { -0.5 });
+        }
+        outside.process(&mut highs, 48000, 0.);
+        assert!(highs[9599].abs() < 0.1);
     }
 
     #[test]
@@ -644,7 +727,7 @@ mod tests {
         unsafe { CoInitializeEx(None, COINIT_MULTITHREADED).ok().unwrap() };
         let mut stream = Output::open(song.rate).unwrap();
         let start = Instant::now();
-        while stream.pump(&mut song, 0.).unwrap() {
+        while stream.pump(&mut song, 0., None).unwrap() {
             assert!(start.elapsed() < Duration::from_secs(5));
             std::thread::sleep(Duration::from_millis(5));
         }
@@ -702,7 +785,7 @@ fn mixed_library_decodes_the_same_stereo_signal_and_drains_in_order() {
         let mut song = Song::open(path).unwrap();
         let mut stream = Output::open(song.rate).unwrap();
         let start = Instant::now();
-        while stream.pump(&mut song, 0.02).unwrap() {
+        while stream.pump(&mut song, 0.02, None).unwrap() {
             assert!(start.elapsed() < Duration::from_secs(5), "{path:?}");
             std::thread::sleep(Duration::from_millis(5));
         }

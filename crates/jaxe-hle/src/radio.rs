@@ -162,7 +162,7 @@ fn display(value: &str, limit: usize) -> String {
         .collect()
 }
 
-// The low byte holds the relative volume (255 in the cabin). An incrementing heartbeat
+// Two low bytes carry volume and signed pan. An incrementing heartbeat
 // silences a stale selection on load screens and when the title stops ticking.
 static SIGNAL: AtomicU32 = AtomicU32::new(0);
 // Wheel construction is one-shot. A slow scan still in progress must not
@@ -177,7 +177,7 @@ fn volume(location: crate::mousehook::RadioLocation) -> u8 {
     match location {
         Silent => 0,
         Cabin => CABIN,
-        Outside(metres) => {
+        Outside { metres, .. } => {
             // Half volume beside the door, fading smoothly to silence at 25 m.
             let x = ((metres - 2.) / 23.).clamp(0., 1.);
             (128. * (1. - x * x * (3. - 2. * x))).round() as u8
@@ -186,8 +186,15 @@ fn volume(location: crate::mousehook::RadioLocation) -> u8 {
 }
 
 fn select(location: crate::mousehook::RadioLocation) {
-    let next = SIGNAL.load(Ordering::Relaxed).wrapping_add(256) & !255;
-    SIGNAL.store(next | u32::from(volume(location)), Ordering::Release);
+    let pan = match location {
+        crate::mousehook::RadioLocation::Outside { pan, .. } => (pan * 127.).round() as i8,
+        _ => 0,
+    };
+    let next = SIGNAL.load(Ordering::Relaxed).wrapping_add(1 << 16) & !0xffff;
+    SIGNAL.store(
+        next | (u32::from(pan as u8) << 8) | u32::from(volume(location)),
+        Ordering::Release,
+    );
 }
 
 struct Lease {
@@ -279,6 +286,8 @@ pub unsafe fn install(hash: &str, base: usize, size: usize, title_dir: &Path) ->
         tracing::warn!("local radio: incompatible station hooks, disabled");
         return None;
     }
+    // Subscribe to the same viewport snapshots used by the camera controls.
+    jaxe_gpu::dlssfg::watch_drive();
     tracing::info!("local radio: installed");
     Some(worker)
 }

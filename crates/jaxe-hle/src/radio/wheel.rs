@@ -2,10 +2,11 @@
 //! No copying of live station objects, locks, show lists or allocation state.
 //! The normal clear pass destroys the new stations with the same allocator.
 use super::{SCAN_EMPTY, STATION, logos, select};
+use crate::mousehook::RadioTuning;
 use jaxe_game::hooks::Radio;
 use std::collections::HashMap;
 use std::ffi::CString;
-use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock};
 
 const TABLE: usize = 8;
@@ -41,55 +42,59 @@ struct Text {
     string: usize,
 }
 
-// The game may keep a dictionary result after the station changes. Intern
-// only titles actually requested and keep both the text object and its bytes
-// at stable addresses. Bound memory even on a very long session.
+// The wheel caches each of its two song lines by label key. Give different
+// text different keys. Keep returned objects immutable, even across a skip.
+const FIRST_LINE: u32 = 0x7ab5_0000;
+const MAX_LINES: u32 = 16384;
+
 #[derive(Default)]
 struct Titles {
-    current: Option<CString>,
-    entries: HashMap<CString, Box<Text>>,
+    keys: HashMap<CString, u32>,
+    // The string allocations belong to keys. Neither is removed or replaced.
+    lines: Vec<(usize, OnceLock<Box<Text>>)>,
 }
 
 impl Titles {
-    fn lookup(&mut self, plain: &Text) -> usize {
-        let fallback = plain as *const Text as usize;
-        let Some(key) = &self.current else {
-            return fallback;
+    fn intern(&mut self, value: &str) -> u32 {
+        if value.is_empty() {
+            return 0;
+        }
+        let Ok(bytes) = CString::new(value) else {
+            return 0;
         };
-        if let Some(text) = self.entries.get(key) {
-            return &**text as *const Text as usize;
+        if let Some(key) = self.keys.get(&bytes) {
+            return *key;
         }
-        if self.entries.len() >= 8192 {
-            return fallback;
+        if self.lines.len() >= MAX_LINES as usize {
+            return 0;
         }
-        let bytes = key.clone();
-        let text = Box::new(Text {
-            methods: plain.methods,
-            string: bytes.as_ptr() as usize,
+        let key = FIRST_LINE + self.lines.len() as u32;
+        self.lines.push((bytes.as_ptr() as usize, OnceLock::new()));
+        self.keys.insert(bytes, key);
+        key
+    }
+
+    fn lookup(&self, key: u32, methods: usize) -> usize {
+        let Some((bytes, text)) = self.lines.get(key.wrapping_sub(FIRST_LINE) as usize) else {
+            return 0;
+        };
+        let text = text.get_or_init(|| {
+            Box::new(Text {
+                methods,
+                string: *bytes,
+            })
         });
-        let ptr = &*text as *const Text as usize;
-        self.entries.insert(bytes, text);
-        ptr
+        &**text as *const Text as usize
     }
 }
 
-// Use the wheel's own station caption. Only the local dictionary key can
-// see this text. The player supplies sanitized UTF-8, never a path.
 pub(super) fn now_playing(track: Option<(&str, &str)>) {
     if let Some(game) = GAME.get() {
-        let caption = track.and_then(|(artist, title)| {
-            let lines = if artist.is_empty() {
-                format!("{STATION}\n{title}")
-            } else {
-                format!("{STATION}\n{artist}\n{title}")
-            };
-            CString::new(lines).ok()
+        let keys = track.map_or(0, |(artist, title)| {
+            let mut labels = game.label.titles.lock().unwrap_or_else(|e| e.into_inner());
+            u64::from(labels.intern(title)) | (u64::from(labels.intern(artist)) << 32)
         });
-        game.label
-            .titles
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .current = caption;
+        game.label.playing.store(keys, Ordering::Release);
     }
 }
 
@@ -97,10 +102,12 @@ struct Label {
     id: u32,
     text: OnceLock<Text>,
     titles: Mutex<Titles>,
+    playing: AtomicU64,
     object: AtomicUsize,
 }
 
 struct Game {
+    entity_station: unsafe extern "system" fn(*mut u32, usize) -> usize,
     allocate: unsafe extern "system" fn(usize) -> usize,
     release: unsafe extern "system" fn(usize),
     construct: unsafe extern "system" fn(usize, usize) -> usize,
@@ -126,6 +133,8 @@ static LOAD: AtomicUsize = AtomicUsize::new(0);
 static CLEAR: AtomicUsize = AtomicUsize::new(0);
 static UPDATE: AtomicUsize = AtomicUsize::new(0);
 static DICTIONARY: AtomicUsize = AtomicUsize::new(0);
+static SONG_TITLE: AtomicUsize = AtomicUsize::new(0);
+static SONG_ARTIST: AtomicUsize = AtomicUsize::new(0);
 
 fn station_id() -> u32 {
     // Keep a private namespace separate from the
@@ -150,6 +159,16 @@ pub(super) unsafe fn install(layout: Radio, base: usize, size: usize) -> bool {
             dictionary as *const () as usize,
             &DICTIONARY,
         ),
+        (
+            layout.song_title,
+            song_title as *const () as usize,
+            &SONG_TITLE,
+        ),
+        (
+            layout.song_artist,
+            song_artist as *const () as usize,
+            &SONG_ARTIST,
+        ),
         (layout.clear, clear as *const () as usize, &CLEAR),
         (layout.update, update as *const () as usize, &UPDATE),
         (layout.load, load as *const () as usize, &LOAD),
@@ -158,6 +177,7 @@ pub(super) unsafe fn install(layout: Radio, base: usize, size: usize) -> bool {
         return false;
     }
     for f in sites.iter().map(|s| s.0).chain([
+        layout.entity_station,
         layout.allocate,
         layout.release,
         layout.construct,
@@ -174,6 +194,7 @@ pub(super) unsafe fn install(layout: Radio, base: usize, size: usize) -> bool {
         id: station_id(),
         text: OnceLock::new(),
         titles: Mutex::default(),
+        playing: AtomicU64::new(0),
         object: AtomicUsize::new(0),
     };
     if label.id == 0 {
@@ -188,6 +209,7 @@ pub(super) unsafe fn install(layout: Radio, base: usize, size: usize) -> bool {
             }
         }
         GAME.set(Game {
+            entity_station: std::mem::transmute::<usize, unsafe extern "system" fn(*mut u32, usize) -> usize>(base + layout.entity_station.rva),
             release: std::mem::transmute::<usize, unsafe extern "system" fn(usize)>(base + layout.release.rva),
             allocate: std::mem::transmute::<usize, unsafe extern "system" fn(usize) -> usize>(base + layout.allocate.rva),
             construct: std::mem::transmute::<usize, unsafe extern "system" fn(usize,usize) -> usize>(base + layout.construct.rva),
@@ -251,9 +273,52 @@ extern "system" fn update(manager: usize) {
         {
             let mut state = game.saved.lock().unwrap_or_else(|e| e.into_inner());
             if let Some(saved) = state.as_mut() {
-                select(saved.car.sample(game.selected(manager)));
+                select(saved.car.sample(game.tuning(manager)));
             }
         }
+    }
+}
+
+// These are the game's per-entity song queries, independent of the station
+// name. A different radio can be audible even while the player is in a car.
+extern "system" fn song_title(entity: usize) -> u32 {
+    song_key(entity, &SONG_TITLE, 0)
+}
+extern "system" fn song_artist(entity: usize) -> u32 {
+    song_key(entity, &SONG_ARTIST, 32)
+}
+
+fn song_key(entity: usize, slot: &AtomicUsize, shift: u32) -> u32 {
+    // SAFETY: calls use the live two-word entity reference in the original
+    // audio context. Never retain the reference or call from the decoder.
+    unsafe {
+        let original: extern "system" fn(usize) -> u32 =
+            std::mem::transmute(slot.load(Ordering::Acquire));
+        let answer = original(entity);
+        let Some(game) = GAME.get() else {
+            return answer;
+        };
+        if entity == 0 || game.label.object.load(Ordering::Acquire) == 0 {
+            return answer;
+        }
+        let mut station = 0;
+        (game.entity_station)(&mut station, entity);
+        if station != game.label.id {
+            return answer;
+        }
+        let key = (game.label.playing.load(Ordering::Acquire) >> shift) as u32;
+        static REPORTED: AtomicU32 = AtomicU32::new(0);
+        let flag = if shift == 0 { 1 } else { 2 };
+        if key != 0
+            && REPORTED.load(Ordering::Relaxed) & flag == 0
+            && REPORTED.fetch_or(flag, Ordering::Relaxed) & flag == 0
+        {
+            tracing::info!(
+                artist = shift != 0,
+                "local radio: wheel requested song line"
+            );
+        }
+        key
     }
 }
 
@@ -268,23 +333,33 @@ extern "system" fn dictionary(dict: u32, key: u32) -> usize {
     }
     let Some(game) = GAME.get() else { return 0 };
     let label = &game.label;
-    if label.id != key || label.object.load(Ordering::Acquire) == 0 {
+    if label.object.load(Ordering::Acquire) == 0
+        || (key != label.id && key.wrapping_sub(FIRST_LINE) >= MAX_LINES)
+    {
         return 0;
     }
-    let sample = lookup(dict, game.template.load(Ordering::Acquire));
-    if sample == 0 {
-        return 0;
+    if label.text.get().is_none() {
+        let sample = lookup(dict, game.template.load(Ordering::Acquire));
+        if sample == 0 {
+            return 0;
+        }
+        let _ = label.text.set(Text {
+            // SAFETY: a successful lookup returns a live text object.
+            methods: unsafe { *(sample as *const usize) },
+            string: c"Self Radio".as_ptr() as usize,
+        });
     }
-    let text = label.text.get_or_init(|| Text {
-        // SAFETY: a successful lookup returns a live text object.
-        methods: unsafe { *(sample as *const usize) },
-        string: c"Self Radio".as_ptr() as usize,
-    });
+    let Some(text) = label.text.get() else {
+        return 0;
+    };
+    if label.id == key {
+        return text as *const Text as usize;
+    }
     label
         .titles
         .lock()
         .unwrap_or_else(|e| e.into_inner())
-        .lookup(text)
+        .lookup(key, text.methods)
 }
 
 impl Game {
@@ -406,10 +481,16 @@ impl Game {
         }
     }
 
-    unsafe fn selected(&self, manager: usize) -> bool {
+    unsafe fn tuning(&self, manager: usize) -> RadioTuning {
         // SAFETY: this is the current station pointer of the updating manager.
         let current = unsafe { *((manager + CURRENT) as *const usize) };
-        current != 0 && self.label.object.load(Ordering::Acquire) == current
+        if current == 0 {
+            RadioTuning::NoStation
+        } else if self.label.object.load(Ordering::Acquire) == current {
+            RadioTuning::Local
+        } else {
+            RadioTuning::Stock
+        }
     }
 
     unsafe fn remove(&self, manager: usize) -> Option<Saved> {
@@ -470,15 +551,26 @@ mod tests {
         }
     }
 
+    extern "system" fn stock_key(_: usize) -> u32 {
+        11
+    }
+    unsafe extern "system" fn entity_station(out: *mut u32, entity: usize) -> usize {
+        // Only the first test vehicle plays Self Radio.
+        unsafe { *out = if entity == 1 { station_id() } else { 7 } };
+        out as usize
+    }
+
     #[test]
     fn wheel_load_preserves_hidden_stations_and_restores_table_before_clear() {
         let label = Label {
             id: station_id(),
             text: OnceLock::new(),
             titles: Mutex::default(),
+            playing: AtomicU64::new(0),
             object: AtomicUsize::new(0),
         };
         let game = Game {
+            entity_station,
             allocate,
             release: noop,
             construct,
@@ -492,6 +584,8 @@ mod tests {
         LOAD.store(noop as *const () as usize, Ordering::Release);
         CLEAR.store(noop as *const () as usize, Ordering::Release);
         DICTIONARY.store(lookup as *const () as usize, Ordering::Release);
+        SONG_TITLE.store(stock_key as *const () as usize, Ordering::Release);
+        SONG_ARTIST.store(stock_key as *const () as usize, Ordering::Release);
         let mut data = [0usize; 0x1100 / 8];
         let manager = data.as_mut_ptr() as usize;
         let stock = Entry {
@@ -556,29 +650,37 @@ mod tests {
             assert_eq!(*((settings + 0x3c) as *const u32), 0);
             assert_eq!(*((settings + 8) as *const u32), entries[1].id);
             data[CURRENT / 8] = ptr;
-            assert!(game.selected(manager));
+            assert_eq!(game.tuning(manager), RadioTuning::Local);
             let text = &*(dictionary(0, entries[1].label) as *const Text);
             assert_eq!(text.methods, 42);
             assert_eq!(CStr::from_ptr(text.string as *const _), c"Self Radio");
-            let caption = || {
-                let key = entries[1].label;
-                let label = &*(dictionary(0, key) as *const Text);
+            let caption = |key| {
+                let ptr = dictionary(0, key);
+                assert_ne!(ptr, 0);
+                let label = &*(ptr as *const Text);
                 CStr::from_ptr(label.string as *const _).to_str().unwrap()
             };
+            assert_eq!(song_title(1), 0);
             now_playing(Some(("東京 서울", "聽見風")));
-            let first_title = caption();
-            assert_eq!(first_title, "Self Radio\n東京 서울\n聽見風");
-            let first_ptr = dictionary(0, entries[1].label);
+            assert_eq!(caption(entries[1].label), STATION);
+            let first_key = song_title(1);
+            let first_title = caption(first_key);
+            assert_eq!(first_title, "聽見風");
+            assert_eq!(caption(song_artist(1)), "東京 서울");
+            assert_eq!((song_title(2), song_artist(2)), (11, 11));
             now_playing(Some(("", "Other song")));
-            assert_eq!(caption(), "Self Radio\nOther song");
-            assert_eq!(first_title, "Self Radio\n東京 서울\n聽見風");
+            assert_ne!(first_key, song_title(1));
+            assert_eq!(caption(song_title(1)), "Other song");
+            assert_eq!(song_artist(1), 0);
+            assert_eq!(first_title, "聽見風");
+            assert_eq!(caption(first_key), first_title);
             assert_eq!(lookup(0, 11), dictionary(0, 11));
-            now_playing(Some(("東京 서울", "聽見風")));
-            assert_eq!(first_ptr, dictionary(0, entries[1].label));
             now_playing(None);
-            assert_eq!(caption(), "Self Radio");
+            assert_eq!((song_title(1), song_artist(1)), (0, 0));
             data[CURRENT / 8] = first;
-            assert!(!game.selected(manager));
+            assert_eq!(game.tuning(manager), RadioTuning::Stock);
+            data[CURRENT / 8] = 0;
+            assert_eq!(game.tuning(manager), RadioTuning::NoStation);
             clear(manager);
             assert_eq!(data[TABLE / 8], &stock as *const _ as usize);
             assert_eq!(dictionary(0, game.label.id), 0);

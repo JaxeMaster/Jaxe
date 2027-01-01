@@ -1279,6 +1279,9 @@ pub struct Radio {
     pub update: Function,
     pub clear: Function,
     pub dictionary: Function,
+    pub song_title: Function,
+    pub song_artist: Function,
+    pub entity_station: Function,
     pub allocate: Function,
     pub construct: Function,
     pub prepare: Function,
@@ -1492,6 +1495,21 @@ const HOOKS: &[Hooks] = &[Hooks {
         dictionary: Function {
             rva: 0x4F_FE10,
             entry: &[0x56, 0x48, 0x83, 0xEC, 0x20],
+            rip_relative: &[],
+        },
+        song_title: Function {
+            rva: 0x4C0_BBD0,
+            entry: &[0x56, 0x48, 0x83, 0xEC, 0x50],
+            rip_relative: &[],
+        },
+        song_artist: Function {
+            rva: 0x4C0_BD00,
+            entry: &[0x56, 0x48, 0x83, 0xEC, 0x50],
+            rip_relative: &[],
+        },
+        entity_station: Function {
+            rva: 0x4C0_8790,
+            entry: &[0x56, 0x57, 0x48, 0x83, 0xEC, 0x58, 0x48, 0x89],
             rip_relative: &[],
         },
         allocate: Function {
