@@ -37,6 +37,8 @@ The preset uses 65% additive halo intensity, disables lens ghosts and applies a 
 
 The filter is **on by default** for supported FSR sessions from 20:00 through 05:59 on the in-game clock. Keep your current sharpening and lens preset. It requires the weather fix, enhanced barriers, compatible motion vectors and the original visible bloom pass. Look for `motion-tracked headlight glow active` in the engine log.
 
+After FSR creates its first context, a background thread prepares the filter. Until the log shows `headlight filter ready`, the game keeps its usual bloom. The filter starts once it has matching motion vectors at night. If preparation fails, the usual bloom stays in use for the session.
+
 To disable the filter, enter `JAXE_STEADY_HEADLIGHTS=0` in **System > Advanced switches** and restart. Remove the switch and restart to restore automatic behavior. An existing `JAXE_STEADY_HEADLIGHTS=1` keeps the same nighttime behavior.
 
 The filter looks for pairs of compact lights moving together. It tracks brightness separately for each side and adjusts existing highlights in the first visible glow image. On FSR 4, a bright pair can also be tracked by both screen positions when motion vectors disagree. Each bulb uses its own last two glow readings to smooth brief flashes while preserving sustained differences in brightness. A bright approaching lamp responds faster when both readings confirm the change. Near a screen edge, a single bright white light can be tracked if its motion is consistent. A gap resets the filter. It never writes to the upscaler output, exposure or beam textures. Screen position and color are clues only. Some pairs can escape detection and an unrelated bright pair can qualify.

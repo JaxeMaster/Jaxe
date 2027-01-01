@@ -280,7 +280,7 @@ References include launcher settings, tools and tests. Check the linked consumer
 | `JAXE_FSR_FG_VERSION` | [fsrfg.rs](../crates/jaxe-gpu/src/fsrfg.rs), [jaxe.ps1](../release/jaxe.ps1) |
 | `JAXE_FSR_HIGHLIGHTS` | [highlights.rs](../crates/jaxe-gpu/src/fsr/highlights.rs) |
 | `JAXE_FSR_LEARN_PROFILE` | [frame_lab.rs](../crates/jaxe-gpu/src/frame_lab.rs), [jaxe.ps1](../release/jaxe.ps1) |
-| `JAXE_FSR_PATH` | [ffx.rs](../crates/jaxe-gpu/src/ffx.rs), [fsr.rs](../crates/jaxe-gpu/src/fsr.rs), [rt.rs](../crates/jaxe-gpu/src/rt.rs), [jaxe.ps1](../release/jaxe.ps1) |
+| `JAXE_FSR_PATH` | [ffx.rs](../crates/jaxe-gpu/src/ffx.rs), [fsr.rs](../crates/jaxe-gpu/src/fsr.rs), [tests.rs](../crates/jaxe-gpu/src/headlights/tests.rs), [rt.rs](../crates/jaxe-gpu/src/rt.rs), [jaxe.ps1](../release/jaxe.ps1) |
 | `JAXE_FSR_TARGET_FPS` | [frame_lab.rs](../crates/jaxe-gpu/src/frame_lab.rs), [jaxe.ps1](../release/jaxe.ps1) |
 | `JAXE_FSR_VERSION` | [fsr.rs](../crates/jaxe-gpu/src/fsr.rs), [jaxe.ps1](../release/jaxe.ps1) |
 | `JAXE_FULL_SIZE_REFLECTIONS` | [main.rs](../apps/jaxe/src/main.rs), [jaxe.ps1](../release/jaxe.ps1) |
@@ -671,7 +671,7 @@ References include launcher settings, tools and tests. Check the linked consumer
 | `JAXE_STATIC_BLAS_PAIR` | [static_reuse.rs](../crates/jaxe-gpu/src/rt/static_reuse.rs) |
 | `JAXE_STATIC_BLAS_RECOVER` | [static_reuse.rs](../crates/jaxe-gpu/src/rt/static_reuse.rs) |
 | `JAXE_STATIC_BLAS_REUSE` | [static_reuse.rs](../crates/jaxe-gpu/src/rt/static_reuse.rs) |
-| `JAXE_STEADY_HEADLIGHTS` | [headlights.rs](../crates/jaxe-gpu/src/headlights.rs) |
+| `JAXE_STEADY_HEADLIGHTS` | [headlights.rs](../crates/jaxe-gpu/src/headlights.rs), [tests.rs](../crates/jaxe-gpu/src/headlights/tests.rs) |
 | `JAXE_STEAM_ACTION_MANIFEST` | [steam_input.rs](../crates/jaxe-hle/src/modules/gameinput/steam_input.rs) |
 | `JAXE_STEAM_APP_ID` | [steam_input.rs](../crates/jaxe-hle/src/modules/gameinput/steam_input.rs) |
 | `JAXE_STORAGE_LANES` | [dstorage.rs](../crates/jaxe-hle/src/modules/dstorage.rs) |

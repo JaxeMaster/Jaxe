@@ -141,7 +141,7 @@ fn upload_texture(
 }
 
 fn run(
-    pass: &super::Pass,
+    pass: Option<&super::Pass>,
     serial: u64,
     hdr: &[u8],
     light: &[u8],
@@ -185,7 +185,20 @@ fn run(
     // SAFETY: the upload and readback use the same aligned footprint. Hold
     // all backing resources through the synchronous device test.
     unsafe {
-        assert!(pass.record(&list, &scene, &glow, glow.GetDesc(), &mv));
+        if let Some(pass) = pass {
+            assert!(pass.record(&list, &scene, &glow, glow.GetDesc(), &mv));
+        } else {
+            let mut store = super::SNAPSHOTS.lock().unwrap();
+            store.slots.clear();
+            store.slots.push(super::Motion {
+                recorded: crate::frame::current(),
+                ..mv
+            });
+            drop(store);
+            let start = std::time::Instant::now();
+            assert!(super::after(&list, &scene, &glow, glow.GetDesc()));
+            eprintln!("first night recording took {:?}", start.elapsed());
+        }
         list.list.ResourceBarrier(&[transition(
             &glow,
             D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
@@ -255,7 +268,7 @@ fn alternating_lamps_keep_their_glow_and_leave_road_and_occlusion_intact() {
                 .collect::<Vec<_>>()
         };
         let before = bytes(&bloom);
-        let after = run(&pass, f as u64, &bytes(&hdr), &before, &bytes(&flow), true);
+        let after = run(Some(&pass), f as u64, &bytes(&hdr), &before, &bytes(&flow), true);
         if (25..=27).contains(&f) {
             assert_eq!(
                 after, before,
@@ -331,7 +344,7 @@ fn a_second_signal_color_stops_correction_during_the_switch() {
             }
         }
         let before = bytes(&bloom);
-        let after = run(&pass, f as u64, &bytes(&hdr), &before, &bytes(&flow), true);
+        let after = run(Some(&pass), f as u64, &bytes(&hdr), &before, &bytes(&flow), true);
         if (8..=10).contains(&f) {
             assert_eq!(after, before, "transition or new red history at {f}");
         } else {
@@ -381,7 +394,7 @@ fn only_fsr4_recovers_mixed_pairs_and_reliable_edge_lamps() {
                 }
             }
             let before = bytes(&bloom);
-            let after = run(&pass, f as u64, &bytes(&hdr), &before, &bytes(&flow), fsr4);
+            let after = run(Some(&pass), f as u64, &bytes(&hdr), &before, &bytes(&flow), fsr4);
             if !fsr4 || f == 0 {
                 assert_eq!(after, before, "older provider or first frame");
                 continue;
@@ -451,7 +464,7 @@ fn slow_mixed_motion_and_overlapping_peaks_keep_the_bulb_without_refilling_cover
             glow[bulb] = white(17);
         }
         let raw = bytes(&glow);
-        let output = run(&pass, f as u64, &bytes(&scene), &raw, &bytes(&motion), true);
+        let output = run(Some(&pass), f as u64, &bytes(&scene), &raw, &bytes(&motion), true);
         if f == 1 || f == 5 {
             let at = 4 * bulb;
             let bits = u32::from_le_bytes(output[at..at + 4].try_into().unwrap());
@@ -462,4 +475,43 @@ fn slow_mixed_motion_and_overlapping_peaks_keep_the_bulb_without_refilling_cover
             assert_eq!(output, raw, "first sight, partial cover, gap or restart");
         }
     }
+}
+
+#[test]
+#[ignore = "run alone with JAXE_FSR_PATH and a D3D12 adapter"]
+fn first_night_bloom_uses_the_pass_prepared_by_fsr() {
+    use std::time::{Duration, Instant};
+
+    crate::fsr::prepare().unwrap();
+    // Nighttime alone must never expose an unprepared pass to bloom recording.
+    super::set_headlight_hour(Some(22));
+    assert!(!super::enabled());
+    super::set_headlight_hour(Some(12));
+    let (context, code) = crate::fsr::test_context(640);
+    assert_eq!(code, crate::ffx::OK);
+    assert!(!super::enabled());
+    super::set_headlight_hour(Some(22));
+    if std::env::var_os("JAXE_STEADY_HEADLIGHTS").is_some_and(|v| v == "0") {
+        assert!(!super::START.is_completed());
+        assert!(!super::enabled());
+        return;
+    }
+    let start = Instant::now();
+    assert!(super::START.is_completed());
+    while super::PASS.get().is_none() {
+        assert!(start.elapsed() < Duration::from_secs(30));
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(super::enabled());
+    eprintln!("time until ready {:?}", start.elapsed());
+    let prepared = super::PASS.get().unwrap();
+    drop(context);
+    let (_reused, code) = crate::fsr::test_context(640);
+    assert_eq!(code, crate::ffx::OK);
+    assert!(std::ptr::eq(prepared, super::PASS.get().unwrap()));
+    let dark = vec![0; SOURCE_BYTES as usize];
+    let bloom = vec![0; BYTES as usize];
+    assert_eq!(run(None, 1, &dark, &bloom, &dark, true), bloom);
+    super::set_headlight_hour(Some(12));
+    assert!(!super::enabled());
 }
