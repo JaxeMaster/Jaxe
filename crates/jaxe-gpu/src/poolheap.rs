@@ -11,7 +11,9 @@
 //! resources used in one run, 1,645 for all 644.
 //!
 //! Here the pool's resources are placed in heaps, and two of them
-//! overlap in it only if the title has them share a physical page. That
+//! overlap only in proportion to the physical bytes they share in the title.
+//! JAXE_ALIAS_OVERLAP_LIMIT=0 restores the previous rule, which allowed
+//! unrestricted overlap as soon as the pair shared one page. The page
 //! restriction is what makes the title's own records enough: the title
 //! takes a resource into use by a barrier from the undefined layout, with
 //! the discard flag or a clear behind it for a texture, and at that barrier
@@ -378,6 +380,92 @@ fn kind(desc: &D3D12_RESOURCE_DESC) -> usize {
     }
 }
 
+/// The same physical page can occur at several virtual addresses. Keep each
+/// byte only once per member, including partial first and last pages.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+struct PageSpan {
+    member: usize,
+    start: u32,
+    end: u32,
+}
+
+fn add_common_bytes(spans: &mut Vec<PageSpan>, common: &mut [Vec<u64>]) {
+    spans.sort_unstable();
+    spans.dedup_by(|next, prev| {
+        if next.member == prev.member && next.start <= prev.end {
+            prev.end = prev.end.max(next.end);
+            true
+        } else {
+            false
+        }
+    });
+    for (index, a) in spans.iter().enumerate() {
+        for b in &spans[..index] {
+            if a.member != b.member {
+                let bytes = a.end.min(b.end).saturating_sub(a.start.max(b.start));
+                common[a.member][b.member] += u64::from(bytes);
+            }
+        }
+    }
+}
+
+/// Each resource may scale differently when allocated on D3D12. Round down
+/// on both sides so that neither exposes more than its shared fraction.
+fn host_overlap(common: u64, guest: u64, host: u64) -> u64 {
+    if guest == 0 {
+        return 0;
+    }
+    ((u128::from(common.min(guest)) * u128::from(host)) / u128::from(guest)) as u64
+}
+
+/// Build once per reservation. Store only the lower triangle. A zero bound
+/// is safe when two member ranges touch without intersecting.
+fn overlap_limits(
+    pages: &[(usize, [usize; 2])],
+    members: &[(usize, u64, u64)],
+) -> Vec<Vec<u64>> {
+    let mut spans: HashMap<[usize; 2], Vec<PageSpan>> = HashMap::new();
+    for (member, &(start, bytes, _)) in members.iter().enumerate() {
+        let end = start.saturating_add(bytes as usize);
+        let first = pages.partition_point(|&(base, _)| base < (start & !(PAGE - 1)));
+        for &(base, physical) in pages[first..].iter().take_while(|p| p.0 < end) {
+            spans.entry(physical).or_default().push(PageSpan {
+                member,
+                start: start.saturating_sub(base) as u32,
+                end: (end - base).min(PAGE) as u32,
+            });
+        }
+    }
+    let mut limits: Vec<Vec<u64>> = (0..members.len()).map(|i| vec![0; i]).collect();
+    for entries in spans.values_mut() {
+        add_common_bytes(entries, &mut limits);
+    }
+    for (i, row) in limits.iter_mut().enumerate() {
+        let (_, guest_i, size_i) = members[i];
+        for (j, bytes) in row.iter_mut().enumerate() {
+            if *bytes != 0 {
+                let (_, guest_j, size_j) = members[j];
+                *bytes = host_overlap(*bytes, guest_i, size_i)
+                    .min(host_overlap(*bytes, guest_j, size_j));
+            }
+        }
+    }
+    limits
+}
+
+#[derive(Clone, Copy)]
+struct Sharing<'a> {
+    pages: &'a [Vec<bool>],
+    limits: Option<&'a [Vec<u64>]>,
+}
+
+impl Sharing<'_> {
+    fn allows(self, i: usize, j: usize, bytes: u64) -> bool {
+        self.pages[i][j]
+            && self.limits.is_none_or(|limits| bytes <= limits[i.max(j)][i.min(j)])
+    }
+}
+
 /// The layout of reservation `range`, the pool's `placement`th, for
 /// `members` (module comment).
 fn lay_out(
@@ -506,13 +594,20 @@ fn lay_out(
             address: o.address,
         })
         .collect();
+    // The limit can only tighten the existing page and format exclusions.
+    let limit_overlap = std::env::var("JAXE_ALIAS_OVERLAP_LIMIT").as_deref() != Ok("0");
+    let limits = limit_overlap.then(|| {
+        let members: Vec<_> = ones.iter().map(|o| (o.address, o.console_bytes, o.size)).collect();
+        overlap_limits(&pages, &members)
+    });
+    let sharing = Sharing { pages: &shares, limits: limits.as_deref() };
     let max_heap_bytes = alias_heap_max_bytes();
     let (offsets, heap_of, placed, heap_kinds) =
         if max_heap_bytes != 0 && std::env::var("JAXE_ALIAS_PACK_SEARCH").as_deref() != Ok("0") {
             let start = std::time::Instant::now();
-            let greedy = first_fit(&items, &shares, max_heap_bytes);
+            let greedy = first_fit(&items, sharing, max_heap_bytes);
             let before = packed_bytes(&greedy, &items);
-            let chosen = improve_packing(&items, &shares, max_heap_bytes, greedy, SEARCH_LIMIT);
+            let chosen = improve_packing(&items, sharing, max_heap_bytes, greedy, SEARCH_LIMIT);
             tracing::info!(
                 members = items.len(),
                 before,
@@ -522,8 +617,19 @@ fn lay_out(
             );
             chosen
         } else {
-            pack_placed(&items, heaps_n, max_heap_bytes, |i, j, _| shares[i][j])
+            pack_placed(&items, heaps_n, max_heap_bytes, |i, j, bytes| sharing.allows(i, j, bytes))
         };
+    if let Some(limits) = &limits {
+        let restricted = limits.iter().enumerate().map(|(i, row)| {
+            row.iter().enumerate().filter(|&(j, &limit)| {
+                shares[i][j] && items[i].kind == items[j].kind
+                    && limit < items[i].size.min(items[j].size)
+            }).count()
+        }).sum::<usize>();
+        tracing::info!(placement, restricted, "alias pool: host overlap limited by shared guest bytes");
+    } else {
+        tracing::info!(placement, "alias pool: host overlap limit disabled");
+    }
     // Audit only after packing. A shared page is a lifetime hint, so a
     // larger overlap is a lead to investigate, not proof of corruption.
     if std::env::var("JAXE_ALIAS_BUFFER_GUARD").as_deref() == Ok("audit") {
@@ -917,20 +1023,21 @@ const SEARCH_LIMIT: usize = 4_000_000;
 enum Fit {
     // The overlap callback can restrict the number of bytes shared.
     ByteLimited,
+    ByteLimitedPreferOverlap,
     // These two modes require a symmetric yes/no matrix.
     First,
     PreferOverlap,
 }
 
-fn first_fit(items: &[PlacedItem], shares: &[Vec<bool>], cap: u64) -> Packing {
+fn first_fit(items: &[PlacedItem], sharing: Sharing<'_>, cap: u64) -> Packing {
     let order = largest_first(items);
     let mut unlimited = usize::MAX;
     pack_order(
         items,
         cap,
         &order,
-        |i, j, _| shares[i][j],
-        Fit::First,
+        |i, j, bytes| sharing.allows(i, j, bytes),
+        if sharing.limits.is_some() { Fit::ByteLimited } else { Fit::First },
         &mut unlimited,
     )
     .expect("unlimited first placement")
@@ -938,7 +1045,7 @@ fn first_fit(items: &[PlacedItem], shares: &[Vec<bool>], cap: u64) -> Packing {
 
 fn improve_packing(
     items: &[PlacedItem],
-    shares: &[Vec<bool>],
+    sharing: Sharing<'_>,
     cap: u64,
     mut best: Packing,
     mut budget: usize,
@@ -951,7 +1058,7 @@ fn improve_packing(
     let mut conflicts = vec![(0u64, 0usize); items.len()];
     for &i in &order {
         for &j in &order {
-            if i != j && items[i].kind == items[j].kind && !shares[i][j] {
+            if i != j && items[i].kind == items[j].kind && !sharing.allows(i, j, 1) {
                 conflicts[i].0 = conflicts[i].0.saturating_add(items[j].size);
                 conflicts[i].1 += 1;
             }
@@ -980,8 +1087,8 @@ fn improve_packing(
             items,
             cap,
             &order,
-            |i, j, _| shares[i][j],
-            Fit::PreferOverlap,
+            |i, j, bytes| sharing.allows(i, j, bytes),
+            if sharing.limits.is_some() { Fit::ByteLimitedPreferOverlap } else { Fit::PreferOverlap },
             &mut budget,
         ) else {
             return best;
@@ -1081,6 +1188,8 @@ fn pack_order(
     let mut heap_tops: Vec<u64> = Vec::new();
     let mut heap_aligns: Vec<u64> = Vec::new();
 
+    let byte_limited = matches!(fit, Fit::ByteLimited | Fit::ByteLimitedPreferOverlap);
+    let prefer_overlap = matches!(fit, Fit::PreferOverlap | Fit::ByteLimitedPreferOverlap);
     for &i in order {
         let item = &items[i];
         let align = item.alignment.max(1);
@@ -1097,7 +1206,7 @@ fn pack_order(
             // a conflicting interval eliminates every offset up to its end.
             // Keep the original end-point search for byte-limited callers.
             let mut first = 0u64;
-            let candidates = if fit != Fit::ByteLimited {
+            let candidates = if !byte_limited {
                 *budget = budget.checked_sub(1 + placed[h].len())?;
                 for &(from, to, j) in &placed[h] {
                     if from >= first + item.size {
@@ -1112,6 +1221,11 @@ fn pack_order(
                 ends[h].as_slice()
             };
             for &end in candidates {
+                // Charge every end-point attempt, even those rejected by the
+                // cap. A limited search must return the last complete layout.
+                if fit == Fit::ByteLimitedPreferOverlap {
+                    *budget = budget.checked_sub(1 + placed[h].len())?;
+                }
                 let at = end.next_multiple_of(align);
                 let end_at = at + item.size;
                 let new_top = heap_tops[h].max(end_at);
@@ -1128,7 +1242,7 @@ fn pack_order(
                 let mut overlap = 0u64;
                 let fits = placed[h].iter().all(|&(from, to, j)| {
                     let bytes = to.min(end_at).saturating_sub(from.max(at));
-                    if fit == Fit::PreferOverlap {
+                    if prefer_overlap {
                         overlap = overlap.saturating_add(bytes);
                     }
                     bytes == 0 || can_overlap(i, j, bytes)
@@ -1141,7 +1255,7 @@ fn pack_order(
                     break;
                 }
             }
-            if fit != Fit::PreferOverlap && best.is_some_and(|b| b.0 == 0) {
+            if !prefer_overlap && best.is_some_and(|b| b.0 == 0) {
                 break;
             }
         }
@@ -1159,7 +1273,7 @@ fn pack_order(
         offsets[i] = at;
         heap_of[i] = h;
         let end_at = at + item.size;
-        if fit != Fit::ByteLimited {
+        if !byte_limited {
             let index = placed[h].partition_point(|&(from, _, _)| from <= at);
             placed[h].insert(index, (at, end_at, i));
         } else {
@@ -1167,7 +1281,7 @@ fn pack_order(
         }
         heap_tops[h] = heap_tops[h].max(end_at);
         heap_aligns[h] = heap_aligns[h].max(align);
-        if fit == Fit::ByteLimited {
+        if byte_limited {
             let ends = &mut ends[h];
             if let Err(spot) = ends.binary_search(&end_at) {
                 ends.insert(spot, end_at);
@@ -1182,6 +1296,79 @@ mod split_heap_tests {
     use super::*;
 
     const MIB: u64 = 1 << 20;
+
+    #[test]
+    fn clipped_guest_pages_limit_both_host_sizes_without_double_counting() {
+        let p = PAGE;
+        let pages = [
+            (0, [1, 0]),
+            (p, [2, 0]),
+            (2 * p, [1, 0]),
+            (3 * p, [1, 0]),
+            (4 * p, [2, 0]),
+            (5 * p, [1, 0]),
+            (6 * p, [1, 1]),
+        ];
+        let bytes = p as u64;
+        let limits = overlap_limits(&pages, &[
+            (p / 2, bytes, 2 * bytes),
+            (2 * p, bytes / 2, bytes),
+            (3 * p, bytes, bytes),
+            (4 * p, 2 * bytes, bytes),
+            (6 * p, bytes, bytes),
+            (2 * p, 2 * bytes, 2 * bytes),
+        ]);
+        assert_eq!(limits[1][0], 0); // Opposite halves of the same physical page.
+        assert_eq!(limits[2][0], bytes / 2);
+        assert_eq!(limits[3][0], bytes / 2); // Two partial pages, host shrinks.
+        assert!(limits[4].iter().all(|&n| n == 0)); // Different physical identity.
+        assert_eq!(limits[5][0], bytes / 2); // Repeated page counts once.
+        assert_eq!(host_overlap(1, 3, 10), 3);
+        assert_eq!(host_overlap(1, 0, 10), 0);
+        assert_eq!(host_overlap(u64::MAX, u64::MAX, u64::MAX), u64::MAX);
+    }
+
+    #[test]
+    fn limited_search_and_fallback_preserve_full_aliases_and_exclusions() {
+        let page = PAGE as u64;
+        let items: Vec<_> = (0..5)
+            .map(|address| PlacedItem { address, size: 2 * page, kind: 0, alignment: page })
+            .collect();
+        let mut pages = vec![vec![true; 5]; 5];
+        for i in 0..5 {
+            pages[i][4] = false;
+            pages[4][i] = false;
+        }
+        let limits = vec![vec![], vec![page], vec![2 * page, page],
+            vec![0, page, 0], vec![2 * page; 4]];
+        let policy = Sharing { pages: &pages, limits: Some(&limits) };
+        let allows = |i, j, bytes| policy.allows(i, j, bytes);
+        assert!(allows(0, 1, page) && allows(1, 0, page));
+        assert!(!allows(0, 1, page + 1));
+        assert!(!allows(0, 4, 1));
+        for cap in [0, 2 * page, 8 * page] {
+            let greedy = pack_placed(&items, 1, cap, allows);
+            if cap != 0 {
+                assert_eq!(first_fit(&items, policy, cap), greedy);
+            }
+            assert_eq!(greedy.0[0], greedy.0[2]);
+            assert_eq!(greedy.1[0], greedy.1[2]);
+            for budget in [0, 1, SEARCH_LIMIT] {
+                let best = improve_packing(&items, policy, cap, greedy.clone(), budget);
+                if budget <= 1 {
+                    assert_eq!(greedy, best);
+                }
+                for heap in best.2 {
+                    for (n, &(a, b, i)) in heap.iter().enumerate() {
+                        for &(x, y, j) in &heap[..n] {
+                            let overlap = b.min(y).saturating_sub(a.max(x));
+                            assert!(overlap == 0 || allows(i, j, overlap));
+                        }
+                    }
+                }
+            }
+        }
+    }
 
     #[test]
     fn parse_heap_max_bytes_handles_defaults_zero_valid_and_invalid() {
@@ -1481,17 +1668,18 @@ mod split_heap_tests {
                 }
             }
             let greedy = pack_placed(&items, kinds_n, cap, |i, j, _| shares[i][j]);
-            let fast = first_fit(&items, &shares, cap);
+            let policy = Sharing { pages: &shares, limits: None };
+            let fast = first_fit(&items, policy, cap);
             assert_eq!(fast.0, greedy.0);
             assert_eq!(fast.1, greedy.1);
             assert_eq!(fast.3, greedy.3);
             assert_eq!(packed_bytes(&fast, &items), packed_bytes(&greedy, &items));
-            let best = improve_packing(&items, &shares, cap, fast.clone(), SEARCH_LIMIT);
+            let best = improve_packing(&items, policy, cap, fast.clone(), SEARCH_LIMIT);
             assert!(packed_bytes(&best, &items) <= packed_bytes(&greedy, &items));
             assert!(best.2.len() <= greedy.2.len());
             assert_eq!(
                 best,
-                improve_packing(&items, &shares, cap, fast, SEARCH_LIMIT)
+                improve_packing(&items, policy, cap, fast, SEARCH_LIMIT)
             );
             let (offsets, heap_of, placed, heap_kinds) = best;
             let mut seen = vec![0; n];
@@ -1563,19 +1751,20 @@ mod split_heap_tests {
         let matrix: Vec<Vec<_>> = (0..4)
             .map(|i| (0..4).map(|j| shares(i, j, 0)).collect())
             .collect();
+        let policy = Sharing { pages: &matrix, limits: None };
         let greedy = pack_placed(&items, 1, 512 * MIB, shares);
         assert_eq!(packed_bytes(&greedy, &items), 1536 * MIB);
         assert_eq!(
-            improve_packing(&items, &matrix, 512 * MIB, greedy.clone(), 1),
+            improve_packing(&items, policy, 512 * MIB, greedy.clone(), 1),
             greedy
         );
         let unlimited = pack_placed(&items, 1, 0, shares);
         assert_eq!(
-            improve_packing(&items, &matrix, 0, unlimited.clone(), SEARCH_LIMIT),
+            improve_packing(&items, policy, 0, unlimited.clone(), SEARCH_LIMIT),
             unlimited
         );
-        let first = first_fit(&items, &matrix, 512 * MIB);
-        let (_, heap, placed, _) = improve_packing(&items, &matrix, 512 * MIB, first, SEARCH_LIMIT);
+        let first = first_fit(&items, policy, 512 * MIB);
+        let (_, heap, placed, _) = improve_packing(&items, policy, 512 * MIB, first, SEARCH_LIMIT);
         assert_eq!(placed.len(), 2);
         assert_eq!(heap[0], heap[2]);
         assert_eq!(heap[1], heap[3]);
@@ -1629,7 +1818,26 @@ mod split_heap_tests {
             layout.heaps.len()
         );
         // Uncapped tier 1 also has one empty page for each unused kind.
-        assert_eq!(bytes - bytes % WIDTH as u64, expected * WIDTH as u64);
+        if std::env::var("JAXE_ALIAS_OVERLAP_LIMIT").as_deref() != Ok("0") {
+            // Each pair shares at most one 64 KiB page, regardless of search order.
+            for i in 1..=4 {
+                for j in i + 1..=4 {
+                    let a = &layout.places[&(i * WIDTH)];
+                    let b = &layout.places[&(j * WIDTH)];
+                    if a.heap == b.heap {
+                        let overlap = (WIDTH as u64).saturating_sub(a.offset.abs_diff(b.offset));
+                        let allowed = if matches!((i, j), (1, 2) | (1, 3) | (2, 4)) {
+                            PAGE as u64
+                        } else {
+                            0
+                        };
+                        assert!(overlap <= allowed, "pair {i}/{j} overlaps by {overlap} bytes");
+                    }
+                }
+            }
+        } else {
+            assert_eq!(bytes - bytes % WIDTH as u64, expected * WIDTH as u64);
+        }
         let mut buffers = Vec::new();
         for i in 1..=4 {
             let place = &layout.places[&(i * WIDTH)];

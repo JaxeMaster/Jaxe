@@ -98,6 +98,7 @@ function Initialize-SettingRow($rec) {
     $sec.Rows.Children.Insert($at, $bd)
     $rec.Border = $bd; $rec.Grid = $bd.Child; $rec.Label = $lt; $rec.Hint = $hint; $rec.Dot = $dot
     if ($rec.Changed) { $dot.Visibility = 'Visible' }
+    if ($script:adviceByKey -and $script:adviceByKey[$key]) { Set-AdviceMarker $rec $script:adviceByKey[$key] }
     if ($rec.Kind -eq 'choice') { New-ChoiceControl $rec }
     elseif ($rec.Kind -eq 'slider') { New-SliderControl $rec }
     if ($ModCatalog.Contains($key)) { Add-AddonButton $rec }

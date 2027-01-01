@@ -1165,13 +1165,16 @@ extern "system" fn hook_update_dynamic() {
 
     unsafe {
         if !weather_tables_ready(t) {
+            jaxe_gpu::set_headlight_hour(None);
             return;
         }
         let g = &t.w.globals;
         let clk = get::<DateTime>(t.g(g.clock));
         if !clock_is_valid(&clk) {
+            jaxe_gpu::set_headlight_hour(None);
             return;
         }
+        jaxe_gpu::set_headlight_hour(Some(clk.hour));
 
         // Prime the runtime `DayPattern` map once tables are populated.
         let _ = ensure_season_map(t);

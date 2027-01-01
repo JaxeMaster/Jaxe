@@ -1,4 +1,18 @@
 @'
+advice.title|V\u00e9rifier les r\u00e9glages ({0})
+advice.hide|Masquer
+advice.all|Tout appliquer
+advice.apply|Appliquer
+advice.pool|Avec cette limite, le chargement peut occuper presque toute la m\u00e9moire vid\u00e9o. Gardez une marge pour le rendu.
+advice.manage|La gestion automatique de la m\u00e9moire est d\u00e9sactiv\u00e9e. Le mode Auto peut r\u00e9duire le d\u00e9tail des textures si la m\u00e9moire manque.
+advice.texture|Le chargement de textures en qualit\u00e9 \u00e9lev\u00e9e utilise plus de m\u00e9moire vid\u00e9o. Le profil choisit le niveau bas sur ce PC.
+advice.shared|Le GPU partage la RAM du syst\u00e8me. Le profil choisit le niveau bas pour limiter le chargement de textures.
+advice.size|La 4K demande de plus grandes surfaces de rendu. Essayez le 1080p pour \u00e9conomiser de la m\u00e9moire.
+advice.fg|La g\u00e9n\u00e9ration d\u2019images exige des tampons suppl\u00e9mentaires. La d\u00e9sactiver peut lib\u00e9rer de la m\u00e9moire vid\u00e9o.
+advice.cap|Cette limite active la g\u00e9n\u00e9ration d\u2019images. Choisissez 30 pour garder la cadence du jeu sans images ajout\u00e9es.
+advice.taa|La g\u00e9n\u00e9ration d\u2019images a priorit\u00e9 et maintient le TAA actif. Le r\u00e9glage par d\u00e9faut correspond au lancement.
+advice.over|Plusieurs relev\u00e9s d\u00e9passent le budget de VRAM. Essayez Auto pour la m\u00e9moire de chargement ou r\u00e9duisez le d\u00e9tail des textures.
+advice.sample|Part maximale de VRAM observ\u00e9e sur le GPU de {0} Go   {1} Mio utilis\u00e9s / {2} Mio de budget
 opt.Focused|Centr\u00e9
 lens.focused|Att\u00e9nue les rayons loin du centre, supprime les reflets color\u00e9s et limite le halo. Red\u00e9marre pour appliquer.
 btn.updateFg|Obtenir la derni\u00e8re version de NoExcuse-FG

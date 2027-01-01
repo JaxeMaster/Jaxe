@@ -32,6 +32,8 @@
 
 **Jaxe runs compatible Xbox Series games on PC.** The Windows launcher detects your hardware and suggests a starting profile, with tuning for Radeon RX 6000, 7000 and 9000 cards. You supply the game.
 
+On Windows, [Intel GPU compatibility](docs/intel-gpu.md) follows the graphics device Jaxe selects. The guide covers automatic settings, B-series diagnostics and rollback.
+
 This guide follows `main`. Some options may appear here before they ship. See the [release notes](https://github.com/JaxeMaster/Jaxe/releases) for your version of Jaxe.
 
 Under **Assets**, choose the [Windows package](https://github.com/JaxeMaster/Jaxe/releases/latest) named `jaxe-v*.zip`. It includes the launcher and the optional RADV driver. Skip `radv-sources.zip` and the **Source code** archives. Extract the entire ZIP into a writable folder and keep `bin\` beside `jaxe.ps1`.
@@ -201,6 +203,8 @@ Where supported, open **Detail → Lighting and shadows**. Set **Shadow distance
 ### Launch profiles and recovery
 
 **Graphics → Automatic profiles** starts on **Classic**. Existing setups keep their saved choice. Choose **Updated** to try hardware-based resolution, detail and frame cap rules. You can switch back at any time. Both modes keep manual settings.
+
+**Play → [Review settings](docs/hardware-advice.md)** flags selected settings that could strain memory or conflict with each other. Expand the panel to see the reason and proposed change. Apply one suggestion, apply all, dismiss the advice or launch as usual. **Last session** can also show recorded VRAM use alongside the budget at that moment.
 
 **Profile** lets Jaxe choose a value for each setting. Point at a setting in **Graphics** or **Detail** to see its value under **Now** in the sidebar, or in the tooltip if you hide the sidebar. For example, Shadows can show **Medium** while Texture streaming shows **Low**. **Game default** means the game chooses that value.
 

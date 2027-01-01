@@ -1,4 +1,18 @@
 @'
+advice.title|Revisar configura\u00e7\u00f5es ({0})
+advice.hide|Ocultar
+advice.all|Aplicar tudo
+advice.apply|Aplicar
+advice.pool|Com esse limite, o carregamento pode ocupar quase toda a mem\u00f3ria de v\u00eddeo. Deixe espa\u00e7o para a renderiza\u00e7\u00e3o.
+advice.manage|O gerenciamento autom\u00e1tico de mem\u00f3ria est\u00e1 desligado. O modo Auto pode reduzir o detalhe das texturas quando falta mem\u00f3ria.
+advice.texture|O streaming de texturas em Alta usa mais mem\u00f3ria de v\u00eddeo. O perfil seleciona Baixa neste PC.
+advice.shared|A GPU compartilha a RAM do sistema. O perfil seleciona Baixa para reduzir a carga de texturas.
+advice.size|4K exige buffers maiores. Experimente 1080p para reduzir o uso de mem\u00f3ria.
+advice.fg|A gera\u00e7\u00e3o de quadros precisa de buffers extras. Desativ\u00e1-la pode liberar mem\u00f3ria de v\u00eddeo.
+advice.cap|Este limite ativa a gera\u00e7\u00e3o de quadros. Use 30 para manter a taxa do jogo sem quadros gerados.
+advice.taa|A gera\u00e7\u00e3o de quadros tem prioridade e mant\u00e9m o TAA ativo. O padr\u00e3o corresponde ao valor usado ao iniciar.
+advice.over|V\u00e1rias leituras excederam o or\u00e7amento de VRAM. Experimente Auto na mem\u00f3ria de streaming ou reduza o detalhe das texturas.
+advice.sample|Maior uso relativo de VRAM registrado na GPU de {0} GB   {1} MiB usados / {2} MiB de or\u00e7amento
 opt.Focused|Focado
 lens.focused|Atenua os raios longe do centro, remove os reflexos coloridos e limita o brilho. Reinicie para aplicar.
 btn.updateFg|Obter o NoExcuse-FG mais recente

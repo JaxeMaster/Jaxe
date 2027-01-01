@@ -120,7 +120,7 @@ impl State {
                         self.host_pipeline = 0;
                     }
                     Phase::Compute => {
-                        if !self.bind_pass::<true>(list, p, false) {
+                        if !self.bind_pass::<true>(list, p, false, None) {
                             return false;
                         }
                         if let Some(i) = emu.cs_base_param {

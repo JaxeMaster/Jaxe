@@ -1,4 +1,18 @@
 @'
+advice.title|Revisar ajustes ({0})
+advice.hide|Ocultar
+advice.all|Aplicar todo
+advice.apply|Aplicar
+advice.pool|Con este l\u00edmite, la carga de recursos podr\u00eda ocupar casi toda la memoria de v\u00eddeo. Reserva espacio para renderizar.
+advice.manage|La gesti\u00f3n autom\u00e1tica de memoria est\u00e1 desactivada. Auto puede reducir el detalle de las texturas si falta memoria.
+advice.texture|La calidad alta de carga de texturas requiere m\u00e1s memoria de v\u00eddeo. El perfil elige Baja en este equipo.
+advice.shared|La GPU comparte la RAM del sistema. El perfil elige Baja para reducir la carga de texturas.
+advice.size|4K requiere b\u00faferes m\u00e1s grandes. Prueba 1080p para reducir el uso de memoria.
+advice.fg|La generaci\u00f3n de fotogramas necesita b\u00faferes adicionales. Desactivarla puede liberar memoria de v\u00eddeo.
+advice.cap|Este l\u00edmite activa la generaci\u00f3n de fotogramas. Elige 30 para mantener la misma tasa de juego sin generar fotogramas.
+advice.taa|La generaci\u00f3n de fotogramas tiene prioridad y mantiene TAA activo. El valor predeterminado coincide con el de inicio.
+advice.over|Varias lecturas superaron el presupuesto de VRAM. Prueba Auto para la memoria de carga o reduce el detalle de las texturas.
+advice.sample|Mayor uso relativo de VRAM registrado en la GPU de {0} GB   {1} MiB usados / {2} MiB de presupuesto
 opt.Focused|Enfocado
 lens.focused|Aten\u00faa los destellos fuera del centro, elimina los reflejos de color y limita el resplandor. Reinicia para aplicar.
 btn.updateFg|Obtener el \u00faltimo NoExcuse-FG

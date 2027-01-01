@@ -33,11 +33,21 @@ The preset uses 65% additive halo intensity, disables lens ghosts and applies a 
 * FSR and DLSS keep finite positive pre-exposure. Zero, negative, infinite and NaN inputs use 1.0. Occurrences are counted by category and logged at powers of two.
 * The Native lens preset keeps the game’s original glare, ghosts and bloom. The AMD lamp workaround and rendering fixes apply independently.
 
+## Experimental night glow filter
+
+The filter is **on by default** for supported FSR sessions from 20:00 through 05:59 on the in-game clock. Keep your current sharpening and lens preset. It requires the weather fix, enhanced barriers, compatible motion vectors and the original visible bloom pass. Look for `motion-tracked headlight glow active` in the engine log.
+
+To disable the filter, enter `JAXE_STEADY_HEADLIGHTS=0` in **System > Advanced switches** and restart. Remove the switch and restart to restore automatic behavior. An existing `JAXE_STEADY_HEADLIGHTS=1` keeps the same nighttime behavior.
+
+The filter looks for pairs of compact lights moving together. It tracks brightness separately for each side and adjusts existing highlights in the first visible glow image. On FSR 4, a bright pair can also be tracked by both screen positions when motion vectors disagree. Each bulb uses its own last two glow readings to smooth brief flashes while preserving sustained differences in brightness. A bright approaching lamp responds faster when both readings confirm the change. Near a screen edge, a single bright white light can be tracked if its motion is consistent. A gap resets the filter. It never writes to the upscaler output, exposure or beam textures. Screen position and color are clues only. Some pairs can escape detection and an unrelated bright pair can qualify.
+
+To compare, drive toward traffic and past overhead signals. Watch the ends of turns, lamps disappearing behind poles, reflected light and the pools on the road. With recording enabled, **Glow before correction** and **Visible glow** show the same frame at the filter input and output. **Displayed frame** shows only the final image.
+
 ## Record flickering headlights and traffic signals
 
 The lamp recorder is off by default. It leaves the upscaler, exposure, glow and beams unchanged. To compare the [headlight circles](https://github.com/JaxeMaster/Jaxe/issues/1085) or [traffic signals](https://github.com/JaxeMaster/Jaxe/issues/435) in motion, keep your current upscaler. For a matching display capture use SDR with frame generation off.
 
-1. Create a local folder with at least 260 MiB free per burst. Under **System > Advanced switches**, enter `JAXE_LAMP_TRACE_DIR=D:\LampTraces` using your folder's absolute path. Restart Jaxe.
+1. Create a local folder with at least 300 MiB free per burst. Under **System > Advanced switches**, enter `JAXE_LAMP_TRACE_DIR=D:\LampTraces` using your folder's absolute path. Restart Jaxe.
 2. Keep the lights near the middle of the screen, slightly above center. Press **Shift+2** while the lights pulse. The clipboard screenshot still works. Jaxe saves up to 64 engine frames in a new `lamps-…` folder. Another press during a burst only requests the screenshot.
 3. Open [lamp-trace.html](../../tools/lamp-trace.html) locally and choose that single folder. Scrub to a good view and click both bulbs. Check that the markers follow them. A sign, crossing car or pole can fool the tracker. Click again to start a new pair.
 4. Compare the HDR source peak, the sum of the glow around each light and the displayed halo. If only the glow pulses, examine the bloom reduction. If only the displayed halo pulses, examine later rendering and other lights in the ring. A trace alone cannot establish the cause.

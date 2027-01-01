@@ -2699,6 +2699,49 @@ fn check_legacy_device(card: crate::legacy_gpu::Card, bary: bool) {
 }
 
 #[test]
+#[ignore = "isolated non-Intel D3D12 process, replacement pack and JAXE_TEST_SHADER_CACHE"]
+fn intel_missing_barycentrics_creates_mesh_and_pixel_pipelines() {
+    crate::shader_replace::open().unwrap();
+    crate::host::intel::simulate(0x56a0, false, false, false);
+    assert!(!crate::barriers::legacy::enabled());
+    assert!(jaxe_shader::emit::emulate_mesh() && jaxe_shader::emit::triangle_weights());
+    assert!(!jaxe_shader::emit::polaris());
+    check_compat_pipelines();
+}
+
+#[test]
+#[ignore = "isolated non-Intel mesh-capable D3D12 process, replacement pack and JAXE_TEST_SHADER_CACHE"]
+fn intel_battlemage_binds_consecutive_native_mesh_pipelines_and_closes() {
+    crate::shader_replace::open().unwrap();
+    crate::host::intel::simulate(0xe20b, false, true, true);
+    assert!(!jaxe_shader::emit::emulate_mesh());
+    let data = std::fs::read(std::env::var_os("JAXE_TEST_SHADER_CACHE").unwrap()).unwrap();
+    let mut records = data.strip_prefix(b"VICPSHD1").unwrap();
+    let mut samples = HashMap::new();
+    while let Some((size, rest)) = records.split_first_chunk::<4>() {
+        let (input, tail) = rest.split_at(u32::from_le_bytes(*size) as usize);
+        records = tail;
+        samples.insert(blake3::hash(input).to_hex()[..16].to_owned(), input);
+    }
+    let mut state = GraphicsState::default();
+    state.depth_format = DXGI_FORMAT_D32_FLOAT;
+    state.targets.NumRenderTargets = 1;
+    state.targets.RTFormats[0] = DXGI_FORMAT_R8G8B8A8_UNORM;
+    state.topology = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
+    let ms = super::shader("mesh", samples["38ad582f523fd7cf"]);
+    let ps = super::shader("pixel", samples["d42a2d8a9d2c954a"]);
+    let p = HostPipeline::new(&[ms, ps], Some(&state), false).unwrap();
+    assert!(p.mesh && p.mesh_emu.is_none());
+    let list = host().unwrap().new_list().unwrap();
+    list.keep(&p.pso);
+    for _ in 0..2 {
+        let pending = crate::host::intel::PendingMesh::new(&p.pso, p.depth_bias).unwrap();
+        let _binding = pending.begin(&list);
+    }
+    list.close();
+}
+
+#[test]
 #[ignore = "isolated D3D12 process, replacement pack and JAXE_TEST_SHADER_CACHE"]
 fn pascal_mesh_and_missing_barycentrics_create_pipelines() {
     check_legacy_device(crate::legacy_gpu::Card::Pascal, false);

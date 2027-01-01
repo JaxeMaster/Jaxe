@@ -244,10 +244,35 @@ pub(crate) fn trace_pass(frame: u64, hash: &str, recorded: bool, queried: bool) 
 }
 
 fn histogram_wait(hash: &str, bound: bool) -> bool {
-    static WAIT: OnceLock<bool> = OnceLock::new();
-    bound
-        && hash == "214cae4f6e1ef745"
-        && *WAIT.get_or_init(|| std::env::var("JAXE_EXPOSURE_WAIT").as_deref() == Ok("1"))
+    if !bound || !matches!(hash, "214cae4f6e1ef745" | "e622b718b6d9b057") {
+        return false;
+    }
+    static WAIT: OnceLock<Option<String>> = OnceLock::new();
+    let setting = WAIT.get_or_init(|| std::env::var("JAXE_EXPOSURE_WAIT").ok());
+    exposure_wait(hash, crate::host::intel::enabled(), setting.as_deref())
+}
+
+fn exposure_wait(hash: &str, intel: bool, setting: Option<&str>) -> bool {
+    match hash {
+        "214cae4f6e1ef745" => setting.map_or(intel, |s| s == "1"),
+        "e622b718b6d9b057" => intel && setting.is_none_or(|s| s == "1"),
+        _ => false,
+    }
+}
+
+#[test]
+fn intel_exposure_waits_cover_only_the_two_bound_passes_and_respect_opt_out() {
+    let histogram = "214cae4f6e1ef745";
+    let meter = "e622b718b6d9b057";
+    for hash in [histogram, meter] {
+        assert!(!histogram_wait(hash, false));
+        assert!(exposure_wait(hash, true, None));
+        assert!(!exposure_wait(hash, true, Some("0")));
+        assert!(!exposure_wait(hash, false, None));
+    }
+    assert!(exposure_wait(histogram, false, Some("1")));
+    assert!(!exposure_wait(meter, false, Some("1")));
+    assert!(!exposure_wait("0000000000000000", true, Some("1")));
 }
 
 pub(crate) fn dispatch(list: &HostList, shader: &crate::pipeline::Shader, bound: bool) {
