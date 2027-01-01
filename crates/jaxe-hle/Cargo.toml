@@ -16,6 +16,8 @@ jaxe-pe.workspace = true
 jaxe-formats.workspace = true
 jaxe-game.workspace = true
 opus-pure.workspace = true
+# Local files only. Pure Rust, no system codec packs, network sources or helper DLLs.
+symphonia = { version = "0.6.1", default-features = false, features = ["mp3", "mp2", "flac", "ogg", "vorbis", "wav", "aiff", "pcm", "aac", "alac", "isomp4", "id3v2", "id3v1"] }
 zlib-rs.workspace = true
 blake3.workspace = true
 serde_json = "1"
@@ -28,6 +30,7 @@ windows = { workspace = true, features = [
     "Win32_System_Threading",
     "Win32_Foundation",
     "Win32_Media_Audio",
+    "Win32_Storage_FileSystem",
     "Win32_System_Com",
     "Win32_System_Com_StructuredStorage",
     "Win32_System_Variant",

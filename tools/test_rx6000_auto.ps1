@@ -10,7 +10,7 @@ foreach ($helper in $ast.FindAll({param($n)
         'Get-LinkedFrameGen','Set-UploadPolicy','Set-LearnedFsrScale','Get-HardwareSupport','Get-Launch','Set-ReflectionSettings','Resolve-AmdNrQuick','Get-Profile','Get-ProfileDisplay','Get-Series','Get-SeriesProfile',
         'Remove-Star','Get-GameResolution','Get-GameUltrawide','Get-GameQuality','Get-GameDisplay',
         'Get-GameFsrVersion','Set-FrameGenKey','Get-ThemeHex','Set-GameSettings','Reset-GameSettings','Use-Engine',
-        'Load-Settings','Save-Settings','Get-UserSwitches','Update-ProfileAdapter','Get-GpuGeneration'
+        'Load-Settings','Save-Settings','Get-RadioOverride','Get-UserSwitches','Update-ProfileAdapter','Get-GpuGeneration'
 },$true)) { . ([scriptblock]::Create($helper.Extent.Text)) }
 foreach ($node in $ast.EndBlock.Statements) {
     if ($node -is [Management.Automation.Language.AssignmentStatementAst] -and

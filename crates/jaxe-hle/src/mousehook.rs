@@ -2504,6 +2504,122 @@ unsafe fn vehicle_seat_for_player(base: usize, local_player: u64) -> VehicleSeat
     }
 }
 
+/// A weak reference belonging only to the radio manager's update thread.
+/// On foot the address is only a hint for a checked snapshot, never a
+/// dereference. The snapshot must still identify the same vehicle.
+#[derive(Default)]
+pub(crate) struct RadioCar {
+    last: Option<(usize, u32)>,
+    lost_at: Option<std::time::Instant>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum RadioTuning {
+    Local,
+    NoStation,
+    Stock,
+}
+
+#[derive(Debug)]
+pub(crate) enum RadioLocation {
+    Silent,
+    Cabin,
+    Outside { metres: f32, pan: f32 },
+}
+
+impl RadioCar {
+    pub(crate) fn sample(&mut self, tuning: RadioTuning) -> RadioLocation {
+        let base = READ_BASE.load(Ordering::Acquire);
+        if base == 0 || pause_for_cap() || (tuning != RadioTuning::Local && self.last.is_none()) {
+            return RadioLocation::Silent;
+        }
+        // SAFETY: the title's radio update owns this sample on the matched image.
+        unsafe { self.location(base, tuning, std::time::Instant::now()) }
+    }
+
+    unsafe fn location(
+        &mut self,
+        base: usize,
+        tuning: RadioTuning,
+        now: std::time::Instant,
+    ) -> RadioLocation {
+        use RadioLocation::*;
+        // SAFETY: same current player and seat as player_in_vehicle. The
+        // worker receives only volume and pan. All snapshots stay here.
+        unsafe {
+            let player = ((base + LOCAL_PLAYER) as *const u64).read_unaligned();
+            if !ptr_ok(player) || *((player + 0x30) as *const u8) != ENTITY_TYPE_PED {
+                *self = Self::default();
+                return Silent;
+            }
+            let handle = ((player + 0x9c) as *const u32).read_unaligned();
+            let seat = vehicle_ped_is_in(base, player, handle);
+            let car = seat.map(|v| (v as usize, ((v + 0x9c) as *const u32).read_unaligned()));
+            if car.is_some() && tuning == RadioTuning::Local {
+                self.last = car;
+                self.lost_at = None;
+                return Cabin;
+            }
+            // The radio turns off before the exit animation clears the seat.
+            // Retain the source briefly, but silence an actual retune at once.
+            if let Some((address, id)) = self.last {
+                if car.is_some() && (car != self.last || tuning == RadioTuning::Stock) {
+                    *self = Self::default();
+                    return Silent;
+                }
+                if car.is_some() {
+                    // The station disappears about 700 ms before the seat clears.
+                    // Keep the existing stream through this part of the animation.
+                    // A sustained radio-off in the same seat still stops it.
+                    let lost = *self.lost_at.get_or_insert(now);
+                    if now.duration_since(lost) < std::time::Duration::from_millis(1200) {
+                        return Cabin;
+                    }
+                    *self = Self::default();
+                    return Silent;
+                }
+                self.lost_at = None;
+                // Don't assume that the vehicle pool uses the ped pool's
+                // storage stride. Read the type, generation and pose together.
+                let Some(source) = radio_car_position(address, id) else {
+                    *self = Self::default();
+                    return Silent;
+                };
+                let pos = ((player + 0x70) as *const [u8; 16]).read_unaligned();
+                let Some(at) = crate::benchfly::entity_position(&pos) else {
+                    return Silent;
+                };
+                let right = jaxe_gpu::dlssfg::try_presented_views()
+                    .filter(|v| {
+                        now.saturating_duration_since(v[1].1)
+                            < std::time::Duration::from_millis(300)
+                    })
+                    .map(|v| v[1].0.matrix[0])
+                    .unwrap_or_else(|| ((player + 0x40) as *const [f32; 4]).read_unaligned());
+                let [x, y, z] = std::array::from_fn(|i| source[i] - at[i]);
+                let metres = (x * x + y * y + z * z).sqrt();
+                let lateral = (right[0] * x + right[1] * y) / metres.max(1.);
+                let pan = if lateral.is_finite() {
+                    lateral.clamp(-1., 1.)
+                } else {
+                    0.
+                };
+                return Outside { metres, pan };
+            }
+            Silent
+        }
+    }
+}
+
+fn radio_car_position(address: usize, id: u32) -> Option<[f32; 3]> {
+    use crate::benchfly::{entity_position, read_array};
+    let entity = read_array::<0xa0>(address)?;
+    if entity[0x30] != ENTITY_TYPE_VEHICLE || entity[0x9c..] != id.to_le_bytes() {
+        return None;
+    }
+    entity_position(&entity[0x70..0x80])
+}
+
 /// Pure-memory read of the local player's current vehicle seat (`None`, `Driver`,
 /// `AircraftPilot`, or `Passenger`), safe to call from the 8 ms input poll thread
 /// and camera hooks.
@@ -3254,6 +3370,39 @@ mod tests {
 
             assert!(player_in_vehicle(base));
             driver(base);
+
+            // A real exit can drop the station while the player is still seated.
+            use RadioLocation::{Cabin, Outside, Silent};
+            use RadioTuning::{Local, NoStation, Stock};
+            use std::time::{Duration, Instant};
+            let now = Instant::now();
+            let later = now + Duration::from_secs(1);
+            let mut radio = RadioCar::default();
+            assert!(matches!(radio.location(base, Local, now), Cabin));
+            for ms in [0, 488, 689, 729] {
+                assert!(matches!(radio.location(base, NoStation, now + Duration::from_millis(ms)), Cabin));
+            }
+            write_u32(&mut comp47_pool, c47_off + 0x10, 0);
+            write_u32(&mut ped_storage, ped_idx * 0x100 + 0x70, 30f32.to_bits());
+            write_u32(&mut ped_storage, ped_idx * 0x100 + 0x40, 1f32.to_bits());
+            write_u32(&mut veh.0, 0x7c, 1);
+            assert!(matches!(radio.location(base, NoStation, later), Outside { metres: 2., pan: 1. }));
+            write_u32(&mut veh.0, 0x70, 28f32.to_bits());
+            assert!(matches!(radio.location(base, NoStation, later), Outside { metres: 30., .. }));
+            write_u32(&mut veh.0, 0x7c, 0);
+            assert!(matches!(radio.location(base, NoStation, later), Outside { metres: 2., pan: -1. }));
+            write_u32(&mut veh.0, 0x9c, veh_handle ^ 0x0040_0000);
+            assert!(matches!(radio.location(base, NoStation, later), Silent));
+            write_u32(&mut veh.0, 0x9c, veh_handle);
+            assert!(matches!(radio.location(base, Local, later), Silent));
+            write_u32(&mut comp47_pool, c47_off + 0x10, PED_IN_VEHICLE_BIT);
+            assert!(matches!(radio.location(base, Local, later), Cabin));
+            assert!(matches!(radio.location(base, Stock, later), Silent));
+            assert!(radio.last.is_none());
+            assert!(matches!(radio.location(base, Local, later), Cabin));
+            assert!(matches!(radio.location(base, NoStation, later), Cabin));
+            assert!(matches!(radio.location(base, NoStation, later + Duration::from_millis(1200)), Silent));
+            assert!(radio.last.is_none());
 
             // 2b. Wire `CVehicleModelInfo`: ground/water/rail types keep `Driver`; Plane(1)/Heli(5)/Blimp(6) -> `AircraftPilot`.
             write_u64(&mut veh.0, 0x20, model_info_ptr);

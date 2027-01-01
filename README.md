@@ -381,6 +381,26 @@ Close the game and compiler. **Tools → Repair Pipelines** checks the lengths a
 
 </details>
 
+## Self Radio
+
+Open **Self Radio** in the Windows launcher, drop local audio files or album folders onto the page, or click **Add files**. The launcher copies tracks into Music in the background, keeps the originals, skips existing paths and refreshes the playlist. To play a local folder **without copying its tracks**, drop a Windows folder shortcut onto the page or put the shortcut directly inside Music and rescan. The player reads the stored folder path only. It skips nested shortcuts, broken links, network folders, drive roots and junctions. Remove the shortcut to unlink the folder. Albums and subfolders all play on one station. Use **Open Music folder** and **Rescan** for manual changes. Press **Ctrl + F** to search by artist, title, filename, folder or format. Filenames appear first. A background pass reads MP3 and MP2 artist and title tags, including Japanese, Korean and Chinese Unicode ID3v2 text. Missing or unreadable tags fall back to the filename. Filtering only changes the list you see.
+
+Turn on **Enable Self Radio**, disable other radio add-ons and start single-player. In a vehicle, choose the white **SELF RADIO** lettering with a yellow lightning bolt on the radio wheel. Self Radio supplies the wheel’s separate artist and song lines. For Japanese, Korean, Chinese and Cyrillic text, it draws the affected lines using Windows fonts. Install the corresponding Windows language fonts if glyphs are missing. When you get out, the sound follows that car, softens and pans as you move around it, and fades with distance. Beyond 25 metres playback pauses until you return. Switching to a stock station mutes Self Radio. Restart the game after adding or removing tracks. Turn the switch off and restart to restore the stock wheel.
+
+The launcher lists local files by extension. The player skips unreadable files and unsupported codecs. Use mono or stereo audio at 8–192 kHz.
+
+- MP3, MP2, FLAC, Ogg Vorbis (`.ogg` or `.oga`), PCM WAV and AIFF
+- AAC-LC (ADTS) and unprotected M4A with AAC-LC or Apple Lossless
+
+| While tuned to Self Radio | Shortcut |
+| --- | --- |
+| Previous or next track | Alt + Page Up or Page Down |
+| Pause or resume | Alt + Home |
+| Toggle shuffle | Alt + End |
+| Adjust volume | Alt + Up or Down |
+
+Playback uses the default Windows multimedia output, independently of the game's mixer, spatial effects and music slider. The starting volume is 35%. Advanced switches accept JAXE_RADIO_VOLUME from 0 to 100 and JAXE_LOCAL_RADIO=1. The Music folder sits beside bin. Track names can appear in recordings. Self Radio works offline without VISE. **Get Custom Radio** in Tools installs a separate community plug-in.
+
 ## Mods and multiplayer
 
 [Gameplay script fixes](docs/script-fixes.md) run automatically in single-player. Multiplayer and co-op disable them. To turn them off yourself, enter `JAXE_SCRIPT_FIXES=0` in **System → Diagnostics → Advanced switches** and restart. Turning them off won’t undo saved progress. Use a [copy of your save](#saves-and-backups) if you want to compare.
@@ -772,6 +792,7 @@ The [gameplay script fixes](docs/script-fixes.md) adapt script corrections and t
 Jaxe is a modified version of GPL-3.0 code distributed under the [GNU GPL v3.0 or later](LICENSE). Third-party components retain their own licences, including Intel XeSS, AMD FidelityFX, OptiScaler and the mod menus.
 
 - **NVIDIA mesh shader warmup** draws on [VODKA](https://git.vodka.build/skuza/vodka/releases/tag/v0.9.0). `skuza-oss` added [memory checks before preloading](https://git.vodka.build/skuza/vodka/commit/7240810e0fadaf8247d2bd959f243448bcc8fce9) and `skuzadev` [delayed optional work while keeping requested jobs eligible](https://git.vodka.build/skuza/vodka/commit/0585b4086b34ce767e0e2e16274ddab240ceba9a). Jaxe uses its own [512 MiB per compile estimate](crates/jaxe-gpu/src/pipeline/compile.rs) to decide when to wait for the first draw.
+- **Local radio** uses [Symphonia](https://crates.io/crates/symphonia/0.6.1) under [MPL 2.0](https://www.mozilla.org/MPL/2.0/). The [GTA6-FM](https://github.com/mastersword64/GTA6-FM) and [Custom Radio](https://github.com/kunaiss/GTA-6-Custom-Radio-Station) projects documented the wheel layout. Jaxe uses its own implementation.
 - **Texture streaming** uses Sergey Aksenov’s [fast-bcpack](https://github.com/SergeAx/fast-bcpack), based on Ahmet Dedeler’s [bcpack-rs](https://github.com/Ahmet-Dedeler/bcpack-rs). See the [decoder notices](release/fast-bcpack-notices.md).
 - **Ultrawide support** integrates [VI-Ultrawide by PicaroDL](crates/jaxe-ultrawide/README.md) under the MIT licence.
 - **PS5 Pro graphics** use the preset selector identified by Hufflez and documented in [PengVIn](https://git.gtahub.st/Panzanella/PengVIn/src/commit/709744f53c56551fbba6647fec31e7b763bd25b0/crates/pengvin-game/src/console_preset.rs) and [VIne-xmem](https://git.gtahub.st/Wellearned/VIne-xmem/src/commit/75244757e6ed9692b555bcf55261f839f03e1c36/crates/victory-loader/src/console_preset.rs).

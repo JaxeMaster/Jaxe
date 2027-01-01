@@ -559,6 +559,28 @@ sw.JAXE_CABLE_BARRIER|En RX 7900 XT/XTX, el perfil usa full8 para l\u00edneas de
 sw.JAXE_OWNED_SLAB|Desactiva colocar copias propiedad de la GPU en heaps compartidos para evitar bloqueos de la GPU al cargar el mundo en tarjetas AMD RX 7000 (RDNA 3).
 sw.JAXE_D3D12_DRED|Datos de cierres: registra detalles de los cierres de la GPU. Cuesta fps (alrededor de un 13 % medido en otro lugar); \u00fasalo solo para captar un cierre.
 sw.JAXE_PERF_OVERLAY|Panel de rendimiento F1 activado al inicio.
+nav.Self Radio|Self Radio
+page.Self Radio.title|Self Radio
+page.Self Radio.sub|Suelta archivos o carpetas para copiarlos. Usa un acceso directo a una carpeta para escuchar sin copiar.
+radio.add|A\u00f1adir archivos
+radio.copy|Copiando pistas...
+radio.done|Se a\u00f1adieron {0}. Se omitieron {1}.
+sec.Playback|Reproducci\u00f3n
+lbl.LocalRadio|Activar Self Radio
+help.LocalRadio|Reproduce tu m\u00fasica en el modo individual. No requiere VISE. Desactiva otros complementos de radio. Reinicia el juego tras a\u00f1adir archivos.
+radio.open|Abrir Music
+radio.search|Buscar artistas, temas, carpetas o formatos
+radio.refresh|Actualizar
+radio.track|Tema
+radio.folder|Carpeta
+radio.format|Formato
+radio.busy|Leyendo Music...
+radio.error|No se pudo leer Music. Vuelve a intentarlo.
+radio.empty|A\u00f1ade archivos a Music y actualiza la lista.
+radio.none|Ning\u00fan tema coincide.
+radio.keys|Alt + Re P\u00e1g / Av P\u00e1g cambia de tema. Alt + Inicio pausa la m\u00fasica.
+sw.JAXE_LOCAL_RADIO|Una emisora para Music y sus subcarpetas. Reproduce tu m\u00fasica en el modo individual. No requiere VISE. Desactiva otros complementos de radio. Reinicia el juego tras a\u00f1adir archivos.
+sw.JAXE_RADIO_VOLUME|Volumen inicial de la radio local (0-100). Usa Alt + Arriba o Abajo para cambiarlo al jugar.
 sw.JAXE_NO_MODS|1 no carga ning\u00fan mod de la carpeta mods.
 sw.JAXE_OWNED_ADDONS|0 = edici\u00f3n Standard: sin contenido de la mejora Ultimate ni del paquete adicional.
 sw.JAXE_VIGNETTE|Devuelve los bordes oscurecidos de la pantalla del juego (desactivados por defecto).

@@ -577,6 +577,28 @@ sw.JAXE_CABLE_BARRIER|RX 7900 XT/XTX profili, kablolar\u0131 tam kal\u0131nl\u01
 sw.JAXE_OWNED_SLAB|AMD RX 7000 (RDNA 3) kartlarda d\u00fcnya y\u00fcklenirken GPU tak\u0131lmalar\u0131n\u0131 \u00f6nlemek i\u00e7in GPU'ya ait kopyalar\u0131n payla\u015f\u0131ml\u0131 heap'lere yerle\u015ftirilmesini kapat\u0131r.
 sw.JAXE_D3D12_DRED|\u00c7\u00f6kme verisi: GPU \u00e7\u00f6kme ayr\u0131nt\u0131lar\u0131n\u0131 kaydeder. Kare h\u0131z\u0131na mal olur (ba\u015fka yerde \u00f6l\u00e7\u00fclen yakla\u015f\u0131k 13 %); yaln\u0131zca bir \u00e7\u00f6kmeyi yakalamak i\u00e7in kullan.
 sw.JAXE_PERF_OVERLAY|Ba\u015flang\u0131\u00e7ta F1 performans paneli a\u00e7\u0131k.
+nav.Self Radio|Self Radio
+page.Self Radio.title|Self Radio
+page.Self Radio.sub|Kopyalamak i\u00e7in dosya veya klas\u00f6r b\u0131rak\u0131n. Kopyalamadan \u00e7almak i\u00e7in klas\u00f6r k\u0131sayolu b\u0131rak\u0131n.
+radio.add|Dosya ekle
+radio.copy|Par\u00e7alar kopyalan\u0131yor...
+radio.done|{0} eklendi. {1} atland\u0131.
+sec.Playback|\u00c7alma
+lbl.LocalRadio|Self Radio etkinle\u015ftir
+help.LocalRadio|Tek oyunculu modda kendi m\u00fczi\u011fini dinle. VISE gerekmez. Di\u011fer radyo eklentilerini kapat. Par\u00e7a ekleyince oyunu yeniden ba\u015flat.
+radio.open|Music klas\u00f6r\u00fcn\u00fc a\u00e7
+radio.search|Sanat\u00e7\u0131, par\u00e7a, klas\u00f6r veya bi\u00e7im ara
+radio.refresh|Yeniden tara
+radio.track|Par\u00e7a
+radio.folder|Klas\u00f6r
+radio.format|Bi\u00e7im
+radio.busy|Music okunuyor...
+radio.error|Music okunamad\u0131. Tekrar dene.
+radio.empty|Music klas\u00f6r\u00fcne par\u00e7a ekleyip yeniden tara.
+radio.none|E\u015fle\u015fen par\u00e7a yok.
+radio.keys|Alt + Page Up / Page Down par\u00e7a de\u011fi\u015ftirir. Alt + Home duraklat\u0131r.
+sw.JAXE_LOCAL_RADIO|Music ve alt klas\u00f6rlerindeki par\u00e7alar tek istasyonda. Tek oyunculu modda kendi m\u00fczi\u011fini dinle. VISE gerekmez. Di\u011fer radyo eklentilerini kapat. Par\u00e7a ekleyince oyunu yeniden ba\u015flat.
+sw.JAXE_RADIO_VOLUME|Yerel radyonun ba\u015flang\u0131\u00e7 ses d\u00fczeyi (0-100). Oyun s\u0131ras\u0131nda Alt + Yukar\u0131 veya A\u015fa\u011f\u0131 ile de\u011fi\u015ftirin.
 sw.JAXE_NO_MODS|1 mods klas\u00f6r\u00fcnden hi\u00e7 mod y\u00fcklemez.
 sw.JAXE_OWNED_ADDONS|0 = Standart s\u00fcr\u00fcm: Ultimate y\u00fckseltmesi veya eklenti paketi i\u00e7eri\u011fi yok.
 sw.JAXE_VIGNETTE|Oyunun kararan ekran kenarlar\u0131n\u0131 geri getirir (varsay\u0131lan olarak kapal\u0131).

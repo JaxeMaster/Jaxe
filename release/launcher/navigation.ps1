@@ -165,6 +165,7 @@ function Select-Page($i) {
     Start-NavTextFx $target.NavText
     $uiScroll.ScrollToTop()
     Start-PageAnim $target.Panel
+    if ($target.Key -eq 'Self Radio' -and !$script:radioLoaded) { Start-RadioScan }
     if ($target.Key -eq 'Fixes') { Update-FixRows }
     if ($target.Key -eq 'Neural') {
         Update-AmdNrStatusCard

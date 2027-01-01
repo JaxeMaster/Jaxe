@@ -592,7 +592,7 @@ $Defaults = [ordered]@{
     GameDir = ''; GraphicsDriver = 'DX12 (Default)'; ProfileRules = 'Classic'; Profile = 'Auto'; GenericProfile = 'Off'; LegacyGpu = 'Auto'
     SupportPack = 'Auto'; PackStorage = 'Off'; PackTextures = 'Off'; PackRam = 'Off'; PackApu = 'Off'; PackDsp = 'Off'
     Console = 'Profile'; Resolution = 'Profile'; Upscaler = 'Profile'; UpscaleQuality = 'Profile'; Taa = 'Default'
-    FrameRate = 'Profile'; FrameGen = 'Off'; AntiLag = 'On'; CrashFix = 'Auto'; MeshGuard = 'Profile'; Compile = 'Smooth'; ModMenu = 'Off'; Window = 'Borderless'
+    FrameRate = 'Profile'; FrameGen = 'Off'; AntiLag = 'On'; CrashFix = 'Auto'; MeshGuard = 'Profile'; Compile = 'Smooth'; LocalRadio = 'Off'; ModMenu = 'Off'; Window = 'Borderless'
     D_full_size_glass = 'Profile'; D_full_size_water = 'Profile'; D_screen_lighting = 'Profile'
     D_texture_detail = 'Profile'; D_texture_streaming_quality = 'Profile'; D_lod_scale = 'Profile'; D_grass_lod = 'Profile'; D_small_cull_threshold = 'Profile'; DrawDistance = '100%'; CrowdDensity = '100%'; TrafficDensity = '100%'; D_directional_shadow_quality = 'Profile'; D_reflection_quality = 'Profile'; D_global_illumination_quality = 'Profile'; D_volumetrics_quality = 'Profile'; D_particle_quality = 'Profile'; D_hair_gpu_memory_budget = 'Profile'; D_rt_directional_shadows = 'Profile'; D_rt_dynamic_shadows = 'Profile'; D_motion_blur = 'Profile'; D_upscaler_sharpening = 'Profile'; D_lens_flare_intensity = 'Profile'; D_exposure = 'Profile'
     CrashReports = 'Ask'; Anisotropy = 'Game'; HdrPaperWhite = '200'; BackgroundFps = '15'; PauseFps = '60'; LoadingFps = '60'; FsrFgPacing = 'Auto'; VSync = 'Off'; FixOwnOpti = 'On'; TesterKey = ''; CheckUpdatesOnPlay = 'Off'; AutoHideHelp = 'Off'; ShowUltraPill = 'Off'; Controls = 'Auto'; Overlay = 'Off'; OverlayCorner = 'Top left'; Intro = 'Skip'; Ultrawide = 'Off'; Prompts = 'Auto'; FirstPerson = 'Off'; Hdr = 'Auto'; FsrVersion = 'Auto'; RayTracing = 'Profile'; CrashData = 'Off'; Extra = ''; Shortcut = ''; CacheDir = ''; SmoothOnce = ''; Theme = 'Red'; Language = 'English'; UiScale = 'Auto'; CrashSeen = ''; StreamBudget = 'Auto'; Vignette = 'Off'; CompileThreads = 'Auto'; WaveWidth = 'Auto'; Multiplayer = 'Off'; AddProne = 'Off'; AddHustling = 'Off'; AddGarage = 'Off'; AddEmotes = 'Off'; AddContractor = 'Off'; AddProtagonist = 'Off'; AddLeonida = 'Off'; AddPandaMart = 'Off'; AddViceNet = 'Off'; AddAutoUpdate = 'Off'; DepthOfField = 'Off'; SpeckleFilter = 'Profile'; HeatHaze = 'Off'; WeatherFix = 'On'; RainFix = 'On'; Ultimate = 'On'; Mods = 'On'; ShaderOptSeen = ''; MemoryManagement = 'Auto'; Kerosene = 'Off'; DebugMode = 'Off'; Engine = 'Auto'
@@ -665,6 +665,15 @@ function Initialize-Cache {
         if ($f) { $f.Show() }
     }
 }
+function Get-RadioOverride([string]$extra) {
+    $value = $null
+    foreach ($pair in ($extra -split ';')) {
+        if ($pair.Trim() -match '^JAXE_LOCAL_RADIO=(.*)$') {
+            $value = if ($Matches[1].Trim() -eq '1') { 'On' } else { 'Off' }
+        }
+    }
+    $value
+}
 function Get-UserSwitches([string]$value) {
     (@(($value -split ';') | Where-Object { $_ -and $_ -notmatch '^\s*JAXE_INPUT_SCRIPT=' }) -join ';')
 }
@@ -694,6 +703,11 @@ function Load-Settings {
         $s.LensDefaults = $Defaults.LensDefaults
     }
     if ($s.Contains('Language')) { $s['Language'] = ([string]$s['Language'] -replace '\s*\([^)]+\)$', '') }
+    # Move the draft's advanced switch to the visible choice. Last value wins.
+    if ($radio = Get-RadioOverride $s.Extra) {
+        $s.LocalRadio = $radio
+        $s.Extra = ($s.Extra -split ';' -notmatch '^\s*JAXE_LOCAL_RADIO=') -join ';'
+    }
     # Earlier local builds used On for a manually selected subset. Keep it,
     # including an explicit Off. Profiles without this key inherit Auto.
     if ($s.SupportPack -eq 'On') { $s.SupportPack = 'Custom' }
@@ -752,7 +766,8 @@ function Save-Settings($s) {
         foreach ($line in [IO.File]::ReadLines($script:Ini)) {
             if ($line -match '^Extra=(.*)$') { $disk = $Matches[1] }
         }
-        if ($null -ne $disk -and $disk -cne $script:savedExtra) {
+        # A migrated radio switch can still exist in the original file until the first save.
+        if ($null -ne $disk -and $disk -cne $script:savedExtra -and $disk -cne $script:savedPicks.Extra) {
             $s.Extra = (Get-UserSwitches $disk).Trim()
             $script:xt.Text = $s.Extra
         }
@@ -2327,6 +2342,7 @@ function Get-Launch($hw, $s, [switch]$ForGame, $Menus) {
     if ($s.FirstPerson -eq 'On') { $e.JAXE_FIRST_PERSON = 'on' }
     # The Ultimate edition's upgrade and its add-on pack: owned unless the toggle is Off (saves made with their items need them).
     if ($s.Ultimate -eq 'Off') { $e.JAXE_OWNED_ADDONS = '0' }
+    if ($s.LocalRadio -eq 'On') { $e.JAXE_LOCAL_RADIO = '1' }
     # Mods: every .dll / .asi in mods\ is loaded at the game's start (apps/jaxe mods.rs); Off loads none.
     if ($s.Mods -eq 'Off') { $e.JAXE_NO_MODS = '1' }
     # Dark skins (Red, Santos, Gold) give the game's F1/F10 overlays the dark 'red' look instead of the bright purple
@@ -2561,6 +2577,10 @@ function Get-Launch($hw, $s, [switch]$ForGame, $Menus) {
     $e.Remove('JAXE_COOP')
     # SixM is separate from the engine's co-op guard. Override Extra for multiplayer.
     if ($s.Multiplayer -eq 'On') { $e.JAXE_SCRIPT_FIXES = '0' }
+    if ($s.Multiplayer -eq 'On' -or $s.Contains('_Bench') -or $e.JAXE_DRIVE_BENCH -eq '1' -or $oldEngine) {
+        $e.Remove('JAXE_LOCAL_RADIO')
+    }
+    if ($env:JAXE_LOCAL_RADIO -and !$e.Contains('JAXE_LOCAL_RADIO')) { $e.JAXE_LOCAL_RADIO = '0' }
     # Apply exclusions after Advanced overrides. Keep the standard benchmark comparable.
     if ($oldEngine) { $e.Remove('JAXE_FAST_SIM') }
     elseif ($s.Multiplayer -eq 'On' -or $s._Bench -eq '1') { $e.JAXE_FAST_SIM = '0' }
@@ -8766,7 +8786,7 @@ $i18n['English'] = @{
     'shadow.sun' = 'PS5 Pro with Low RT sun shadows.'
     'shadow.both' = 'PS5 Pro with Medium sun shadows and Low RT sun shadows.'
     'shadow.moving' = 'Test with RT moving shadows off. Moving objects may lose shadows.'
-    'nav.Play' = 'Play'; 'nav.Fixes' = 'Fixes'; 'nav.Graphics' = 'Graphics'; 'nav.Detail' = 'Detail'; 'nav.Neural' = 'Neural Rendering'; 'nav.Frame warp' = 'Frame warp'; 'nav.Frame generation' = 'Frame generation'; 'nav.Controls' = 'Controls'; 'nav.Mods' = 'Mods'; 'nav.System' = 'System'; 'nav.Tools' = 'Tools'; 'nav.Changelog' = 'Changelog'
+    'nav.Play' = 'Play'; 'nav.Fixes' = 'Fixes'; 'nav.Graphics' = 'Graphics'; 'nav.Detail' = 'Detail'; 'nav.Neural' = 'Neural Rendering'; 'nav.Frame warp' = 'Frame warp'; 'nav.Frame generation' = 'Frame generation'; 'nav.Controls' = 'Controls'; 'nav.Mods' = 'Mods'; 'nav.Self Radio' = 'Self Radio'; 'nav.System' = 'System'; 'nav.Tools' = 'Tools'; 'nav.Changelog' = 'Changelog'
     'btn.play' = 'PLAY - F5'; 'btn.resetTab' = 'Reset tab'; 'btn.controls' = '? Keybinds'; 'btn.switches' = 'Switches'
     'footer.launchWith' = 'LAUNCH WITH'; 'footer.tweak' = 'custom tweak'; 'footer.tweaks' = 'custom tweaks'
     'search.placeholder' = 'Search settings, tools and fixes...'
@@ -8912,6 +8932,7 @@ $help = @{
     ShowUltraPill  = "Off (default): keeps Graphics > Console profile to Profile, Series X, and Series S. On: adds a purely visual ★ Ultra PC pill to Console profile (runs the game's native Series X mode under the hood)."
     Language       = "The language of the launcher's own text: tabs, titles, labels, help and buttons. It changes at once, without restarting. Texts that have no translation yet stay in English."
     UiScale        = "Scales the entire launcher UI (fonts, row heights, sidebar, cards, and buttons) for 1080p, 1440p, or 4K displays. Auto scales smoothly with window width."
+    LocalRadio     = "Play your Music folder as one station in single-player. No VISE required. Disable other radio plug-ins. Restart the game after adding tracks."
     ModMenu        = "VISE mod menu and script extender (third-party, MIT; downloaded once). Insert opens it. Your own Luau mods go in bin\scripts (Tools > Open VISE Scripts Folder). Offline single player only.`nOff: not loaded at all."
     Kerosene       = "The Jaxe menu opens with F12 by default. Requires Mods. You can navigate with a controller after opening it. Upstream shortcuts can differ."
     KeroseneChannel = "Choose who supplies updates. Jaxe managed keeps the version bundled with Jaxe. Latest upstream checks for updates on Play every six hours when enabled. Use Tools to force an update or restore Jaxe managed."
@@ -10508,6 +10529,7 @@ function Show-SwitchesGuide {
         JAXE_DSTORAGE_ZLIB_CAP_MB = '8192'; JAXE_DSTORAGE_CACHE_GB = '256'; JAXE_KEEP_MIN_FREE_MB = '4096'
         JAXE_ANTILAG2 = '0'; JAXE_EVEN_PACING = '0'; JAXE_BORDERLESS_SHORT = '0'; JAXE_NO_TEARING = '0'; JAXE_VSYNC = '0'; JAXE_MNK = '1'
         JAXE_HDR = '0'; JAXE_STREAM_AUTO = '0'; JAXE_FEED_DIRECT = '1'; JAXE_PIPELINE_SMOOTH = '0'; JAXE_LOAD_RESET = '1'
+        JAXE_LOCAL_RADIO = '0'; JAXE_RADIO_VOLUME = '35'
         JAXE_OWNED_SLAB = '0'; JAXE_PERF_OVERLAY = '0'; JAXE_NO_MODS = '0'; JAXE_OWNED_ADDONS = '1'
         JAXE_VIGNETTE = 'off'; JAXE_DOF = 'off'; JAXE_GUARD_MESH_INDIRECT = '0'; JAXE_CABLE_BARRIER = '0'
         JAXE_MESH_GUARD_LITE = '0'; JAXE_MESH_BARRIER = '0'
@@ -10653,6 +10675,8 @@ function Show-SwitchesGuide {
         ,@('JAXE_OWNED_SLAB', '1', 'Disables placing GPU-owned copies into shared heaps to prevent world-load GPU hangs on AMD RX 7000 (RDNA 3) cards.')
         ,@('JAXE_D3D12_DRED', '1', 'Crash data: records GPU crash details. Costs frame rate (about 13 % measured elsewhere); use only to catch a crash.')
         ,@('JAXE_PERF_OVERLAY', '1', 'F1 performance panel on at start.')
+        ,@('JAXE_LOCAL_RADIO', '1', 'Self Radio plays Music and its subfolders as one station in single-player. Restart the game to rescan.')
+        ,@('JAXE_RADIO_VOLUME', '35', 'Initial volume of local radio (0-100). Alt + Up or Down changes it during play.')
         ,@('JAXE_NO_MODS', '1', '1 loads no mods from the mods folder.')
         ,@('JAXE_OWNED_ADDONS', '0', '0 = Standard edition: no Ultimate upgrade or add-on pack content.')
         ,@('JAXE_VIGNETTE', 'on', 'Brings back the game''s darkened screen edges (off by default).')
@@ -11288,6 +11312,13 @@ function Invoke-RowChanged([string]$key) {
         if ($lk -ne (Get-LangKey $s.Language)) { Read-Form; Save-Settings $s; Apply-Language }
         return
     }
+    if ($key -eq 'Extra' -and ($xt.Text -match 'JAXE_LOCAL_RADIO' -or $s.Extra -match 'JAXE_LOCAL_RADIO')) {
+        $override = Get-RadioOverride $xt.Text
+        if ($override -or (Get-RadioOverride $s.Extra)) {
+            $s.LocalRadio = if ($override) { $override } else { 'Off' }
+            Set-Val 'LocalRadio'
+        }
+    }
     if ($key -eq 'Extra' -or $script:uiRows[$key].Kind -eq 'slider') {
         $s[$key] = if ($key -eq 'Extra') { $xt.Text.Trim() } else { $script:uiRows[$key].State }
         if ($script:editTimer) { $script:editTimer.Stop(); $script:editTimer.Start() }
@@ -11300,6 +11331,10 @@ function Invoke-RowChanged([string]$key) {
         try { Set-Val 'AmdNrRuntime' } finally { $script:uiSetting = $false }
     }
     $s[$key] = Get-Val $boxes[$key]
+    if ($key -eq 'LocalRadio') {
+        $s.Extra = ($xt.Text -split ';' -notmatch '^\s*JAXE_LOCAL_RADIO=') -join ';'
+        $xt.Text = $s.Extra
+    }
     if ($s.AdviceDismissed -and $s.AdviceDismissed.Contains("|$key=")) { $s.AdviceDismissed = '' }
     # Keep manual choices consistent with Get-Launch. Only an explicit edit
     # resolves a conflict, so opening a saved profile leaves it untouched.
@@ -12755,6 +12790,8 @@ Add-Choice $sec 'ViceGarage (needs VISE)' 'AddGarage' @('Off', 'On')
 Add-Choice $sec 'ViceNet (needs VISE)' 'AddViceNet' @('Off', 'On')
 Add-Choice $sec 'Update community mods by themselves' 'AddAutoUpdate' @('Off', 'On')
 
+. "$PSScriptRoot\launcher\radio.ps1"
+
 $pSy = New-UiPage 'System' 'Window, overlay, shaders and advanced switches.' 'E713' $true
 $sec = New-UiSection $pSy 'Launcher'
 Add-Choice $sec 'Theme' 'Theme' @($script:uiThemes.Keys) -Swatch
@@ -14046,6 +14083,7 @@ function Update-LensEffectsView {
 function Stop-GlobalSearch($restore) {
     if (-not $script:searchActive) { return }
     $script:searchActive = $false
+    $radioLibrary.Visibility = 'Visible'
     if ($script:pendingRows.Count -and !$script:gameRunning) { $script:rowTimer.Start() }
     $uiSearchHead.Visibility = 'Collapsed'
     foreach ($pg in $script:uiPages) {
@@ -14111,6 +14149,7 @@ function Update-GlobalSearch($query) {
     $q = "$query".Trim()
     if (-not $q) { Stop-GlobalSearch $true; return }
     if (-not $script:searchActive) {
+        $radioLibrary.Visibility = 'Collapsed'
         $script:searchPrev = $script:uiCurPage; $script:searchActive = $true
         $prev = $script:uiSetting; $script:uiSetting = $true
         try { foreach ($pg in $script:uiPages) { $pg.Nav.IsChecked = $false; Res $pg.NavIcon 'Foreground' 'FaintBrush' } } finally { $script:uiSetting = $prev }
@@ -14341,7 +14380,7 @@ function Set-Desc($key) {
 function Test-AutoHideHelp { ([string]$s.AutoHideHelp -eq 'On') }
 function Update-InspectorVisibility {
     $pg = $script:uiPages[$script:uiCurPage]
-    $want = (-not (Test-AutoHideHelp)) -and ($script:searchActive -or ($pg -and $pg.Settings))
+    $want = (-not (Test-AutoHideHelp)) -and ($script:searchActive -or ($pg -and $pg.Settings -and $pg.Key -ne 'Self Radio'))
     $uiInsp.Visibility = $(if ($want) { 'Visible' } else { 'Collapsed' })
     $w = if ($want) { if ($uiBody.ActualWidth -gt 0 -and $uiBody.ActualWidth -lt 980) { 300 } else { 360 } } else { 0 }
     $uiInspCol.Width = ConvertTo-GridLength "$w"
@@ -14779,6 +14818,7 @@ function Apply-Language {
     }
     Update-ProfCardTexts
     Update-SlotButtons
+    if ($script:radioLoaded -or $script:radioScanning) { Update-RadioStatus }
     Update-AmdNrStatusCard
     if ($script:fixRows) { Update-FixRows }
     if ($uiLsCard) { try { Update-LastSession } catch { } }
@@ -14824,6 +14864,7 @@ $script:uiWin.Add_PreviewKeyDown({
     if ($key -eq 'Escape') {
         if ($dropped) { return }
         if ($typing) {
+            if ($fe -eq $radioQuery -and $radioQuery.Text) { $radioQuery.Clear(); $ev.Handled = $true; return }
             if ($fe -eq $uiSearchText -and $uiSearchText.Text.Length -gt 0) { $uiSearchText.Text = '' }
             [void]$script:uiPages[$script:uiCurPage].Nav.Focus()
             $ev.Handled = $true
@@ -14839,7 +14880,10 @@ $script:uiWin.Add_PreviewKeyDown({
         Select-Page $(if ($shift) { ($cur + $cnt - 1) % $cnt } else { ($cur + 1) % $cnt })
         $ev.Handled = $true; return
     }
-    if ($ctrl -and $key -eq 'F') { [void]$uiSearchText.Focus(); $uiSearchText.SelectAll(); $ev.Handled = $true; return }
+    if ($ctrl -and $key -eq 'F') {
+        $searchBox = if (!$script:searchActive -and $script:uiCurPage -eq $radioPage.Index) { $radioQuery } else { $uiSearchText }
+        [void]$searchBox.Focus(); $searchBox.SelectAll(); $ev.Handled = $true; return
+    }
     if ($typing -or $ctrl -or $alt -or $shift -or $dropped) { return }
     if ($key.ToString() -match '^(?:D|NumPad)([1-8])$') {
         $idx = [int]$Matches[1] - 1
@@ -15289,6 +15333,8 @@ if ($uiWp -and $null -ne $uiWp.WinW -and $null -ne $uiWp.WinH -and $null -ne $ui
 }
 $script:uiWin.Add_Closing({
     $script:closing = $true
+    $radioTimer.Stop()
+    $radioStop.Cancel()
     $script:editTimer.Stop()
     $script:rowTimer.Stop()
     $script:searchTimer.Stop()

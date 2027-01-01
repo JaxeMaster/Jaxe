@@ -19,7 +19,7 @@ try {
     $env:LOCALAPPDATA = $fixture
     foreach ($sub in 'logs','mods','bin\scripts','jaxe\cache') { [void][IO.Directory]::CreateDirectory("$fixture\$sub") }
     if ($Mode -eq 'upgrade') {
-        [IO.File]::WriteAllText("$fixture\jaxe.ini", "SmoothOnce=6`nUpscaler=Off`nStreamBudget=4321`nAddSpotify=On`nLanguage=English`nDiscordPresence=Off")
+        [IO.File]::WriteAllText("$fixture\jaxe.ini", "SmoothOnce=6`nUpscaler=Off`nStreamBudget=4321`nAddSpotify=On`nLanguage=English`nDiscordPresence=Off`nExtra=JAXE_LOCAL_RADIO=0;JAXE_LOCAL_RADIO=1;JAXE_RADIO_VOLUME=22")
     } elseif ($Mode -eq 'restart') {
         [IO.File]::Copy($ProfilePath, "$fixture\jaxe.ini")
     }
@@ -43,6 +43,181 @@ try {
     function Show-Msg { throw "Unexpected message $args" }
     function Show-AmdNrDownloadDialog { throw 'Unexpected download dialog' }
 
+    # The lazy radio page must use one background read, and a cached,
+    # virtualized list for every search. Pump the real WPF dispatcher.
+    function Wait-RadioIdle {
+        $limit = [DateTime]::UtcNow.AddSeconds(12)
+        do {
+            $frame = [Windows.Threading.DispatcherFrame]::new()
+            $wake = [Windows.Threading.DispatcherTimer]::new()
+            $wake.Interval = [TimeSpan]::FromMilliseconds(25)
+            $wake.Add_Tick({ $this.Stop(); $frame.Continue = $false })
+            $wake.Start()
+            [Windows.Threading.Dispatcher]::PushFrame($frame)
+            Assert-Ui ([DateTime]::UtcNow -lt $limit) 'Radio worker did not finish'
+        } while ($radioTimer.IsEnabled -or $script:uiReads.ContainsKey('Radio') -or $script:uiReads.ContainsKey('RadioTags') -or $script:radioScanning)
+    }
+    Assert-Ui (!$script:uiReads.ContainsKey('Radio') -and !$script:radioLoaded) 'Scanned before opening Self Radio'
+    Assert-Ui ((Get-PageByKey 'Self Radio') -ne $null) 'Self Radio page missing'
+    Select-Page $radioPage.Index
+    Assert-Ui ($script:uiReads.ContainsKey('Radio') -and !$radioRefresh.IsEnabled) 'Scan must be asynchronous'
+    Wait-RadioIdle
+    Assert-Ui ($script:radioLoaded -and $radioGrid.Items.Count -eq 0 -and !(Test-Path -LiteralPath $radioRoot)) 'Viewing an empty library created files'
+    if ($Mode -eq 'clean') {
+        function Invoke-Item([string]$LiteralPath) { $script:openedMusic = $LiteralPath }
+        $click = [Windows.Controls.Primitives.ButtonBase]::ClickEvent
+        $radioOpen.RaiseEvent([Windows.RoutedEventArgs]::new($click))
+        Assert-Ui ($script:openedMusic -eq "$fixture\Music" -and [IO.Directory]::Exists($radioRoot)) 'Wrong Music directory'
+        $tracks = 'A\Night\one.MP3','B\one.mp3','B\two.FLAC','day.ogg','mix.aac','mix.aif','mix.aiff','mix.m4a','mix.mp2','mix.oga','mix.wav'
+        foreach ($file in $tracks + 'cover.png' + 'remote.url') {
+            $path = Join-Path $radioRoot $file
+            [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($path))
+            [IO.File]::WriteAllText($path, '')
+        }
+        # ID3v2.3 UTF-16LE and v2.4 UTF-8/UTF-16BE. Keep this script ASCII
+        # for Windows PowerShell, including on non-Asian system code pages.
+        $ru = -join [char[]](0x417,0x432,0x451,0x437,0x434,0x44b)
+        $jp = -join [char[]](0x6771,0x4eac,0x306e,0x591c)
+        $kr = -join [char[]](0xc11c,0xc6b8)
+        $cn = -join [char[]](0x542c,0x89c1,0x98ce)
+        $tw = -join [char[]](0x807d,0x898b,0x98a8)
+        function New-TestTag($path, $version, $artist, $title) {
+            $data = [byte[]](@(84,80,69,49,0,0,0,$artist.Length,0,0) + $artist +
+                @(84,73,84,50,0,0,0,$title.Length,0,0) + $title)
+            [IO.File]::WriteAllBytes($path, [byte[]](@(73,68,51,$version,0,0,0,0,0,$data.Length) + $data))
+        }
+        New-TestTag "$radioRoot\A\Night\one.MP3" 3 (@(1,255,254) + [Text.Encoding]::Unicode.GetBytes($jp)) (@(1,255,254) + [Text.Encoding]::Unicode.GetBytes($kr))
+        New-TestTag "$radioRoot\B\one.mp3" 4 (@(3) + [Text.Encoding]::UTF8.GetBytes($cn)) (@(2) + [Text.Encoding]::BigEndianUnicode.GetBytes($tw))
+        $radioRefresh.RaiseEvent([Windows.RoutedEventArgs]::new($click))
+        Start-RadioScan
+        Assert-Ui (!$script:uiReads.Radio.Next) 'A second scan was queued'
+        Wait-RadioIdle
+        Assert-Ui (($radioGrid.Items.Relative -join '|') -ceq ($tracks -join '|')) 'Playlist order or format mismatch'
+        Assert-Ui ($radioGrid.Items[0].Title -ceq "$jp - $kr") 'Japanese artist and Korean title missing'
+        Assert-Ui ($radioGrid.Items[1].Title -ceq "$cn - $tw") 'Chinese artist and title missing'
+        [IO.File]::WriteAllBytes("$radioRoot\B\one.mp3", [byte[]](73,68,51,4,0,0,127,127,127,127))
+        $radioQuery.Text = "$cn $tw one.mp3"
+        Wait-RadioIdle
+        Assert-Ui ($radioGrid.Items.Count -eq 1 -and $radioGrid.Items[0].Number -eq 2) 'Cached Chinese search failed'
+        $radioQuery.Text = "$kr $jp night"
+        Wait-RadioIdle
+        Assert-Ui ($radioGrid.Items.Count -eq 1 -and $radioGrid.Items[0].Number -eq 1) 'Mixed Japanese and Korean search failed'
+        [IO.File]::Delete("$radioRoot\B\two.FLAC")
+        $radioQuery.Text = 'one'
+        Find-RadioTracks
+        $radioQuery.Text = 'mp3'
+        $radioQuery.Text = 'two flac'
+        Wait-RadioIdle
+        Assert-Ui ($radioGrid.Items.Count -eq 1 -and $radioGrid.Items[0].Number -eq 3) 'Stale query or repeat disk scan'
+        $radioQuery.Text = 'night ONE'
+        Wait-RadioIdle
+        Assert-Ui ($radioGrid.Items.Count -eq 1 -and $radioGrid.Items[0].Format -eq 'MP3') 'Folder and title search failed'
+        $radioQuery.Text = 'unmatched'
+        Wait-RadioIdle
+        Assert-Ui ($radioGrid.Items.Count -eq 0) 'No matches'
+        $radioQuery.Clear()
+        Wait-RadioIdle
+        Assert-Ui ($radioGrid.Items.Count -eq $tracks.Count) 'Clearing search lost files'
+        $radioRefresh.RaiseEvent([Windows.RoutedEventArgs]::new($click))
+        Wait-RadioIdle
+        Assert-Ui ($radioGrid.Items.Count -eq ($tracks.Count - 1)) 'Rescan missed removal'
+        Assert-Ui ($radioGrid.Items[1].Title -ceq 'one') 'Invalid ID3 did not fall back to filename'
+        New-TestTag "$radioRoot\B\one.mp3" 4 (@(3) + [Text.Encoding]::UTF8.GetBytes($ru)) (@(3) + [Text.Encoding]::UTF8.GetBytes($jp))
+        $radioRefresh.RaiseEvent([Windows.RoutedEventArgs]::new($click))
+        Wait-RadioIdle
+        $radioQuery.Text = $ru.ToLowerInvariant()
+        Wait-RadioIdle
+        Assert-Ui ($radioGrid.Items.Count -eq 1 -and $radioGrid.Items[0].Title -ceq "$ru - $jp") 'Cyrillic tag or search missing'
+        $radioQuery.Clear()
+        Wait-RadioIdle
+        # Route a real WPF file drop from a child control. Use the same
+        # IDataObject and allowed effects as Explorer, without touching it.
+        $sourceDir = "$fixture\Drop"
+        [void][IO.Directory]::CreateDirectory("$sourceDir\Album\Disc 1")
+        [IO.File]::WriteAllText("$sourceDir\Album\Disc 1\track.FLAC",'lossless')
+        [IO.File]::WriteAllText("$sourceDir\Album\cover.png",'skip')
+        [IO.File]::WriteAllText("$sourceDir\song.mp3",'music')
+        [IO.File]::WriteAllText("$sourceDir\mix.wav",'collision')
+        $data = [Windows.DataObject]::new()
+        $data.SetData([Windows.DataFormats]::FileDrop, [string[]]@("$sourceDir\Album","$sourceDir\song.mp3",
+            "$sourceDir\mix.wav","$radioRoot\A",$fixture))
+        $ctor = [Windows.DragEventArgs].GetConstructors([Reflection.BindingFlags]'Instance,NonPublic,Public')[0]
+        function Send-FileDrop($effects) {
+            $ev = $ctor.Invoke([object[]]@($data, [Windows.DragDropKeyStates]::None, $effects, $radioGrid, [Windows.Point]::new(1,1)))
+            $ev.RoutedEvent = [Windows.DragDrop]::PreviewDropEvent
+            $radioGrid.RaiseEvent($ev)
+            $ev.Effects
+        }
+        Assert-Ui ($radioPage.Panel.AllowDrop -and $radioAdd.IsEnabled) 'Import controls missing'
+        Assert-Ui ((Send-FileDrop ([Windows.DragDropEffects]::Move)) -eq [Windows.DragDropEffects]::None) 'Accepted a move'
+        $radioQuery.Text = 'unmatched'
+        Start-RadioScan
+        Assert-Ui ((Send-FileDrop ([Windows.DragDropEffects]::Copy)) -eq [Windows.DragDropEffects]::Copy) 'Drop refused'
+        Assert-Ui ($script:radioImporting -and !$radioAdd.IsEnabled -and !$radioRefresh.IsEnabled) 'Synchronous or overlapping import'
+        Wait-RadioIdle
+        Assert-Ui ($radioGrid.Items.Count -eq ($tracks.Count + 1) -and $radioAdd.IsEnabled -and !$radioQuery.Text) 'Drop did not refresh'
+        Assert-Ui ([IO.File]::ReadAllText("$radioRoot\Album\Disc 1\track.FLAC") -eq 'lossless') 'Album layout lost'
+        Assert-Ui ([IO.File]::ReadAllText("$radioRoot\song.mp3") -eq 'music' -and [IO.File]::Exists("$sourceDir\song.mp3")) 'Track moved or lost'
+        Assert-Ui (![IO.File]::ReadAllText("$radioRoot\mix.wav") -and ![IO.File]::Exists("$radioRoot\Album\cover.png")) 'Overwrote or copied unrelated files'
+        Start-RadioScan -Files @("$sourceDir\song.mp3")
+        Wait-RadioIdle
+        Assert-Ui ($radioGrid.Items.Count -eq ($tracks.Count + 1) -and !(Get-ChildItem $radioRoot -Recurse -Filter *.part)) 'Duplicate or unfinished copy'
+        # A dropped Windows shortcut indexes the local album in place.
+        $shell = New-Object -ComObject WScript.Shell
+        $linked = "$fixture\External"
+        [void][IO.Directory]::CreateDirectory("$linked\Disc")
+        [IO.File]::WriteAllText("$linked\Disc\song.flac",'external')
+        foreach ($linkPath in "$sourceDir\Library.lnk","$radioRoot\Same.lnk","$linked\Cycle.lnk","$radioRoot\Broken.lnk") {
+            $link = $shell.CreateShortcut($linkPath)
+            $link.TargetPath = if ($linkPath -like '*Broken.lnk') { "$fixture\missing" } else { $linked }
+            $link.Save()
+        }
+        $data.SetData([Windows.DataFormats]::FileDrop, [string[]]@("$sourceDir\Library.lnk"))
+        Assert-Ui ((Send-FileDrop ([Windows.DragDropEffects]::Copy)) -eq [Windows.DragDropEffects]::Copy) 'Shortcut refused'
+        Wait-RadioIdle
+        Assert-Ui ([IO.File]::Exists("$radioRoot\Library.lnk") -and ![IO.Directory]::Exists("$radioRoot\Library")) 'Shortcut copied tracks'
+        Assert-Ui ($radioGrid.Items.Count -eq ($tracks.Count + 2) -and $radioGrid.Items[$radioGrid.Items.Count-1].Relative -eq 'Library\Disc\song.flac') 'Missing or repeated linked album'
+        [IO.File]::WriteAllText("$linked\second.MP3",'added')
+        Start-RadioScan
+        Wait-RadioIdle
+        Assert-Ui ($radioGrid.Items.Count -eq ($tracks.Count + 3)) 'Linked folder rescan missed changes'
+        $surface = $script:uiWin.Content
+        foreach ($height in 900,760,1000) {
+            $surface.Measure([Windows.Size]::new(1250,$height))
+            $surface.Arrange([Windows.Rect]::new(0,0,1250,$height))
+            $surface.UpdateLayout()
+            Assert-Ui ($radioGrid.EnableRowVirtualization -and $radioGrid.Height -ge 150) 'Unbounded playlist'
+            Assert-Ui ($radioGrid.ActualWidth -gt 700 -and $uiInsp.Visibility -eq 'Collapsed') 'Narrow playlist'
+            Assert-Ui ($radioGrid.Height -ge $height - 620 -and $radioPage.Panel.ActualHeight -le $uiScroll.ActualHeight) 'List did not fit window'
+        }
+    }
+    $radioEnv = (Get-Launch $hw $s).Env
+    if ($Mode -in 'upgrade','restart') {
+        Assert-Ui ($boxes.LocalRadio.IsChecked -and $radioEnv.JAXE_LOCAL_RADIO -eq '1' -and $radioEnv.JAXE_RADIO_VOLUME -eq '22') 'Radio lost on restart'
+    } else {
+        Assert-Ui (!$boxes.LocalRadio.IsChecked -and $radioEnv.JAXE_LOCAL_RADIO -ne '1') 'Radio must be opt-in'
+    }
+    if ($Mode -eq 'upgrade') {
+        Assert-Ui ($xt.Text -eq 'JAXE_RADIO_VOLUME=22') 'Conflicting legacy switches left in Extra'
+        $boxes.LocalRadio.IsChecked = $false
+        Read-Form
+        Save-Settings $s
+        Assert-Ui ((Get-Launch $hw (Load-Settings)).Env.JAXE_LOCAL_RADIO -ne '1') 'Migrated switch returned on save'
+    }
+    $boxes.LocalRadio.IsChecked = $true
+    Read-Form
+    Assert-Ui ((Get-Launch $hw $s -ForGame).Env.JAXE_LOCAL_RADIO -eq '1') 'Toggle not delivered to game'
+    $s.Multiplayer = 'On'
+    Assert-Ui ((Get-Launch $hw $s).Env.JAXE_LOCAL_RADIO -ne '1') 'Radio active in multiplayer'
+    $s.Multiplayer = 'Off'
+    $xt.Text = 'JAXE_LOCAL_RADIO=0'
+    Assert-Ui (!$boxes.LocalRadio.IsChecked) 'Advanced off not visible'
+    $xt.Text = 'JAXE_LOCAL_RADIO=1;JAXE_RADIO_VOLUME=22'
+    Assert-Ui ($boxes.LocalRadio.IsChecked) 'Advanced on not visible'
+    $boxes.LocalRadio.IsChecked = $false
+    Read-Form
+    Assert-Ui ((Get-Launch $hw $s).Env.JAXE_LOCAL_RADIO -ne '1' -and $s.Extra -eq 'JAXE_RADIO_VOLUME=22') 'Off did not clear override or changed volume'
+    $xt.Clear()
     if ($Mode -eq 'restart') {
         Assert-Ui ($s.Language -eq $LangTr) 'Saved language lost'
     } else {
@@ -65,7 +240,7 @@ try {
     $s.Engine = 'Newest'
     $s.LensEffects = 'Native'
     Update-LensEffectsView
-    foreach ($key in 'FastSimulation','KeroseneChannel','LensEffects','UploadMode','DiscordPresence','D_full_size_glass','D_full_size_water','Intro','Window','Resolution','CameraFov','ShaderOptimizer','MemoryManagement') {
+    foreach ($key in 'LocalRadio','FastSimulation','KeroseneChannel','LensEffects','UploadMode','DiscordPresence','D_full_size_glass','D_full_size_water','Intro','Window','Resolution','CameraFov','ShaderOptimizer','MemoryManagement') {
         $row = $script:uiRows[$key]
         Select-Page $row.Page.Index
         Assert-Ui ($row.Label.Text -eq $dict["lbl.$key"]) "Wrong label for $key"
@@ -178,6 +353,9 @@ try {
         $win.Close()
     }
     if ($Mode -eq 'upgrade') {
+        $boxes.LocalRadio.IsChecked = $true
+        $xt.Text = 'JAXE_RADIO_VOLUME=22'
+        $s.Extra = $xt.Text
         Save-Settings $s
         [IO.File]::Copy($Ini, $ProfilePath, $true)
     }
@@ -200,6 +378,15 @@ try {
             "$($bindings.LightLT) + $($bindings.LTLess) / $($bindings.LTMore)", $bindings.FullRT, 'F10'
         foreach ($lang in @('English') + @($LangShow.Keys | Where-Object { $_ -ne 'English' })) {
             $s.Language = $lang
+            if ($lang -ne 'English') {
+                foreach ($key in 'nav.Self Radio','page.Self Radio.title','page.Self Radio.sub','lbl.LocalRadio','help.LocalRadio','sec.Playback',
+                    'radio.add','radio.copy','radio.done','radio.open','radio.refresh','radio.track','radio.folder','radio.format','radio.search','radio.keys','radio.empty','radio.none','radio.busy','radio.error') {
+                    Assert-Ui ((TL $key '') -ne '') "Missing $key in $lang"
+                }
+                foreach ($key in 'JAXE_LOCAL_RADIO','JAXE_RADIO_VOLUME') {
+                    Assert-Ui ((TL "sw.$key" '') -ne '') "Missing $key in $lang"
+                }
+            }
             Show-ControlsGuide
             $text = @(Get-GuideText $script:capturedDialog.Body)
             $script:capturedDialog.Win.Close()

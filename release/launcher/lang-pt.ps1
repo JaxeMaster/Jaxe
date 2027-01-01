@@ -558,6 +558,28 @@ sw.JAXE_CABLE_BARRIER|Na RX 7900 XT/XTX, o perfil usa full8 para cabos com espes
 sw.JAXE_OWNED_SLAB|Desativa colocar c\u00f3pias pertencentes \u00e0 GPU em heaps compartilhados, para evitar travamentos da GPU ao carregar o mundo em placas AMD RX 7000 (RDNA 3).
 sw.JAXE_D3D12_DRED|Dados de falhas: registra detalhes das falhas da GPU. Custa FPS (cerca de 13 % medido em outro lugar); use s\u00f3 para capturar uma falha.
 sw.JAXE_PERF_OVERLAY|Painel de desempenho F1 ligado ao iniciar.
+nav.Self Radio|Self Radio
+page.Self Radio.title|Self Radio
+page.Self Radio.sub|Solte arquivos ou pastas para copiar. Use um atalho de pasta para ouvir sem copiar.
+radio.add|Adicionar arquivos
+radio.copy|Copiando faixas...
+radio.done|{0} adi\u00e7\u00f5es. {1} itens ignorados.
+sec.Playback|Reprodu\u00e7\u00e3o
+lbl.LocalRadio|Ativar Self Radio
+help.LocalRadio|Ou\u00e7a sua m\u00fasica no modo solo. Dispensa VISE. Desative outros plugins de r\u00e1dio. Reinicie o jogo ap\u00f3s adicionar faixas.
+radio.open|Abrir Music
+radio.search|Buscar artistas, faixas, pastas ou formatos
+radio.refresh|Atualizar
+radio.track|Faixa
+radio.folder|Pasta
+radio.format|Formato
+radio.busy|Lendo Music...
+radio.error|N\u00e3o foi poss\u00edvel ler Music. Tente novamente.
+radio.empty|Adicione faixas em Music e atualize a lista.
+radio.none|Nenhuma faixa encontrada.
+radio.keys|Alt + Page Up / Page Down muda de faixa. Alt + Home pausa.
+sw.JAXE_LOCAL_RADIO|Uma esta\u00e7\u00e3o para Music e suas subpastas. Ou\u00e7a sua m\u00fasica no modo solo. Dispensa VISE. Desative outros plugins de r\u00e1dio. Reinicie o jogo ap\u00f3s adicionar faixas.
+sw.JAXE_RADIO_VOLUME|Volume inicial da r\u00e1dio local (0-100). Ajuste com Alt + Cima ou Baixo durante o jogo.
 sw.JAXE_NO_MODS|1 n\u00e3o carrega nenhum mod da pasta mods.
 sw.JAXE_OWNED_ADDONS|0 = edi\u00e7\u00e3o Standard: sem conte\u00fado do upgrade Ultimate nem do pacote adicional.
 sw.JAXE_VIGNETTE|Traz de volta as bordas escurecidas da tela do jogo (desligadas por padr\u00e3o).

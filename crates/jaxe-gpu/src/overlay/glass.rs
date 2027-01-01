@@ -145,7 +145,7 @@ float4 glass(float4 at : SV_Position) : SV_Target {
     int2 local = int2(at.xy) - int2(origin);
     float4 frame = behind.Load(int3(local, 0));
     float4 mark = panel.Load(int3(local, 0));
-    float g = cover(float2(local) + 0.5);
+    float g = radius > 0.0 ? cover(float2(local) + 0.5) : 0.0;
     if (g <= 0.0 && mark.a <= 0.0) return frame;
     float2 uv = (float2(local) + 0.5) / (float2(small) * float(factor));
     float3 blurred = source.SampleLevel(linear_clamp, uv, 0).rgb;

@@ -23,6 +23,7 @@ mod glass;
 mod pcie;
 pub(crate) use pcie::interface_node;
 pub mod perf;
+pub mod radio;
 mod sensors;
 mod temperature;
 pub(crate) mod threads;
@@ -152,13 +153,15 @@ pub struct Panel {
 /// of the output (the menu's, [`show`]), its top left corner
 /// ([`show_in_corner`]) and the middle of its top ([`show_at_top`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(usize)]
 enum Place {
     Middle = 0,
     Corner = 1,
     Top = 2,
+    Radio = 3 + perf::ITEMS.len(),
 }
 
-const PLACES: [Place; 3] = [Place::Middle, Place::Corner, Place::Top];
+const PLACES: [Place; 4] = [Place::Radio, Place::Middle, Place::Corner, Place::Top];
 
 /// A place's panel: whether it shows, and the panel with its number (one
 /// more at each show, over all places).
@@ -167,7 +170,7 @@ struct Slot {
     panel: Mutex<Option<(u64, Panel)>>,
 }
 
-const SLOT_COUNT: usize = 3 + perf::ITEMS.len();
+const SLOT_COUNT: usize = Place::Radio as usize + 1;
 static SLOTS: [Slot; SLOT_COUNT] = [const {
     Slot {
         shown: AtomicBool::new(false),
@@ -298,6 +301,21 @@ pub(crate) fn notice(text: &str) -> u64 {
     show_at_top_numbered(notice_panel(text))
 }
 
+/// Dropping the owner clears its notice, leaving any newer panel intact.
+pub struct Notice(u64);
+
+impl Notice {
+    pub fn show(text: &str) -> Self {
+        Self(notice(text))
+    }
+}
+
+impl Drop for Notice {
+    fn drop(&mut self) {
+        hide_top_if(self.0);
+    }
+}
+
 fn notice_panel(text: &str) -> Panel {
     Panel {
         columns: jaxe_core::i18n::display_width(text) as u16,
@@ -324,6 +342,25 @@ pub fn flash(text: &str) {
         .is_err()
     {
         hide_top_if(id);
+    }
+}
+
+#[cfg(windows)]
+#[test]
+#[ignore = "requires installed Japanese, Korean and Chinese Windows fonts"]
+fn unicode_notice_has_distinct_glyphs_in_both_overlay_styles() {
+    for (a, b) in [('あ', 'い'), ('한', '글'), ('中', '文'), ('聽', '風')] {
+        let panel = notice_panel(&format!("{a}{b}"));
+        assert_eq!(panel.columns, 4);
+        let mask = |c| font::rasterize_unicode(c, 36, 32, false).unwrap();
+        let line = |c: char| font::line(&c.to_string(), 32, false).unwrap();
+        for (left, right) in [
+            (mask(a), mask(b)),
+            (line(a).cover.clone(), line(b).cover.clone()),
+        ] {
+            assert!(left.iter().any(|&v| v != 0) && right.iter().any(|&v| v != 0));
+            assert!(left != right, "missing distinct glyphs for {a} and {b}");
+        }
     }
 }
 
@@ -376,12 +413,16 @@ static TOP_PANEL_TEST: Mutex<()> = Mutex::new(());
 #[test]
 fn latest_flash_replaces_the_previous_notice_and_expires() {
     let _top = TOP_PANEL_TEST.lock().unwrap_or_else(|e| e.into_inner());
-    let old = notice("Screenshot saved");
+    let top = &SLOTS[Place::Top as usize];
+    let local = Notice::show("Local station");
+    assert!(top.shown.load(Ordering::Acquire));
+    drop(local);
+    assert!(!top.shown.load(Ordering::Acquire));
+    let old = Notice::show("Screenshot saved");
     let label = jaxe_core::i18n::text("menu.camera.auto");
     let start = std::time::Instant::now();
     flash(label);
-    hide_top_if(old);
-    let top = &SLOTS[Place::Top as usize];
+    drop(old);
     assert!(top.shown.load(Ordering::Acquire));
     {
         let held = top.panel.lock().unwrap();
@@ -1549,7 +1590,7 @@ pub(crate) unsafe fn encode(picture: &Picture, texel: Texel, to: *mut u8, pitch:
 
 fn clear_parts(keep: u32) {
     let _changing = CHANGING.lock().unwrap_or_else(|e| e.into_inner());
-    for (i, slot) in SLOTS[3..].iter().enumerate() {
+    for (i, slot) in SLOTS[3..Place::Radio as usize].iter().enumerate() {
         if keep & perf::ITEMS[i].1 == 0 {
             slot.shown.store(false, Ordering::Release)
         }
@@ -1598,6 +1639,7 @@ fn picture(
             ready = Some((b.number, picture, look));
         }
     }
+    let draw = if index == Place::Radio as usize { radio::raster } else { raster };
     let done = std::sync::Arc::new(Mutex::new(None));
     let out = done.clone();
     let job = std::sync::Arc::new(panel);
@@ -1605,12 +1647,12 @@ fn picture(
     let started = std::thread::Builder::new()
         .name("jaxe overlay draw".into())
         .spawn(move || {
-            let picture = raster(&drawing, look);
+            let picture = draw(&drawing, look);
             *out.lock().unwrap_or_else(|e| e.into_inner()) = Some(picture);
         });
     if started.is_err() {
         *baking = None;
-        return Some((number, raster(&job, look), look));
+        return Some((number, draw(&job, look), look));
     }
     *baking = Some(Baking { number, look, done });
     ready
@@ -1961,7 +2003,7 @@ mod copy {
             })
             .flatten()
             .collect();
-        for (i, slot) in SLOTS[3..].iter().enumerate() {
+        for (i, slot) in SLOTS[3..Place::Radio as usize].iter().enumerate() {
             if slot.shown.load(std::sync::atomic::Ordering::Acquire)
                 && let Some(layout) = super::perf::placement(i)
                 && let Some(kept) = record_one(
@@ -2031,6 +2073,11 @@ mod copy {
                 super::MENU_OUTPUT.store((u64::from(width) << 32) | u64::from(height), std::sync::atomic::Ordering::Relaxed);
                 menu_look(panel, width, height)
             }
+            Place::Radio => {
+                let mut look = Look::corner(height as f32 / 1440.);
+                look.bare = !glass_ok;
+                Some(look)
+            }
             Place::Corner | Place::Top => {
                 let scale = corner_scale(height) * layout.map_or(1.0, |p| p[2] as f32 / 100.0);
                 let look = if place == Place::Corner {
@@ -2086,7 +2133,8 @@ mod copy {
                 unsafe { encode(&picture, texel, data, pitch as usize) };
             }
             d.glass = picture.glass;
-            d.scale = look.scale;
+            // Zero radius blends only the lettering over the native wheel.
+            d.scale = if place == Place::Radio { 0. } else { look.scale };
             d.buffer = Some((resource, footprint));
             d.number = number;
             d.inset = if place == Place::Middle {
@@ -2117,6 +2165,12 @@ mod copy {
         // A preparation fills the cache only. On the recording thread
         // picture() rechecks the generation and handles a changed panel.
         let list = list?;
+        if place == Place::Radio {
+            let slot = SLOTS[index].panel.lock().unwrap_or_else(|e| e.into_inner());
+            if !slot.as_ref().is_some_and(|(n, _)| *n == d.number) {
+                return None; // Never show the previous track while the new one rasterizes.
+            }
+        }
         let (buffer, footprint) = d.buffer.as_ref()?;
         let f = footprint.Footprint;
         let inset = d.inset;
@@ -2131,6 +2185,7 @@ mod copy {
             }
             Place::Corner => super::corner_at(super::perf_corner(), [width, height], [f.Width, f.Height], inset),
             Place::Top => ((width - f.Width) / 2, inset),
+            Place::Radio => super::radio::position(width, height, f.Width, f.Height)?,
         };
         if d.glass {
             let drawn = glass::record(

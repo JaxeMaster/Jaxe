@@ -163,6 +163,7 @@ extern "system" fn open_file(_: Factory, path: *const u16, iid: *const Guid, out
     let file = Instance::create(
         Object::new("dstorage file", &FILE_VTABLE),
         File {
+            radio_ui: crate::radio::logos::matches(&name, &file),
             file,
             id,
             readers: OnceLock::new(),
@@ -322,6 +323,7 @@ static FACTORY_VTABLE: Methods<16> = Methods([
 // Files.
 
 struct File {
+    radio_ui: bool,
     file: std::fs::File,
     /// What the decoded-result store knows it by (`None`: its size and
     /// time could not be read; nothing of it is stored).
@@ -2212,6 +2214,9 @@ fn read_from(request: &Request, out: &mut [u8]) -> Result<(), HRESULT> {
     // SAFETY: a file object we created; `QueuedRequest` holds a reference on
     // it until the request finishes.
     let archive = &unsafe { &*request.source.cast::<Instance<File>>() }.state;
+    if archive.radio_ui && crate::radio::logos::read(request.offset, out) {
+        return Ok(());
+    }
     let file = archive.reader(READER_SLOT.get());
     read_exact_with(
         out,
@@ -2404,6 +2409,7 @@ mod queue_tests {
     #[test]
     fn archive_readers_reuse_independent_handles_and_fall_back_to_original() {
         let archive = File {
+            radio_ui: false,
             file: std::fs::File::open(std::env::current_exe().unwrap()).unwrap(),
             id: None,
             readers: OnceLock::from(vec![OnceLock::new(), OnceLock::from(None)].into_boxed_slice()),
@@ -2613,6 +2619,7 @@ mod queue_tests {
             let file = Instance::create(
                 Object::new("dstorage file", &FILE_VTABLE),
                 File {
+                    radio_ui: false,
                     file: std::fs::File::open(&path).unwrap(),
                     id: None,
                     readers: OnceLock::new(),

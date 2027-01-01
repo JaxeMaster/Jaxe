@@ -398,6 +398,19 @@ pub fn run(
     // Co-op: its natives found in the title's code and its one hook, after every patch of ours (a native entry of
     // ours it meets is refused cleanly by its prologue check). Off, it returns at once.
     jaxe_coop_shell::title_mapped(image.base(), &hash);
+    let _radio = if !jaxe_coop::on() {
+        // SAFETY: the complete image is mapped and no title thread runs yet.
+        unsafe {
+            jaxe_hle::radio::install(
+                &hash,
+                image.base(),
+                image.info().size_of_image as usize,
+                title_dir,
+            )
+        }
+    } else {
+        None
+    };
     jaxe_gpu::session::boot("title");
     // SAFETY: imports are bound; from here on we run title code.
     let main =

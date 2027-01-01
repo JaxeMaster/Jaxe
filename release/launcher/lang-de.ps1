@@ -558,6 +558,28 @@ sw.JAXE_CABLE_BARRIER|RX 7900 XT/XTX nutzt im Profil full8 f\u00fcr volle Linien
 sw.JAXE_OWNED_SLAB|Verhindert GPU-eigene Kopien in gemeinsamen Heaps, um GPU-H\u00e4nger beim Welt-Laden auf AMD-RX-7000-Karten (RDNA 3) zu vermeiden.
 sw.JAXE_D3D12_DRED|Absturzdaten: zeichnet Details zu GPU-Abst\u00fcrzen auf. Kostet Bildrate (anderswo etwa 13 % gemessen); nur nutzen, um einen Absturz einzufangen.
 sw.JAXE_PERF_OVERLAY|F1-Leistungspanel beim Start an.
+nav.Self Radio|Self Radio
+page.Self Radio.title|Self Radio
+page.Self Radio.sub|Dateien und Ordner werden kopiert. Ordnerverkn\u00fcpfungen spielen Musik direkt ab.
+radio.add|Dateien hinzuf\u00fcgen
+radio.copy|Titel werden kopiert...
+radio.done|{0} hinzugef\u00fcgt. {1} \u00fcbersprungen.
+sec.Playback|Wiedergabe
+lbl.LocalRadio|Self Radio aktivieren
+help.LocalRadio|Spielt eigene Titel im Einzelspieler. Kein VISE erforderlich. Andere Radio-Plug-ins deaktivieren. Nach \u00c4nderungen das Spiel neu starten.
+radio.open|Music \u00f6ffnen
+radio.search|K\u00fcnstler, Titel, Ordner oder Format suchen
+radio.refresh|Neu einlesen
+radio.track|Titel
+radio.folder|Ordner
+radio.format|Format
+radio.busy|Music wird gelesen...
+radio.error|Music konnte nicht gelesen werden. Erneut versuchen.
+radio.empty|Musik in Music ablegen und neu einlesen.
+radio.none|Keine passenden Titel.
+radio.keys|Alt + Bild auf/ab wechselt den Titel. Alt + Pos1 pausiert.
+sw.JAXE_LOCAL_RADIO|Ein Sender f\u00fcr Music und alle Unterordner. Spielt eigene Titel im Einzelspieler. Kein VISE erforderlich. Andere Radio-Plug-ins deaktivieren. Nach \u00c4nderungen das Spiel neu starten.
+sw.JAXE_RADIO_VOLUME|Startlautst\u00e4rke des lokalen Radios (0\u2013100). Im Spiel mit Alt + Pfeil hoch oder runter \u00e4ndern.
 sw.JAXE_NO_MODS|1 l\u00e4dt keine Mods aus dem Ordner mods.
 sw.JAXE_OWNED_ADDONS|0 = Standard Edition: keine Inhalte des Ultimate-Upgrades oder Zusatzpakets.
 sw.JAXE_VIGNETTE|Bringt die abgedunkelten Bildschirmr\u00e4nder des Spiels zur\u00fcck (standardm\u00e4\u00dfig aus).

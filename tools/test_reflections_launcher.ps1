@@ -3,7 +3,7 @@ param([string]$Launcher = "$PSScriptRoot\..\release\jaxe.ps1")
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Windows.Forms
 $ast = [Management.Automation.Language.Parser]::ParseFile((Resolve-Path $Launcher).Path, [ref]$null, [ref]$null)
-$functions = 'Set-LearnedFsrScale','Get-HardwareSupport','Get-Launch','Set-ReflectionSettings','Get-UserSwitches','Load-Settings','Save-Settings','Set-GameSettings',
+$functions = 'Set-LearnedFsrScale','Get-HardwareSupport','Get-Launch','Set-ReflectionSettings','Get-RadioOverride','Get-UserSwitches','Load-Settings','Save-Settings','Set-GameSettings',
     'Sync-FromGameNow','Sync-FromRestart','Get-LinkedFrameGen','Set-UploadPolicy','Set-RadeonLighting','Resolve-AmdNrQuick','Get-Profile','Get-ProfileDisplay',
     'Get-Series','Get-SeriesProfile','Remove-Star','Get-GameResolution','Get-GameUltrawide','Get-GameQuality',
     'Get-GameDisplay','Get-GameFsrVersion','Set-FrameGenKey','Get-ThemeHex','Set-StreamPolicy','Set-LensEffects',
