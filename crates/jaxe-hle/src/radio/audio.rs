@@ -1,6 +1,6 @@
 //! Streaming decode and shared-mode output. No media URLs, subprocesses,
 //! plugin codecs or file access on the game's audio or render threads.
-use super::{Lease, SIGNAL, STATION, STOP, display, ordinary};
+use super::{CABIN, Lease, SIGNAL, STOP, display, ordinary, wheel};
 use jaxe_gpu::overlay::Notice;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
@@ -25,6 +25,7 @@ struct Song {
     format: Box<dyn FormatReader>,
     decoder: Box<dyn AudioDecoder>,
     id: u32,
+    artist: String,
     title: String,
     samples: Vec<f32>,
     pos: usize,
@@ -128,13 +129,11 @@ impl Song {
         if title.is_empty() {
             title = display(&path.file_stem()?.to_string_lossy(), 64);
         }
-        if !artist.is_empty() {
-            title = format!("{artist} - {title}");
-        }
         let mut song = Self {
             format,
             decoder,
             id,
+            artist,
             title,
             samples: vec![],
             pos: 0,
@@ -213,6 +212,7 @@ impl Drop for Output {
     fn drop(&mut self) {
         // SAFETY: all COM calls stay on the worker that opened the stream.
         if self.started {
+            wheel::now_playing(None);
             let _ = unsafe { self.client.Stop() };
         }
     }
@@ -257,7 +257,7 @@ impl Output {
     }
 
     /// False after the last queued frames have actually played.
-    fn pump(&mut self, song: &mut Song, gain: u8) -> windows::core::Result<bool> {
+    fn pump(&mut self, song: &mut Song, gain: f32) -> windows::core::Result<bool> {
         // SAFETY: GetCurrentPadding and GetBuffer use frames; every stereo
         // frame copied between GetBuffer and ReleaseBuffer is exactly 8 bytes.
         unsafe {
@@ -266,10 +266,7 @@ impl Output {
             if free == 0 {
                 return Ok(true);
             }
-            let count = song.fill(
-                &mut self.buffer[..free as usize * 2],
-                f32::from(gain) / 100.,
-            );
+            let count = song.fill(&mut self.buffer[..free as usize * 2], gain);
             if count == 0 {
                 return Ok(queued != 0);
             }
@@ -280,6 +277,7 @@ impl Output {
                 self.client.Start()?;
                 tracing::info!(rate = song.rate, "local radio: audio started");
                 self.started = true;
+                wheel::now_playing(Some((&song.artist, &song.title)));
             }
             Ok(true)
         }
@@ -368,49 +366,73 @@ impl Banner {
     }
 }
 
+#[derive(Default)]
+struct Playback {
+    song: Option<Song>,
+    output: Option<Output>,
+    level: u8,
+}
+
+impl Playback {
+    fn listen(&mut self, level: u8) {
+        // The decoder owns the current packet and cursor. Only skip and EOF
+        // discard it. Muting releases the device, including queued samples.
+        if level == 0 {
+            self.output = None;
+        }
+        self.level = level;
+    }
+
+    fn gain(&self, volume: u8) -> f32 {
+        f32::from(volume) / 100. * f32::from(self.level) / f32::from(CABIN)
+    }
+}
+
 fn play(tracks: &[PathBuf], mut gain: u8) {
     let mut lease = Lease {
         signal: 0,
         refreshed: Instant::now(),
     };
     let mut list = Playlist::default();
-    let mut tuned = false;
+    let mut player = Playback::default();
     let mut banner = Banner::default();
-    let mut playing: Option<Song> = None;
-    let mut output: Option<Output> = None;
     let mut pressed = 0;
     let mut paused = false;
     let mut retry = Instant::now();
     while !STOP.load(Ordering::Acquire) {
-        std::thread::park_timeout(Duration::from_millis(if output.is_some() { 8 } else { 40 }));
+        std::thread::park_timeout(Duration::from_millis(if player.output.is_some() {
+            8
+        } else {
+            40
+        }));
         let now = Instant::now();
-        let selected = lease.selected(now, SIGNAL.load(Ordering::Acquire));
-        banner.update(now, selected);
-        if !selected {
-            if tuned {
-                tuned = false;
-                tracing::info!("local radio: deselected");
-            }
-            output = None;
-            playing = None;
+        let previous = player.level;
+        let level = lease.level(now, SIGNAL.load(Ordering::Acquire));
+        player.listen(level);
+        if previous != level && (previous == 0 || previous == CABIN || level == 0 || level == CABIN)
+        {
+            let mode = match level {
+                0 => "muted",
+                CABIN => "cabin",
+                _ => "outside",
+            };
+            tracing::info!(mode, "local radio: listening position");
+        }
+        banner.update(now, level == CABIN);
+        if level == 0 {
             pressed = 0;
             continue;
-        };
-        if !tuned {
-            tuned = true;
-            output = None;
-            playing = None;
-            paused = false;
-            retry = now;
-            tracing::info!("local radio: tuned");
         }
-        let held = keys();
+        if previous == 0 {
+            retry = now;
+        }
+        let held = if level == CABIN { keys() } else { 0 };
         let edge = held & !pressed;
         pressed = held;
         if edge & 3 != 0 {
             list.step(tracks.len(), edge & 1 != 0);
-            playing = None;
-            output = None;
+            player.song = None;
+            player.output = None;
             retry = now;
             paused = false;
         }
@@ -434,43 +456,44 @@ fn play(tracks: &[PathBuf], mut gain: u8) {
             banner.show(&format!("Radio {gain}%"));
         }
         if paused || now < retry {
-            output = None;
+            player.output = None;
             continue;
         }
-        if playing.is_none() {
-            playing = list.open(tracks, || {
-                lease.selected(Instant::now(), SIGNAL.load(Ordering::Acquire))
+        if player.song.is_none() {
+            player.song = list.open(tracks, || {
+                lease.level(Instant::now(), SIGNAL.load(Ordering::Acquire)) != 0
             });
             // Recheck the selection after filesystem and decoder work.
-            if playing.is_none() && lease.selected(Instant::now(), SIGNAL.load(Ordering::Acquire)) {
+            if player.song.is_none()
+                && lease.level(Instant::now(), SIGNAL.load(Ordering::Acquire)) != 0
+            {
                 tracing::warn!("local radio: no decodable tracks");
                 retry = Instant::now() + Duration::from_secs(30);
             }
             continue;
         }
-        let Some(song) = playing.as_mut() else {
+        let amplitude = player.gain(gain);
+        let Some(song) = player.song.as_mut() else {
             continue;
         };
-        if output.is_none() {
-            output = Output::open(song.rate).ok();
-            if output.is_none() {
+        if player.output.is_none() {
+            player.output = Output::open(song.rate).ok();
+            if player.output.is_none() {
                 tracing::warn!("local radio: cannot open audio output");
                 retry = now + Duration::from_secs(3);
-            } else if lease.selected(Instant::now(), SIGNAL.load(Ordering::Acquire)) {
-                banner.show(&format!("{STATION}  /  {}", song.title));
             }
             continue;
         }
-        if let Some(stream) = &mut output {
-            match stream.pump(song, gain) {
+        if let Some(stream) = &mut player.output {
+            match stream.pump(song, amplitude) {
                 Ok(true) => {}
                 Ok(false) => {
                     list.step(tracks.len(), false);
-                    playing = None;
-                    output = None;
+                    player.song = None;
+                    player.output = None;
                 }
                 Err(_) => {
-                    output = None;
+                    player.output = None;
                     retry = now + Duration::from_secs(2);
                 }
             }
@@ -515,6 +538,87 @@ mod tests {
     }
 
     #[test]
+    fn leaving_the_car_attenuates_and_returning_keeps_the_decoder_cursor() {
+        use crate::mousehook::RadioLocation::*;
+        use crate::radio::volume;
+
+        let dir = Music::temp("parked");
+        dir.wav("car.wav");
+        let mut player = Playback {
+            song: Song::open(&dir.0.join("car.wav")),
+            ..Default::default()
+        };
+        // One nonzero sample, then silence. A reopened track repeats the impulse.
+        let mut frame = [0.; 2];
+        for (location, expected) in [
+            (Cabin, 1.),
+            (Outside(2.), 128. / 255.),
+            (Outside(13.5), 64. / 255.),
+            (Outside(25.), 0.),
+            (Silent, 0.),
+            (Outside(1.), 128. / 255.),
+            (Cabin, 1.),
+        ] {
+            player.listen(volume(location));
+            let gain = player.gain(100);
+            assert_eq!(gain, expected);
+            let song = player.song.as_mut().unwrap();
+            if gain > 0. {
+                let first = song.pos == 0;
+                assert_eq!(song.fill(&mut frame, gain), 1);
+                assert_eq!(frame, if first { [0.5; 2] } else { [0.; 2] });
+            }
+        }
+        assert_eq!(player.song.unwrap().pos, 5);
+    }
+
+    #[test]
+    fn unicode_id3_tags_reach_the_player_with_decodable_mp3_audio() {
+        let dir = Music::temp("id3");
+        let path = dir.0.join("placeholder.mp3");
+        for (version, encoding, artist, title) in [
+            (3, 1, "東京の夜", "ひかり"),
+            (3, 1, "서울", "겨울 하늘"),
+            (4, 2, "星光", "听见风"),
+            (4, 3, "臺北", "聽見風"),
+            (4, 3, "あい 한글", "中文 🎵"),
+        ] {
+            let mut tags = vec![];
+            for (id, value) in [(b"TPE1", artist), (b"TIT2", title)] {
+                let mut payload = vec![encoding];
+                match encoding {
+                    1 => payload.extend(
+                        std::iter::once(0xfeff)
+                            .chain(value.encode_utf16())
+                            .flat_map(u16::to_le_bytes),
+                    ),
+                    2 => payload.extend(value.encode_utf16().flat_map(u16::to_be_bytes)),
+                    _ => payload.extend(value.as_bytes()),
+                }
+                tags.extend(id);
+                tags.extend((payload.len() as u32).to_be_bytes());
+                tags.extend([0, 0]);
+                tags.extend(payload);
+            }
+            assert!(tags.len() < 128);
+            let mut file = b"ID3".to_vec();
+            file.extend([version, 0, 0, 0, 0, 0, tags.len() as u8]);
+            file.extend(tags);
+            // Empty MPEG-1 Layer III frames at 128 kb/s, 44.1 kHz.
+            for _ in 0..5 {
+                file.extend([0xff, 0xfb, 0x90, 0x64]);
+                file.resize(file.len() + 413, 0);
+            }
+            std::fs::write(&path, file).unwrap();
+            let mut song = Song::open(&path).unwrap();
+            assert_eq!((song.artist.as_str(), song.title.as_str()), (artist, title));
+            let mut pcm = [1.; 64];
+            assert_eq!(song.fill(&mut pcm, 1.), 32);
+            assert_eq!(pcm, [0.; 64]);
+        }
+    }
+
+    #[test]
     fn skip_wraps_and_shuffle_avoids_repeating_the_current_track() {
         let mut list = Playlist::default();
         list.step(4, true);
@@ -540,7 +644,7 @@ mod tests {
         unsafe { CoInitializeEx(None, COINIT_MULTITHREADED).ok().unwrap() };
         let mut stream = Output::open(song.rate).unwrap();
         let start = Instant::now();
-        while stream.pump(&mut song, 0).unwrap() {
+        while stream.pump(&mut song, 0.).unwrap() {
             assert!(start.elapsed() < Duration::from_secs(5));
             std::thread::sleep(Duration::from_millis(5));
         }
@@ -587,14 +691,18 @@ fn mixed_library_decodes_the_same_stereo_signal_and_drains_in_order() {
             );
         }
         if matches!(ext, "mp3" | "flac" | "ogg" | "wav") {
-            assert_eq!(song.title, "Probe - Signal", "{ext}");
+            assert_eq!(
+                (song.artist.as_str(), song.title.as_str()),
+                ("Probe", "Signal"),
+                "{ext}"
+            );
         }
         // Confirm actual shared-mode playback including final drain. The
         // generated tones are deliberately quiet at 2% of their input level.
         let mut song = Song::open(path).unwrap();
         let mut stream = Output::open(song.rate).unwrap();
         let start = Instant::now();
-        while stream.pump(&mut song, 2).unwrap() {
+        while stream.pump(&mut song, 0.02).unwrap() {
             assert!(start.elapsed() < Duration::from_secs(5), "{path:?}");
             std::thread::sleep(Duration::from_millis(5));
         }

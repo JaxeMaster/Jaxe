@@ -162,7 +162,7 @@ fn display(value: &str, limit: usize) -> String {
         .collect()
 }
 
-// The low bit holds the local selection. An incrementing heartbeat
+// The low byte holds the relative volume (255 in the cabin). An incrementing heartbeat
 // silences a stale selection on load screens and when the title stops ticking.
 static SIGNAL: AtomicU32 = AtomicU32::new(0);
 // Wheel construction is one-shot. A slow scan still in progress must not
@@ -170,9 +170,24 @@ static SIGNAL: AtomicU32 = AtomicU32::new(0);
 static SCAN_EMPTY: AtomicBool = AtomicBool::new(false);
 static STOP: AtomicBool = AtomicBool::new(false);
 
-fn select(local: bool) {
-    let next = SIGNAL.load(Ordering::Relaxed).wrapping_add(2) & !1;
-    SIGNAL.store(next | u32::from(local), Ordering::Release);
+const CABIN: u8 = u8::MAX;
+
+fn volume(location: crate::mousehook::RadioLocation) -> u8 {
+    use crate::mousehook::RadioLocation::*;
+    match location {
+        Silent => 0,
+        Cabin => CABIN,
+        Outside(metres) => {
+            // Half volume beside the door, fading smoothly to silence at 25 m.
+            let x = ((metres - 2.) / 23.).clamp(0., 1.);
+            (128. * (1. - x * x * (3. - 2. * x))).round() as u8
+        }
+    }
+}
+
+fn select(location: crate::mousehook::RadioLocation) {
+    let next = SIGNAL.load(Ordering::Relaxed).wrapping_add(256) & !255;
+    SIGNAL.store(next | u32::from(volume(location)), Ordering::Release);
 }
 
 struct Lease {
@@ -180,12 +195,16 @@ struct Lease {
     refreshed: Instant,
 }
 impl Lease {
-    fn selected(&mut self, now: Instant, signal: u32) -> bool {
+    fn level(&mut self, now: Instant, signal: u32) -> u8 {
         if self.signal != signal {
             self.signal = signal;
             self.refreshed = now;
         }
-        signal & 1 != 0 && now.duration_since(self.refreshed) <= Duration::from_millis(500)
+        if now.duration_since(self.refreshed) <= Duration::from_millis(500) {
+            signal as u8
+        } else {
+            0
+        }
     }
 }
 

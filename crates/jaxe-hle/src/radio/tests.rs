@@ -75,11 +75,11 @@ fn retuning_and_stalled_game_silence_the_player() {
         signal: 0,
         refreshed: now,
     };
-    assert!(!lease.selected(now, 0));
-    assert!(lease.selected(now, 3));
-    assert!(!lease.selected(now + Duration::from_secs(1), 3));
-    assert!(lease.selected(now + Duration::from_secs(1), 5));
-    assert!(!lease.selected(now + Duration::from_secs(1), 6));
+    assert_eq!(lease.level(now, 0), 0);
+    assert_eq!(lease.level(now, 0x1ff), CABIN);
+    assert_eq!(lease.level(now + Duration::from_secs(1), 0x1ff), 0);
+    assert_eq!(lease.level(now + Duration::from_secs(1), 0x280), 128);
+    assert_eq!(lease.level(now + Duration::from_secs(1), 0x300), 0);
 }
 
 #[test]

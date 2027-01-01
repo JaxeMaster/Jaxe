@@ -342,6 +342,25 @@ pub fn flash(text: &str) {
     }
 }
 
+#[cfg(windows)]
+#[test]
+#[ignore = "requires installed Japanese, Korean and Chinese Windows fonts"]
+fn unicode_notice_has_distinct_glyphs_in_both_overlay_styles() {
+    for (a, b) in [('あ', 'い'), ('한', '글'), ('中', '文'), ('聽', '風')] {
+        let panel = notice_panel(&format!("{a}{b}"));
+        assert_eq!(panel.columns, 4);
+        let mask = |c| font::rasterize_unicode(c, 36, 32, false).unwrap();
+        let line = |c: char| font::line(&c.to_string(), 32, false).unwrap();
+        for (left, right) in [
+            (mask(a), mask(b)),
+            (line(a).cover.clone(), line(b).cover.clone()),
+        ] {
+            assert!(left.iter().any(|&v| v != 0) && right.iter().any(|&v| v != 0));
+            assert!(left != right, "missing distinct glyphs for {a} and {b}");
+        }
+    }
+}
+
 #[test]
 fn camera_notice_centers_proportional_text_without_moving_right_aligned_values() {
     for label in [

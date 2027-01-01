@@ -828,7 +828,7 @@ fn read_into(at: usize, into: &mut [u8]) -> bool {
     ok != 0 && read == into.len()
 }
 
-fn read_array<const N: usize>(at: usize) -> Option<[u8; N]> {
+pub(crate) fn read_array<const N: usize>(at: usize) -> Option<[u8; N]> {
     let mut bytes = [0u8; N];
     read_into(at, &mut bytes).then_some(bytes)
 }
@@ -981,6 +981,13 @@ fn pack(world: [f32; 3]) -> Option<[u8; POS_LEN]> {
         part.copy_from_slice(&c.to_le_bytes());
     }
     Some(bytes)
+}
+
+/// Shared by the radio listener and vehicle. Positions cross 32 m cells.
+pub(crate) fn entity_position(bytes: &[u8]) -> Option<[f32; 3]> {
+    let (local, cell) = unpack(bytes)?;
+    let pos = world(local, cell);
+    (cells_ok(cell) && in_world(pos)).then_some(pos)
 }
 
 fn in_world(v: [f32; 3]) -> bool {

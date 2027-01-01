@@ -2504,18 +2504,97 @@ unsafe fn vehicle_seat_for_player(base: usize, local_player: u64) -> VehicleSeat
     }
 }
 
-/// The radio tick also runs with mouse input disabled. Use the read-only
-/// base so that a controller-only session can follow vehicle exit.
-pub(crate) fn radio_in_vehicle() -> bool {
-    let base = READ_BASE.load(Ordering::Acquire);
-    if base == 0 || pause_for_cap() {
-        return false;
+/// Only carry a generation-tagged vehicle handle across title ticks. Resolve
+/// it again on foot, including after the car moves or its slot gets recycled.
+#[derive(Default)]
+pub(crate) struct RadioCar(Option<u32>);
+
+pub(crate) enum RadioLocation {
+    Silent,
+    Cabin,
+    Outside(f32),
+}
+
+impl RadioCar {
+    pub(crate) fn sample(&mut self, tuned: bool) -> RadioLocation {
+        let base = READ_BASE.load(Ordering::Acquire);
+        if base == 0 || pause_for_cap() || (!tuned && self.0.is_none()) {
+            return RadioLocation::Silent;
+        }
+        // SAFETY: the title's radio update owns this sample on the matched image.
+        unsafe { self.location(base, tuned) }
     }
-    // SAFETY: the title's radio update owns this sample, on the matched image.
-    unsafe {
-        let player = ((base + LOCAL_PLAYER) as *const u64).read_unaligned();
-        ptr_ok(player) && vehicle_ped_is_in(base, player, ((player + 0x9c) as *const u32).read_unaligned()).is_some()
+
+    unsafe fn location(&mut self, base: usize, tuned: bool) -> RadioLocation {
+        // SAFETY: same current player and seat as player_in_vehicle. Neither
+        // entity pointer is retained or passed to the audio worker.
+        unsafe {
+            let player = ((base + LOCAL_PLAYER) as *const u64).read_unaligned();
+            if !ptr_ok(player) || *((player + 0x30) as *const u8) != ENTITY_TYPE_PED {
+                self.0 = None;
+                return RadioLocation::Silent;
+            }
+            let handle = ((player + 0x9c) as *const u32).read_unaligned();
+            if let Some(car) = vehicle_ped_is_in(base, player, handle) {
+                self.0 = tuned.then(|| ((car + 0x9c) as *const u32).read_unaligned());
+                return if tuned {
+                    RadioLocation::Cabin
+                } else {
+                    RadioLocation::Silent
+                };
+            }
+            // On foot the wheel can already be pointing at another station.
+            let Some(id) = self.0 else {
+                return RadioLocation::Silent;
+            };
+            let Some(car) = radio_car_position(base, id) else {
+                self.0 = None;
+                return RadioLocation::Silent;
+            };
+            let pos = ((player + 0x70) as *const [u8; 16]).read_unaligned();
+            let Some(at) = crate::benchfly::entity_position(&pos) else {
+                return RadioLocation::Silent;
+            };
+            let metres = at
+                .iter()
+                .zip(car)
+                .map(|(a, b)| (a - b).powi(2))
+                .sum::<f32>()
+                .sqrt();
+            RadioLocation::Outside(metres)
+        }
     }
+}
+
+fn radio_car_position(base: usize, id: u32) -> Option<[f32; 3]> {
+    use crate::benchfly::{entity_position, read_array};
+    // ENTITY_POOLS[2] uses the same slot flags as ped_from_pool_ref. Take
+    // checked copies, since the seat no longer guarantees the car is alive.
+    let index = (id & INVALID_HANDLE_IDX) as usize;
+    if index == INVALID_HANDLE_IDX as usize || (id & 0x003e_0000) != 0x0004_0000 {
+        return None;
+    }
+    let pool = u64::from_le_bytes(read_array(base + ENTITY_POOL_PED - 8)?);
+    if !ptr_ok(pool) {
+        return None;
+    }
+    let data = read_array::<0x34>(pool as usize)?;
+    let storage = u64::from_le_bytes(data[..8].try_into().ok()?);
+    let stride = u32::from_le_bytes(data[8..12].try_into().ok()?) as usize;
+    let flags = u64::from_le_bytes(data[0x28..0x30].try_into().ok()?);
+    let mask = u32::from_le_bytes(data[0x30..].try_into().ok()?);
+    if !ptr_ok(storage) || !ptr_ok(flags) || !(0xa0..=0x4_0000).contains(&stride) || mask == 0 {
+        return None;
+    }
+    let slot = u32::from_le_bytes(read_array(flags as usize + index * 4)?);
+    if slot & mask != mask || slot & 0x07fe_0000 != id & 0xfffe_0000 {
+        return None;
+    }
+    let entity = read_array::<0xa0>(storage as usize + index * stride)?;
+    if entity[0x30] != ENTITY_TYPE_VEHICLE || entity[0x9c..] != id.to_le_bytes() {
+        return None;
+    }
+    entity_position(&entity[0x70..0x80])
 }
 
 /// Pure-memory read of the local player's current vehicle seat (`None`, `Driver`,
@@ -3268,6 +3347,35 @@ mod tests {
 
             assert!(player_in_vehicle(base));
             driver(base);
+
+            // The station may be cleared once on foot. Keep the specific car,
+            // follow its position across cell boundaries and reject slot reuse.
+            let mut radio = RadioCar::default();
+            assert!(matches!(radio.location(base, true), RadioLocation::Cabin));
+            let mut pool = [0u8; 0x40];
+            let mut flags = [0u32; 8];
+            flags[veh_idx] = 0x8000_0000 | veh_handle;
+            write_u64(&mut pool, 0, veh_ptr - (veh_idx * 0x100) as u64);
+            write_u32(&mut pool, 8, 0x100);
+            write_u64(&mut pool, 0x28, flags.as_ptr() as u64);
+            write_u32(&mut pool, 0x30, 0x8000_0000);
+            write_u64(&mut arena, ENTITY_POOL_PED - 8, pool.as_ptr() as u64);
+            write_u32(&mut comp47_pool, c47_off + 0x10, 0);
+            write_u32(&mut ped_storage, ped_idx * 0x100 + 0x70, 30f32.to_bits());
+            write_u32(&mut veh.0, 0x7c, 1);
+            assert!(matches!(radio.location(base, false), RadioLocation::Outside(2.0)));
+            write_u32(&mut veh.0, 0x70, 28f32.to_bits());
+            assert!(matches!(radio.location(base, false), RadioLocation::Outside(30.0)));
+            write_u32(&mut veh.0, 0x70, 0);
+            flags[veh_idx] ^= 0x0040_0000;
+            assert!(matches!(radio.location(base, false), RadioLocation::Silent));
+            flags[veh_idx] ^= 0x0040_0000;
+            assert_eq!(flags[veh_idx], 0x8000_0000 | veh_handle);
+            assert!(matches!(radio.location(base, true), RadioLocation::Silent));
+            write_u32(&mut comp47_pool, c47_off + 0x10, PED_IN_VEHICLE_BIT);
+            assert!(matches!(radio.location(base, true), RadioLocation::Cabin));
+            assert!(matches!(radio.location(base, false), RadioLocation::Silent));
+            assert!(radio.0.is_none());
 
             // 2b. Wire `CVehicleModelInfo`: ground/water/rail types keep `Driver`; Plane(1)/Heli(5)/Blimp(6) -> `AircraftPilot`.
             write_u64(&mut veh.0, 0x20, model_info_ptr);

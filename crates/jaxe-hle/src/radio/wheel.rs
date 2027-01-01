@@ -3,6 +3,8 @@
 //! The normal clear pass destroys the new stations with the same allocator.
 use super::{SCAN_EMPTY, STATION, logos, select};
 use jaxe_game::hooks::Radio;
+use std::collections::HashMap;
+use std::ffi::CString;
 use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock};
 
@@ -39,9 +41,62 @@ struct Text {
     string: usize,
 }
 
+// The game may keep a dictionary result after the station changes. Intern
+// only titles actually requested and keep both the text object and its bytes
+// at stable addresses. Bound memory even on a very long session.
+#[derive(Default)]
+struct Titles {
+    current: Option<CString>,
+    entries: HashMap<CString, Box<Text>>,
+}
+
+impl Titles {
+    fn lookup(&mut self, plain: &Text) -> usize {
+        let fallback = plain as *const Text as usize;
+        let Some(key) = &self.current else {
+            return fallback;
+        };
+        if let Some(text) = self.entries.get(key) {
+            return &**text as *const Text as usize;
+        }
+        if self.entries.len() >= 8192 {
+            return fallback;
+        }
+        let bytes = key.clone();
+        let text = Box::new(Text {
+            methods: plain.methods,
+            string: bytes.as_ptr() as usize,
+        });
+        let ptr = &*text as *const Text as usize;
+        self.entries.insert(bytes, text);
+        ptr
+    }
+}
+
+// Use the wheel's own station caption. Only the local dictionary key can
+// see this text. The player supplies sanitized UTF-8, never a path.
+pub(super) fn now_playing(track: Option<(&str, &str)>) {
+    if let Some(game) = GAME.get() {
+        let caption = track.and_then(|(artist, title)| {
+            let lines = if artist.is_empty() {
+                format!("{STATION}\n{title}")
+            } else {
+                format!("{STATION}\n{artist}\n{title}")
+            };
+            CString::new(lines).ok()
+        });
+        game.label
+            .titles
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .current = caption;
+    }
+}
+
 struct Label {
     id: u32,
     text: OnceLock<Text>,
+    titles: Mutex<Titles>,
     object: AtomicUsize,
 }
 
@@ -57,6 +112,7 @@ struct Game {
 }
 
 struct Saved {
+    car: crate::mousehook::RadioCar,
     original: Array,
     // These are borrowed by the game only until clear. Keep the table and
     // settings at stable addresses independent of the station allocations.
@@ -117,6 +173,7 @@ pub(super) unsafe fn install(layout: Radio, base: usize, size: usize) -> bool {
     let label = Label {
         id: station_id(),
         text: OnceLock::new(),
+        titles: Mutex::default(),
         object: AtomicUsize::new(0),
     };
     if label.id == 0 {
@@ -192,7 +249,10 @@ extern "system" fn update(manager: usize) {
             && manager != 0
             && game.owner.load(Ordering::Acquire) == manager
         {
-            select(game.selected(manager) && crate::mousehook::radio_in_vehicle());
+            let mut state = game.saved.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(saved) = state.as_mut() {
+                select(saved.car.sample(game.selected(manager)));
+            }
         }
     }
 }
@@ -220,7 +280,11 @@ extern "system" fn dictionary(dict: u32, key: u32) -> usize {
         methods: unsafe { *(sample as *const usize) },
         string: c"Self Radio".as_ptr() as usize,
     });
-    text as *const Text as usize
+    label
+        .titles
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .lookup(text)
 }
 
 impl Game {
@@ -319,6 +383,7 @@ impl Game {
                 reserved: 0,
             });
             let mut saved = Saved {
+                car: Default::default(),
                 original,
                 table: table.into_boxed_slice(),
                 _settings: storage,
@@ -356,8 +421,9 @@ impl Game {
         {
             return None;
         }
-        select(false);
+        select(crate::mousehook::RadioLocation::Silent);
         self.label.object.store(0, Ordering::Release);
+        now_playing(None);
         let saved = self
             .saved
             .lock()
@@ -409,6 +475,7 @@ mod tests {
         let label = Label {
             id: station_id(),
             text: OnceLock::new(),
+            titles: Mutex::default(),
             object: AtomicUsize::new(0),
         };
         let game = Game {
@@ -493,6 +560,23 @@ mod tests {
             let text = &*(dictionary(0, entries[1].label) as *const Text);
             assert_eq!(text.methods, 42);
             assert_eq!(CStr::from_ptr(text.string as *const _), c"Self Radio");
+            let caption = || {
+                let key = entries[1].label;
+                let label = &*(dictionary(0, key) as *const Text);
+                CStr::from_ptr(label.string as *const _).to_str().unwrap()
+            };
+            now_playing(Some(("東京 서울", "聽見風")));
+            let first_title = caption();
+            assert_eq!(first_title, "Self Radio\n東京 서울\n聽見風");
+            let first_ptr = dictionary(0, entries[1].label);
+            now_playing(Some(("", "Other song")));
+            assert_eq!(caption(), "Self Radio\nOther song");
+            assert_eq!(first_title, "Self Radio\n東京 서울\n聽見風");
+            assert_eq!(lookup(0, 11), dictionary(0, 11));
+            now_playing(Some(("東京 서울", "聽見風")));
+            assert_eq!(first_ptr, dictionary(0, entries[1].label));
+            now_playing(None);
+            assert_eq!(caption(), "Self Radio");
             data[CURRENT / 8] = first;
             assert!(!game.selected(manager));
             clear(manager);
