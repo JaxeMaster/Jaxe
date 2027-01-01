@@ -32,6 +32,8 @@
 
 **Jaxe runs compatible Xbox Series games on PC.** The Windows launcher detects your hardware and suggests a starting profile, with tuning for Radeon RX 6000, 7000 and 9000 cards. You supply the game.
 
+On Windows, [Intel GPU compatibility](docs/intel-gpu.md) follows the graphics device Jaxe selects. The guide covers automatic settings, B-series diagnostics and rollback.
+
 This guide follows `main`. Some options may appear here before they ship. See the [release notes](https://github.com/JaxeMaster/Jaxe/releases) for your version of Jaxe.
 
 Under **Assets**, choose the [Windows package](https://github.com/JaxeMaster/Jaxe/releases/latest) named `jaxe-v*.zip`. It includes the launcher and the optional RADV driver. Skip `radv-sources.zip` and the **Source code** archives. Extract the entire ZIP into a writable folder and keep `bin\` beside `jaxe.ps1`.

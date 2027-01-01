@@ -156,7 +156,7 @@ References include launcher settings, tools and tests. Check the linked consumer
 | `JAXE_D3D12_DEBUG` | [copies.rs](../crates/jaxe-gpu/src/heaps/copies.rs), [host.rs](../crates/jaxe-gpu/src/host.rs), [geometry_tests.rs](../crates/jaxe-gpu/src/host/geometry_tests.rs), [guard.rs](../crates/jaxe-gpu/src/lighting_probe/guard.rs), [make.rs](../crates/jaxe-gpu/src/pipeline/make.rs), [alias_tests.rs](../crates/jaxe-gpu/src/resource/alias_tests.rs), [host.rs](../crates/jaxe-shader/src/emit/host.rs), [lib.rs](../crates/jaxe-shader/src/lib.rs) |
 | `JAXE_D3D12_DRED` | [host.rs](../crates/jaxe-gpu/src/host.rs), [minmax_watch.rs](../crates/jaxe-gpu/src/minmax_watch.rs), [jaxe.ps1](../release/jaxe.ps1) |
 | `JAXE_D3D12_GBV` | [host.rs](../crates/jaxe-gpu/src/host.rs), [make.rs](../crates/jaxe-gpu/src/pipeline/make.rs) |
-| `JAXE_D3D_BG_IDLE` | [bgidle.rs](../crates/jaxe-gpu/src/bgidle.rs), [jaxe.ps1](../release/jaxe.ps1) |
+| `JAXE_D3D_BG_IDLE` | [bgidle.rs](../crates/jaxe-gpu/src/bgidle.rs), [intel.rs](../crates/jaxe-gpu/src/host/intel.rs), [jaxe.ps1](../release/jaxe.ps1) |
 | `JAXE_DARK_TITLE` | [theme.rs](../crates/jaxe-hle/src/modules/theme.rs) |
 | `JAXE_DATA_DIR` | [subrender.rs](../apps/jaxe/src/subrender.rs), [config.rs](../crates/jaxe-core/src/config.rs), [host.rs](../crates/jaxe-gpu/src/host.rs), [passrec.rs](../crates/jaxe-gpu/src/passrec.rs), [stall.rs](../crates/jaxe-gpu/src/stall.rs), [menu.rs](../crates/jaxe-hle/src/settings/menu.rs), [jaxe.ps1](../release/jaxe.ps1) |
 | `JAXE_DEFER_PRESENT` | [frame_schedule.rs](../crates/jaxe-gpu/src/host/frame_schedule.rs) |
@@ -332,6 +332,10 @@ References include launcher settings, tools and tests. Check the linked consumer
 | `JAXE_INPUT_LIVE` | [script.rs](../crates/jaxe-hle/src/modules/gameinput/script.rs) |
 | `JAXE_INPUT_SCRIPT` | [script.rs](../crates/jaxe-hle/src/modules/gameinput/script.rs), [jaxe.ps1](../release/jaxe.ps1) |
 | `JAXE_INSPECT_WIRE` | [frame_work.rs](../crates/jaxe-gpu/src/frame_work.rs), [menu.rs](../crates/jaxe-hle/src/settings/menu.rs) |
+| `JAXE_INTEL_COMPAT` | [intel.rs](../crates/jaxe-gpu/src/host/intel.rs) |
+| `JAXE_INTEL_MESH_FALLBACK` | [intel.rs](../crates/jaxe-gpu/src/host/intel.rs) |
+| `JAXE_INTEL_MESH_REST` | [intel.rs](../crates/jaxe-gpu/src/host/intel.rs) |
+| `JAXE_INTEL_PRIVATE_LISTS` | [intel.rs](../crates/jaxe-gpu/src/host/intel.rs) |
 | `JAXE_IRRADIANCE_GUARD` | [build.rs](../apps/jaxe/build.rs), [subrender.rs](../apps/jaxe/src/subrender.rs), [gpu_cost.rs](../crates/jaxe-gpu/src/gpu_cost.rs), [guard.rs](../crates/jaxe-gpu/src/lighting_probe/guard.rs), [jaxe.ps1](../release/jaxe.ps1) |
 | `JAXE_IRRADIANCE_LIMIT_TRACE` | [budget.rs](../crates/jaxe-gpu/src/lighting_probe/budget.rs), [jaxe.ps1](../release/jaxe.ps1) |
 | `JAXE_JOIN_EDGES` | [mod.rs](../crates/jaxe-shader/src/emit/mod.rs), [lib.rs](../crates/jaxe-shader/src/lib.rs) |

@@ -4460,8 +4460,9 @@ impl State {
         &mut self,
         list: &HostList,
         indexed: bool,
-        call: Option<crate::barriers::MeshCall>,
+        mesh_call: Option<(crate::barriers::MeshCall, &mut Option<crate::host::intel::PendingMesh>)>,
     ) -> Result<bool, Miss> {
+        let (call, pending) = mesh_call.unzip();
         let mesh = call.is_some();
         if crate::perf_flags::stage_barriers() {
             list.stages.shader(false);
@@ -4491,7 +4492,7 @@ impl State {
         }
         let p = self.quad_pipeline(p);
         let tb = rec_tsc();
-        let bound = self.bind(list, p, false);
+        let bound = self.bind_pass::<false>(list, p, false, pending);
         REC_PARTS[0].fetch_add(rec_tsc().wrapping_sub(tb), Ordering::Relaxed);
         if !bound {
             return Err(Miss::Bind);
@@ -4696,7 +4697,7 @@ impl State {
     /// False if the draw or dispatch must not run: a root SRV it reads
     /// could not be given a view.
     pub(crate) fn bind(&mut self, list: &HostList, p: &HostPipeline, compute: bool) -> bool {
-        self.bind_pass::<false>(list, p, compute)
+        self.bind_pass::<false>(list, p, compute, None)
     }
 
     // Emulated mesh reads the game's graphics roots and binds them to a compute PSO.
@@ -4705,6 +4706,7 @@ impl State {
         list: &HostList,
         p: &HostPipeline,
         compute: bool,
+        deferred: Option<&mut Option<crate::host::intel::PendingMesh>>,
     ) -> bool {
         let host_compute = compute || MESH_CS;
         let (root_sig, pso, stages) = if MESH_CS {
@@ -4794,9 +4796,18 @@ impl State {
         };
         let changed_pipeline = self.host_pipeline != active.as_raw() as usize;
         if changed_pipeline {
-            // SAFETY: an open list and a live pipeline.
-            unsafe { l.SetPipelineState(active) };
-            self.host_pipeline = active.as_raw() as usize;
+            if let Some(slot) = deferred
+                && let Some(pending) = crate::host::intel::PendingMesh::new(active, p.depth_bias)
+            {
+                *slot = Some(pending);
+                // The scoped binding leaves a different PSO on the list.
+                self.host_pipeline = 0;
+                self.host_depth_bias = None;
+            } else {
+                // SAFETY: an open list and a live pipeline.
+                unsafe { l.SetPipelineState(active) };
+                self.host_pipeline = active.as_raw() as usize;
+            }
             // The title may release the pipeline before it submits the list.
             if self.kept_list != list.id() {
                 self.kept_list = list.id();
@@ -4819,6 +4830,7 @@ impl State {
         }
         // Binding a PSO resets its bias; two title variants can also share the bound PSO.
         if let Some(bias) = p.depth_bias
+            && self.host_pipeline != 0
             && (changed_pipeline || self.host_depth_bias != Some(bias))
             && let Some(list9) = list.list9.as_ref()
         {
@@ -7549,7 +7561,7 @@ impl State {
                 if keep_cs {
                     l.SetPipelineState(&emu.cs_pso);
                     self.host_pipeline = emu.cs_pso.as_raw() as usize;
-                } else if !self.bind_pass::<true>(list, p, false) {
+                } else if !self.bind_pass::<true>(list, p, false, None) {
                     return false;
                 }
                 if slot != 0 {
@@ -7761,19 +7773,20 @@ impl State {
             }
             return;
         }
-        let ready = self.prepare_for(list, false, Some(crate::barriers::MeshCall::Direct));
+        let mut pending = None;
+        let ready = self.prepare_for(list, false, Some((crate::barriers::MeshCall::Direct, &mut pending)));
         let ordered = matches!(ready, Ok(true));
         let ran = ready.is_ok()
             && if crate::host::draw_fast() {
                 list.note_gpu_work();
-                self.record_mesh(list, x, ordered, || {
+                self.record_mesh(list, x, ordered, pending, || {
                     // SAFETY: an open `ID3D12GraphicsCommandList7` (inherits List6) with everything set.
                     unsafe { list.list7.DispatchMesh(x, 1, 1) };
                 });
                 true
             } else if let Ok(l6) = list.list.cast::<ID3D12GraphicsCommandList6>() {
                 list.note_gpu_work();
-                self.record_mesh(list, x, ordered, || {
+                self.record_mesh(list, x, ordered, pending, || {
                     // SAFETY: an open list with everything set.
                     unsafe { l6.DispatchMesh(x, 1, 1) };
                 });
@@ -7793,7 +7806,14 @@ impl State {
 
     /// Records diagnostics hooks and counters around a mesh dispatch call.
     #[cfg_attr(not(feature = "diagnostics"), allow(unused_variables))]
-    fn record_mesh(&mut self, list: &HostList, x: u32, ordered: bool, emit: impl FnOnce()) {
+    fn record_mesh(
+        &mut self,
+        list: &HostList,
+        x: u32,
+        ordered: bool,
+        pending: Option<crate::host::intel::PendingMesh>,
+        emit: impl FnOnce(),
+    ) {
         let marker = || {
             #[cfg(feature = "diagnostics")]
             let mut text = self.op_text(format!("mesh {x}"), false);
@@ -7814,7 +7834,10 @@ impl State {
         let cells = self.cells_before(list);
         #[cfg(feature = "diagnostics")]
         let recorded = self.record_before(list, false, || format!("mesh {x}"));
-        emit();
+        {
+            let _scope = pending.map(|mesh| mesh.begin(list));
+            emit();
+        }
         #[cfg(feature = "diagnostics")]
         crate::passrec::after(list, recorded);
         #[cfg(feature = "diagnostics")]
@@ -10419,12 +10442,13 @@ impl State {
             (bounded, at, mesh_check)
         };
         let bounded: &ID3D12Resource = &reads_from;
+        let mut pending = None;
         let ready = match kind {
             DRAW | INDEXED => self.prepare_for(list, kind == INDEXED, None),
             MESH => self.prepare_for(
                 list,
                 false,
-                Some(crate::barriers::MeshCall::indirect(stride, max, counter.is_some())),
+                Some((crate::barriers::MeshCall::indirect(stride, max, counter.is_some()), &mut pending)),
             ),
             DISPATCH if self.bind(list, p, true) => Ok(false),
             DISPATCH => Err(Miss::Bind),
@@ -10742,6 +10766,7 @@ impl State {
                 self.sent.forget(true, *param);
             } else {
                 note_indirect(None, at);
+                let _scope = pending.map(|mesh| mesh.begin(list));
                 list.list.ExecuteIndirect(
                     signature,
                     max,
