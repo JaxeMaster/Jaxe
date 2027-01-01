@@ -33,6 +33,26 @@ fn check_op(name: &str, run: Probe) {
                 *b = if i % 4 == 0 { i as u8 / 4 } else { 0 }
             }
         }
+        // Exercise the same low lane through the native instruction and
+        // Windows delivery, with the CRT forced onto its software path.
+        if i == 3 && name == "vfmadd132ss xmm0, xmm1, dword ptr [rcx+64]" {
+            data[..4].copy_from_slice(&0x4256312eu32.to_le_bytes());
+            data[32..36].copy_from_slice(&0x7f8111abu32.to_le_bytes());
+            data[64..68].copy_from_slice(&0xbfae1837u32.to_le_bytes());
+        }
+        if i == 4 && matches!(name, "vfmadd231ss xmm0, xmm1, xmm2" | "vfmadd231ps ymm0, ymm1, ymm2") {
+            data[..4].copy_from_slice(&0u32.to_le_bytes());
+            data[32..36].copy_from_slice(&1u32.to_le_bytes());
+            data[64..68].copy_from_slice(&0xbf000000u32.to_le_bytes());
+        }
+        // Distinct payloads in both binary32 and binary64 interpretations.
+        // Include subtract and negated forms, which must not flip NaN signs.
+        if float && (5..=7).contains(&i) {
+            for j in i - 5..3 {
+                let payload = 0x7ff0_0001_7f80_0001u64 + j as u64 * 0x1_0000_0001;
+                data[j * 32..j * 32 + 8].copy_from_slice(&payload.to_le_bytes());
+            }
+        }
         if name.contains("gather") {
             // All signed VSIB offsets stay inside data, including the
             // eight-byte accesses. Use negative and positive indices.
@@ -60,6 +80,12 @@ fn check_op(name: &str, run: Probe) {
     ORACLE.store(0, Ordering::Relaxed);
 }
 
+#[cfg(target_env = "msvc")]
+unsafe extern "C" {
+    fn _get_FMA3_enable() -> i32;
+    fn _set_FMA3_enable(enabled: i32) -> i32;
+}
+
 pub(super) fn oracle() {
     if !(std::is_x86_feature_detected!("avx2")
         && std::is_x86_feature_detected!("fma")
@@ -67,6 +93,13 @@ pub(super) fn oracle() {
     {
         return;
     }
+    // SAFETY: this test runs in a dedicated child with no other test threads.
+    #[cfg(target_env = "msvc")]
+    let saved_fma = unsafe {
+        let saved = _get_FMA3_enable();
+        _set_FMA3_enable(0);
+        saved
+    };
     let before = HANDLED.load(Ordering::Relaxed);
     macro_rules! cases{
         ($($op:literal),+ $(,)?)=>{$({
@@ -586,6 +619,11 @@ pub(super) fn oracle() {
         "vbroadcastss ymm0, xmm1",
         "vbroadcastsd ymm0, xmm1",
     );
+    // SAFETY: restore the CRT setting before leaving the isolated oracle.
+    #[cfg(target_env = "msvc")]
+    unsafe {
+        _set_FMA3_enable(saved_fma);
+    }
     eprintln!(
         "{} native vector comparisons",
         HANDLED.load(Ordering::Relaxed) - before

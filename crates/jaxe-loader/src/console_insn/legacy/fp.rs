@@ -104,6 +104,156 @@ fn form(op: Mnemonic, lane: usize) -> Option<(u32, bool, bool)> {
     })
 }
 
+// An exact binary64 product needs at most 106 bits. Align the leading bit
+// at 125, leaving room for carry above and guard, round and sticky below.
+// Large exponent gaps cannot cause deep cancellation, so one sticky bit
+// retains all the information needed when the smaller term is shifted out.
+fn align(value: u128, exponent: i32, common: i32) -> u128 {
+    if value == 0 {
+        return 0;
+    }
+    let shift = 125 + exponent - common;
+    if shift >= 0 {
+        value << shift
+    } else {
+        let n = (-shift).min(127);
+        (value >> n) | u128::from(value & ((1u128 << n) - 1) != 0)
+    }
+}
+
+// Compute the fused result as bits. In particular, the Windows software CRT
+// can pass through a signaling NaN and lose the sign of a rounded zero.
+fn multiply_add<const M: u32, const E: u32>(
+    args: [u64; 3],
+    negate: bool,
+    subtract: bool,
+    status: &mut u32,
+) -> u64 {
+    let sign = 1u64 << (M + E);
+    let unit = 1u64 << M;
+    let quiet = unit >> 1;
+    let infinity = ((1u64 << E) - 1) << M;
+    let bias = (1i32 << (E - 1)) - 1;
+    let mode = (*status >> 13) & 3;
+    let nan = |v: u64| v & (sign - 1) > infinity;
+    if let Some(payload) = args.into_iter().find(|&v| nan(v)) {
+        if args.into_iter().any(|v| nan(v) && v & quiet == 0) {
+            *status |= INVALID;
+        }
+        return payload | quiet;
+    }
+
+    let [x, y, z] = args;
+    let prod_sign = (x ^ y ^ if negate { sign } else { 0 }) & sign;
+    let add_sign = (z ^ if subtract { sign } else { 0 }) & sign;
+    let [x, y, z] = args.map(|v| {
+        let mag = v & (sign - 1);
+        if mag < unit && *status & 64 != 0 {
+            0
+        } else {
+            mag
+        }
+    });
+    let infinite_product = x == infinity || y == infinity;
+    if infinite_product && (x == 0 || y == 0 || (z == infinity && prod_sign != add_sign)) {
+        *status |= INVALID;
+        return sign | infinity | quiet;
+    }
+    if [x, y, z].into_iter().any(|v| v != 0 && v < unit) {
+        *status |= DENORMAL;
+    }
+    if infinite_product {
+        return prod_sign | infinity;
+    }
+    if z == infinity {
+        return add_sign | infinity;
+    }
+
+    // Decode each finite magnitude as an integer times a power of two.
+    let unpack = |v: u64| {
+        let e = (v >> M) as i32;
+        let sig = (v & (unit - 1)) | if e == 0 { 0 } else { unit };
+        (u128::from(sig), e.max(1) - bias - M as i32)
+    };
+    let (a, ea) = unpack(x);
+    let (b, eb) = unpack(y);
+    let (c, ec) = unpack(z);
+    let product = a * b;
+    let ep = ea + eb;
+    let high = |v: u128, e: i32| {
+        if v == 0 {
+            i32::MIN
+        } else {
+            e + 127 - v.leading_zeros() as i32
+        }
+    };
+    let common = high(product, ep).max(high(c, ec));
+    let p = align(product, ep, common);
+    let q = align(c, ec, common);
+    let (sum, polarity) = if prod_sign == add_sign {
+        (p + q, prod_sign)
+    } else if p == q {
+        // Exact cancellation has a negative sign only for round-down.
+        return if mode == 1 { sign } else { 0 };
+    } else if p > q {
+        (p - q, prod_sign)
+    } else {
+        (q - p, add_sign)
+    };
+    if sum == 0 {
+        return polarity;
+    }
+
+    // Round only once, extending the discarded portion for subnormals.
+    let exponent = high(sum, common - 125);
+    let min_exp = 1 - bias;
+    let away = (mode == 1 && polarity != 0) || (mode == 2 && polarity == 0);
+    let overflow = |status: &mut u32| {
+        *status |= OVERFLOW | INEXACT;
+        polarity
+            | if mode == 0 || away {
+                infinity
+            } else {
+                infinity - 1
+            }
+    };
+    if exponent > bias {
+        return overflow(status);
+    }
+    let normalized = align(sum, common - 125, exponent);
+    // At 127 the whole term is below half a unit, but still contributes
+    // to directed rounding and the inexact flag.
+    let shift = (125 - M + (min_exp - exponent).max(0) as u32).min(127);
+    let round = |bits: u32| {
+        let kept = (normalized >> bits) as u64;
+        let rem = normalized & ((1u128 << bits) - 1);
+        let half = 1u128 << (bits - 1);
+        let nearest = rem > half || (rem == half && kept & 1 != 0);
+        let up = (away && rem != 0) || (mode == 0 && nearest);
+        (kept + u64::from(up), rem != 0)
+    };
+    // x86 tests tininess after rounding to the destination precision with
+    // an unbounded exponent. A value just below the normal range can carry
+    // into it here, before the final subnormal shift.
+    let tiny = exponent < min_exp && (exponent < min_exp - 1 || round(125 - M).0 < 2 * unit);
+    let (rounded, inexact) = round(shift);
+    let magnitude = (((exponent - min_exp).max(0) as u64) << M) + rounded;
+    if inexact {
+        *status |= INEXACT;
+        if magnitude >= infinity {
+            return overflow(status);
+        }
+        if tiny {
+            *status |= UNDERFLOW;
+        }
+    }
+    if tiny && *status & (1 << 15) != 0 {
+        *status |= UNDERFLOW | INEXACT;
+        return polarity;
+    }
+    polarity | magnitude
+}
+
 pub(super) fn fused(ins: &Instruction, mut dst: V, b: V, c: V, status: &mut u32) -> Option<V> {
     let op = ins.mnemonic();
     form(op, 0)?;
@@ -115,41 +265,144 @@ pub(super) fn fused(ins: &Instruction, mut dst: V, b: V, c: V, status: &mut u32)
     if !(1..=32 / size).contains(&n) {
         return None;
     }
-    let mut saved = 0u32;
-    let mut after = 0u32;
-    let control = (*status & 0xffc0) | 0x1f80;
-    // SAFETY: save the handler's MXCSR. Mask traps while calculating so
-    // exceptions can be tested against the guest masks before commit.
-    unsafe {
-        std::arch::asm!("stmxcsr [{}]","ldmxcsr [{}]",in(reg)&mut saved,in(reg)&control,options(nostack))
-    };
     for i in 0..n {
         let (order, neg, sub) = form(op, i).expect("checked FMA form");
-        macro_rules! evaluate {
-            ($float:ty,$get:ident,$put:ident) => {{
-                let d = <$float>::from_bits(dst.$get(i));
-                let b = <$float>::from_bits(b.$get(i));
-                let c = <$float>::from_bits(c.$get(i));
-                let (x, y, z) = match order {
-                    132 => (d, c, b),
-                    213 => (b, d, c),
-                    _ => (b, c, d),
-                };
-                let x = if neg { -x } else { x };
-                let z = if sub { -z } else { z };
-                dst.$put(i, x.mul_add(y, z).to_bits());
-            }};
-        }
+        let inputs = |d: u64, b: u64, c: u64| match order {
+            132 => [d, c, b],
+            213 => [b, d, c],
+            _ => [b, c, d],
+        };
         if size == 4 {
-            evaluate!(f32, d, put_d)
+            let args = inputs(dst.d(i).into(), b.d(i).into(), c.d(i).into());
+            dst.put_d(i, multiply_add::<23, 8>(args, neg, sub, status) as u32);
         } else {
-            evaluate!(f64, q, put_q)
+            let args = inputs(dst.q(i), b.q(i), c.q(i));
+            dst.put_q(i, multiply_add::<52, 11>(args, neg, sub, status));
         }
     }
-    // SAFETY: restore exactly the original control word.
-    unsafe {
-        std::arch::asm!("stmxcsr [{}]","ldmxcsr [{}]",in(reg)&mut after,in(reg)&saved,options(nostack))
-    };
-    *status |= after & 63;
     Some(dst)
+}
+
+#[test]
+fn software_fma_quiets_signaling_nan_and_retains_negative_underflow() {
+    let mut status = 0x1f80;
+    let nan = multiply_add::<23, 8>(
+        [0x4256_312e, 0xbfae_1837, 0x7f81_11ab],
+        false,
+        false,
+        &mut status,
+    );
+    assert_eq!((nan, status), (0x7fc1_11ab, 0x1f80 | INVALID));
+    let zero = multiply_add::<23, 8>([1, 0xbf00_0000, 0], false, false, &mut status);
+    assert_eq!(zero, 0x8000_0000);
+    assert_eq!(status, 0x1f80 | INVALID | DENORMAL | UNDERFLOW | INEXACT);
+}
+
+// Run the one instruction directly, with traps masked. All paths restore
+// the host control word before leaving the asm block.
+#[cfg(test)]
+#[test]
+fn fused_results_and_flags_match_native_with_masked_traps() {
+    if !std::is_x86_feature_detected!("fma") {
+        return;
+    }
+    macro_rules! compare {
+        ($op:literal, $prefix:expr, $float:ty, $bits:ty, $put:ident, $get:ident, $inputs:expr) => {{
+            let ins = Decoder::new(64, &[0xc4, 0xe2, $prefix, 0xb9, 0xc2], DecoderOptions::NONE)
+                .decode();
+            for [x, y, z] in $inputs {
+                for flags in 0..16 {
+                    let control = 0x1f80 | ((flags & 3) << 13) | ((flags & 4) << 4) | ((flags & 8) << 12);
+                    let mut saved = 0u32;
+                    let mut native = 0u32;
+                    let mut result = <$float>::from_bits(z);
+                    // SAFETY: hardware FMA was checked above, and all four
+                    // bytes of each MXCSR operand are valid for this block.
+                    unsafe {
+                        std::arch::asm!(
+                            "stmxcsr [{saved}]",
+                            "ldmxcsr [{control}]",
+                            $op,
+                            "stmxcsr [{native}]",
+                            "ldmxcsr [{saved}]",
+                            saved = in(reg) &mut saved,
+                            control = in(reg) &control,
+                            native = in(reg) &mut native,
+                            inout("xmm0") result,
+                            in("xmm1") <$float>::from_bits(x),
+                            in("xmm2") <$float>::from_bits(y),
+                            options(nostack)
+                        );
+                    }
+                    let mut status = control;
+                    let lane = |v: $bits| {
+                        let mut value = V::default();
+                        value.$put(0, v);
+                        value
+                    };
+                    let actual = fused(&ins, lane(z), lane(x), lane(y), &mut status).unwrap();
+                    assert_eq!((actual.$get(0), status), (result.to_bits(), native),
+                        "{}: {x:x} * {y:x} + {z:x}, control {control:x}", $op);
+                }
+            }
+        }};
+    }
+    let mut seed = 0x87bf_34b1_f2b0_8d6fu64;
+    let mut next = || {
+        seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1);
+        seed
+    };
+    // Tiny products, cancellation, infinities, competing NaNs and overflow.
+    let single = [
+        [1u32, 0xbf00_0000, 0],
+        [0x4256_312e, 0xbfae_1837, 0x7f81_11ab],
+        [0x3f80_0001, 0x3f7f_fffe, 0xbf80_0000],
+        [0x3f80_0000, 0xbf80_0000, 0x3f80_0000],
+        [0x7f80_0000, 0, 0],
+        [0x8000_0000, 0x3f80_0000, 0x8000_0000],
+        [0x0080_0000, 0x3f7f_ffff, 0],
+        [0x0080_0000, 0x3f7f_fffe, 0],
+        [0x8080_0000, 0x3300_0000, 0x0080_0000],
+        [0x8080_0000, 0x3280_0000, 0x0080_0000],
+        [0x7f80_0000, 1, 0xff80_0000],
+        [1, 0, 0x7f80_0000],
+        [0x7fc0_0001, 0x7f80_0002, 0xffc0_0003],
+        [0x7f80_0001, 0x7fc0_0002, 0xff80_0003],
+        [0x7f80_0000, 0, 0x7fc0_0001],
+        [0x7f7f_ffff, 0x3f80_0000, 1],
+        [0x3f00_0000, 0x3380_0000, 0x3f80_0000],
+    ];
+    compare!(
+        "vfmadd231ss xmm0, xmm1, xmm2",
+        0x71,
+        f32,
+        u32,
+        put_d,
+        d,
+        single
+            .into_iter()
+            .chain((0..1024).map(|_| std::array::from_fn(|_| next() as u32)))
+    );
+    let double = [
+        [1u64, 0xbfe0_0000_0000_0000, 0],
+        [0x7ff0_0000_0000_0123, 0, 0],
+        [0xfff8_0000_0000_0123, 0x7ff0_0000_0000_0124, 0],
+        [0x0010_0000_0000_0000, 0x3fef_ffff_ffff_ffff, 0],
+        [
+            0x3ff0_0000_0000_0001,
+            0x3fef_ffff_ffff_fffe,
+            0xbff0_0000_0000_0000,
+        ],
+    ];
+    compare!(
+        "vfmadd231sd xmm0, xmm1, xmm2",
+        0xf1,
+        f64,
+        u64,
+        put_q,
+        q,
+        double
+            .into_iter()
+            .chain((0..1024).map(|_| std::array::from_fn(|_| next())))
+    );
 }
