@@ -10656,11 +10656,11 @@ impl State {
             list.note_program(label);
         };
         let probe = if kind == DISPATCH {
-            // These temporal passes use the same packed tile list and write
-            // the same sun mask. Keep this experiment separate from the
-            // argument guard and its compute-to-indirect dependency.
+            // These temporal passes share a packed tile list and sun mask.
+            // Order compute UAV accesses separately from the indirect
+            // argument guard to prevent one-frame shadow flashes.
             static SUN_ORDER: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| {
-                std::env::var("JAXE_SUN_UAV_ORDER").as_deref() == Ok("1")
+                std::env::var("JAXE_SUN_UAV_ORDER").as_deref() != Ok("0")
             });
             if *SUN_ORDER && p.stages.first().is_some_and(|s| {
                 temporal_sun_order(&s.shader.hash, max, counter.is_some())
