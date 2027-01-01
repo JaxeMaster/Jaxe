@@ -4,7 +4,7 @@
 
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Condvar, Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use crate::object::{self, FENCE, HRESULT, Iid, Object, S_OK, Table, This, guid};
 use crate::resource::PAGEABLE_IIDS;
@@ -28,11 +28,13 @@ struct Fence {
     /// address.
     value: AtomicU64,
     flags: u32,
-    /// Events to set once the value reaches theirs (handles as integers).
-    waiters: Mutex<Vec<(u64, usize)>>,
-    /// Signalled whenever [`set`] publishes a new fence value so null-event
-    /// blocking callers of `SetEventOnCompletion` wake without lost signals.
-    changed: Condvar,
+    /// Outstanding requests only. A fence can be signalled backwards.
+    waiters: Mutex<Vec<(u64, Completion)>>,
+}
+
+enum Completion {
+    Event(usize),
+    Blocking(Arc<OnceLock<()>>),
 }
 
 fn fence<'a>(this: This) -> &'a Fence {
@@ -53,7 +55,6 @@ pub(crate) extern "system" fn create(
         value: AtomicU64::new(initial),
         flags,
         waiters: Mutex::new(Vec::new()),
-        changed: Condvar::new(),
     });
     object::hand_out(FENCE, fence, iid, &FENCE_IIDS, out)
 }
@@ -181,19 +182,27 @@ pub(crate) fn value(this: This) -> u64 {
 }
 impl Fence {
     /// Blocks until `self.value` reaches at least `value` (`SetEventOnCompletion`
-    /// with a null event handle). Invokes `settle` once without holding
-    /// `self.waiters` when `value` has not been reached yet, then waits on
-    /// `self.changed` under `self.waiters` so signals from [`set`] cannot be lost.
+    /// with a null event handle). Register under the same lock as [`set`]
+    /// before settling, which can both reach the target and rewind the fence.
     fn wait_null_event_with(&self, value: u64, settle: impl FnOnce()) -> HRESULT {
+        #[cfg(feature = "bench")]
+        let _producer = crate::producer_trace::time(crate::producer_trace::Kind::Fence);
+        // Keep the already-complete path lock-free. Check again under the
+        // registration lock in case a signal raced the first read.
         if self.value.load(Ordering::Acquire) >= value {
             return S_OK;
         }
+        let reached = {
+            let mut waiters = self.waiters.lock().unwrap_or_else(|e| e.into_inner());
+            if self.value.load(Ordering::Acquire) >= value {
+                return S_OK;
+            }
+            let reached = Arc::new(OnceLock::new());
+            waiters.push((value, Completion::Blocking(Arc::clone(&reached))));
+            reached
+        };
         settle();
-        let waiters = self.waiters.lock().unwrap_or_else(|e| e.into_inner());
-        let _waiters = self
-            .changed
-            .wait_while(waiters, |_| self.value.load(Ordering::Acquire) < value)
-            .unwrap_or_else(|e| e.into_inner());
+        reached.wait();
         S_OK
     }
 }
@@ -217,7 +226,7 @@ extern "system" fn set_event_on_completion(this: This, value: u64, event: *mut c
         set_event(event as usize);
         return S_OK;
     }
-    waiters.push((value, event as usize));
+    waiters.push((value, Completion::Event(event as usize)));
     #[cfg(feature = "diagnostics")]
     crate::copystat::fence_asked(event as usize);
     S_OK
@@ -231,17 +240,22 @@ pub(crate) fn set(this: This, value: u64) {
     // woken: the value they read changed.
     wake_address((&raw const fence.value) as *const c_void);
     crate::framewaits::reached(this as usize, value);
-    waiters.retain(|&(wanted, event)| {
-        let reached = wanted <= value;
-        if reached {
-            set_event(event);
-            #[cfg(feature = "diagnostics")]
-            crate::copystat::fence_set(event);
+    waiters.retain(|(wanted, completion)| {
+        if *wanted > value {
+            return true;
         }
-        !reached
+        match completion {
+            Completion::Event(event) => {
+                set_event(*event);
+                #[cfg(feature = "diagnostics")]
+                crate::copystat::fence_set(*event);
+            }
+            Completion::Blocking(reached) => {
+                let _ = reached.set(());
+            }
+        }
+        false
     });
-    drop(waiters);
-    fence.changed.notify_all();
 }
 pub(crate) extern "system" fn signal(this: This, value: u64) -> HRESULT {
     set(this, value);
@@ -276,12 +290,11 @@ static FUNCTIONS: Table<24> = {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, AtomicUsize};
     use std::time::{Duration, Instant};
 
     struct TestFence(This);
-    // SAFETY: `Fence` synchronizes all mutable fields via atomics, `Mutex`, and `Condvar`.
+    // SAFETY: `Fence` synchronizes mutable fields via atomics, Mutex and OnceLock.
     unsafe impl Send for TestFence {}
     unsafe impl Sync for TestFence {}
 
@@ -399,11 +412,52 @@ mod tests {
     }
 
     #[test]
+    fn null_wait_keeps_a_transient_completion_only_for_existing_waiters() {
+        use std::sync::mpsc::channel;
+
+        let f = Arc::new(TestFence::new(1));
+        let start = |target| {
+            let item = f.clone();
+            let (entered, entry) = channel();
+            let (proceed, gate) = channel();
+            let (finished, result) = channel();
+            let worker = std::thread::spawn(move || {
+                let hr = fence(item.ptr()).wait_null_event_with(target, || {
+                    entered.send(()).unwrap();
+                    gate.recv_timeout(Duration::from_secs(3)).unwrap();
+                });
+                finished.send(hr).unwrap();
+            });
+            entry.recv_timeout(Duration::from_secs(3)).unwrap();
+            (proceed, result, worker)
+        };
+        let (resume, first, a) = start(7);
+        let (resume_high, higher, b) = start(9);
+        set(f.ptr(), 7);
+        set(f.ptr(), 3);
+        let (resume_new, fresh, c) = start(7);
+        for gate in [resume, resume_high, resume_new] {
+            gate.send(()).unwrap();
+        }
+
+        let early = first.recv_timeout(Duration::from_secs(1)).ok();
+        assert_eq!(completed(f.ptr()), 3);
+        assert!(fresh.recv_timeout(Duration::from_millis(30)).is_err());
+        set(f.ptr(), 7);
+        assert_eq!(fresh.recv_timeout(Duration::from_secs(2)).unwrap(), S_OK);
+        assert!(higher.recv_timeout(Duration::from_millis(30)).is_err());
+        set(f.ptr(), 9);
+        assert_eq!(higher.recv_timeout(Duration::from_secs(2)).unwrap(), S_OK);
+        for worker in [a, b, c] {
+            worker.join().unwrap();
+        }
+        assert_eq!(early, Some(S_OK), "the first wait needed a second signal");
+    }
+
+    #[test]
     fn null_event_does_not_lose_signal_between_initial_check_and_wait() {
-        // Exercises the window between the initial unlocked check and entering
-        // `Condvar::wait` (including confirming `settle` runs without holding
-        // `waiters`, so calling `set` inside or concurrently with `settle`
-        // cannot deadlock or lose the wakeup).
+        // Settlement runs without the registration lock and can signal
+        // before the caller starts waiting on its completion.
         let f = Arc::new(TestFence::new(0));
         let settle_calls = AtomicUsize::new(0);
         let ptr = f.ptr();
@@ -435,7 +489,7 @@ mod tests {
         use windows_sys::Win32::Foundation::{CloseHandle, WAIT_OBJECT_0, WAIT_TIMEOUT};
         use windows_sys::Win32::System::Threading::{CreateEventW, WaitForSingleObject};
 
-        let f = TestFence::new(1);
+        let f = Arc::new(TestFence::new(1));
         // SAFETY: creating an unnamed manual-reset Win32 event.
         let ev_already = unsafe { CreateEventW(std::ptr::null(), 1, 0, std::ptr::null()) };
         let ev_later = unsafe { CreateEventW(std::ptr::null(), 1, 0, std::ptr::null()) };
@@ -447,7 +501,28 @@ mod tests {
         assert_eq!(set_event_on_completion(f.ptr(), 4, ev_later), S_OK);
         assert_eq!(unsafe { WaitForSingleObject(ev_later, 0) }, WAIT_TIMEOUT);
 
+        let item = f.clone();
+        let waiter = std::thread::spawn(move || {
+            set_event_on_completion(item.ptr(), 4, std::ptr::null_mut())
+        });
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while fence(f.ptr()).waiters.lock().unwrap().len() != 2 {
+            assert!(
+                Instant::now() < deadline,
+                "blocking request was never registered"
+            );
+            std::thread::yield_now();
+        }
         set(f.ptr(), 4);
+        set(f.ptr(), 1);
+        assert!(fence(f.ptr()).waiters.lock().unwrap().is_empty());
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while !waiter.is_finished() {
+            assert!(Instant::now() < deadline, "waiter missed the signal");
+            std::thread::yield_now();
+        }
+        assert_eq!(waiter.join().unwrap(), S_OK);
+        assert_eq!(completed(f.ptr()), 1);
         assert_eq!(
             unsafe { WaitForSingleObject(ev_later, 1000) },
             WAIT_OBJECT_0

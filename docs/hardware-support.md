@@ -38,7 +38,9 @@ For the RAM option, two consecutive samples with less than 3 GiB of physical or 
 
 ## Separate missing detail from low resolution
 
-Look in **Preview Launch** for `lod_scale`. The launcher multiplies **World detail (LOD)** by **Draw distance** and rounds down to a supported step. With world detail at 0.75, a 50% distance produces 0.25, the lowest step. Try changing only distance to 75% for a 0.5 result. Keep textures, population and upscaling fixed. Look at nearby faces, object outlines and signs at the same stop. More detail can increase streaming and video memory use. Return to the original distance if stutters increase.
+Look in **Preview Launch** for `lod_scale`. When the profile leaves this at `default` and **Draw distance** is 100%, the [trees option](driving-trials.md) extends the standard 1× object detail distance to 1.5×. Select **World detail (LOD)** 1 to keep 1×.
+
+The launcher multiplies an explicit **World detail (LOD)** by **Draw distance** and rounds down to a supported step. With world detail at 0.75, a 50% distance produces 0.25, the lowest step. Try changing only distance to 75% for a 0.5 result. Keep textures, population and upscaling fixed. Look at nearby faces, object outlines and signs at the same stop. More detail can increase streaming and video memory use. Return to the original distance if stutters increase.
 
 To try a smaller population independently, put `JAXE_CROWD_DENSITY=15;JAXE_TRAFFIC_DENSITY=15` in Advanced switches. Either percentage can be 10, 15 or 20. Remove those two overrides to return to the Detail controls. These percentages do not change object detail distance.
 

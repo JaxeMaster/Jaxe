@@ -11,6 +11,7 @@ use std::{
 use windows::Win32::Graphics::Direct3D12::*;
 
 pub(crate) mod budget;
+pub(crate) mod borg;
 mod chain;
 pub(crate) mod guard;
 mod edge;
@@ -135,6 +136,7 @@ struct Frame {
     chain: BTreeMap<String, u32>,
     commands: BTreeMap<String, u32>,
     edges: edge::Capture,
+    borg: BTreeMap<&'static str, borg::Strip>,
     branch_stats: BTreeMap<String, stats::Pair>,
     pending_tiles: BTreeMap<String, [u64; 16]>,
     reflections: BTreeMap<String, u32>,
@@ -164,6 +166,7 @@ struct History {
     pending: Option<Event>,
     chain_bursts: BTreeMap<u64, (u64, bool)>,
     edge_scan: edge::Scan,
+    borg: borg::Detector,
     inspected_through: u64,
     injection_through: u64,
     last: u64,
@@ -719,7 +722,10 @@ pub(crate) fn poll() {
                 MISSED.fetch_add(1, Relaxed);
             }
         } else if let Some(region) = item.region {
-            edge::retire(now, &item, region);
+            match region {
+                Region::Edge(r) => edge::retire(now, &item, r),
+                Region::Borg(grid) => borg::retire(now, &item, grid),
+            }
         } else if now.saturating_sub(item.frame) < 145 {
             let mut pairs = ShadowPairs::default();
             let mut extra = BTreeMap::new();
@@ -812,6 +818,9 @@ pub(crate) fn poll() {
     }
     edge::inspect(now);
     history(|h| {
+        if borg::requested() {
+            borg::inspect(h, now);
+        }
         if chain_enabled() {
             injection::inspect(h, now);
         }
@@ -931,7 +940,9 @@ fn acquire_trace(name: &str) -> Option<ID3D12Resource> {
 }
 
 fn recycle(item: Sample) {
-    let pool = if item.region.is_some() {
+    let pool = if matches!(item.region, Some(Region::Borg(_))) {
+        &borg::POOL
+    } else if item.region.is_some() {
         &EDGE_POOL
     } else if item.format == 0 && irradiance_sample(&item.name) {
         &IRRADIANCE_POOL
@@ -974,8 +985,14 @@ pub(crate) fn filter_stats(list: &HostList, src: &ID3D12Resource) {
     })));
 }
 
+#[derive(Clone, Copy)]
+enum Region {
+    Edge(edge::Region),
+    Borg(borg::Grid),
+}
+
 struct Sample {
-    region: Option<edge::Region>,
+    region: Option<Region>,
     buffer: ID3D12Resource,
     frame: u64,
     name: String,
@@ -1627,6 +1644,19 @@ fn capture(
     motion: Option<[f32; 2]>,
     mip: u32,
 ) -> bool {
+    capture_rows(list, tex, name, state, area, motion, mip, None)
+}
+
+fn capture_rows(
+    list: &HostList,
+    tex: &ID3D12Resource,
+    name: String,
+    state: u32,
+    area: [u32; 2],
+    motion: Option<[f32; 2]>,
+    mip: u32,
+    trace: Option<borg::Tap>,
+) -> bool {
     // SAFETY: the source belongs to the bound dispatch.
     let d = unsafe { tex.GetDesc() };
     let format = d.Format.0 as u32;
@@ -1700,8 +1730,13 @@ fn capture(
         left &= !1;
     }
     let rows = h.min(4);
-    let Some(buffer) = acquire() else {
-        return false;
+    let (buffer, grid) = if let Some(tap) = trace {
+        let Some(grid) = tap.grid(format, [w, h], left) else { return false };
+        let Some(buffer) = borg::acquire() else { return false };
+        (buffer, Some(grid))
+    } else {
+        let Some(buffer) = acquire() else { return false };
+        (buffer, None)
     };
     let mut moved = crate::barriers::read_first(tex, state, false);
     if let Some(pair) = &mut moved {
@@ -1713,7 +1748,7 @@ fn capture(
         crate::barriers::record_textures(&list.list, std::slice::from_ref(a));
     }
     for i in 0..rows {
-        let y = (2 * i + 1) * h / (2 * rows);
+        let y = grid.map_or_else(|| (2 * i + 1) * h / (2 * rows), |g| g.y(i));
         let region = D3D12_BOX {
             left,
             top: y,
@@ -1724,14 +1759,14 @@ fn capture(
         };
         copy_region(&list.list, tex, &buffer, d.Format, mip, region, i as u64 * ROW as u64, pitch);
     }
-    if mip == 0 && !volume && edge::enabled() {
+    if grid.is_none() && mip == 0 && !volume && edge::enabled() {
         edge::sample(list, tex, &name, &d, [w, h], motion);
     }
     if let Some([_, b]) = &moved {
         crate::barriers::record_textures(&list.list, std::slice::from_ref(b));
     }
     list.lighting_probe(Probe(Some(Sample {
-        region: None,
+        region: grid.map(Region::Borg),
         buffer,
         frame: 0,
         name,
@@ -1770,6 +1805,9 @@ pub(crate) fn fsr(
             "AMD lighting: FSR history reset"
         );
     }
+    if borg::requested() && let Some(tex) = host[0] {
+        borg::fsr(list, tex, render, false);
+    }
     if !enabled() {
         return;
     }
@@ -1794,13 +1832,21 @@ pub(crate) fn fsr(
     }
 }
 pub(crate) fn output(list: &HostList, tex: &ID3D12Resource, size: [u32; 2]) {
+    if borg::requested() && crate::flash::monitor() {
+        borg::fsr(list, tex, size, true);
+    }
     if enabled() && !capture(list, tex, "fsr_out".into(), 8, size, None, 0) {
         MISSED.fetch_add(1, Relaxed);
     }
 }
 
 type Output = (Arc<crate::resource::HostTexture>, String, u32);
-pub(crate) struct Targets(Vec<Output>, Vec<chain::Buffer>, Option<trace::Query>, Option<Box<budget::Pending>>);
+pub(crate) struct Targets {
+    regular: Option<Regular>,
+    borg: Vec<borg::Output>,
+}
+
+struct Regular(Vec<Output>, Vec<chain::Buffer>, Option<trace::Query>, Option<Box<budget::Pending>>);
 
 fn gather_role(slot: u8, entry: u32, out: bool) -> Option<&'static str> {
     Some(match (slot, entry, out) {
@@ -1820,17 +1866,32 @@ pub(crate) fn before(
     work: trace::Work<'_>,
     views: impl FnOnce() -> Vec<Named>,
 ) -> Option<Targets> {
+    if borg::requested() && p.stages.first()?.shader.hash == guard::TEMPORAL && crate::flash::monitor() {
+        let named = views();
+        let borg = borg::before(list, &named);
+        let regular = regular_before(list, p, work, || named);
+        return Some(Targets { regular, borg });
+    }
+    regular_before(list, p, work, views).map(|regular| Targets { regular: Some(regular), borg: Vec::new() })
+}
+
+fn regular_before(
+    list: &HostList,
+    p: &HostPipeline,
+    work: trace::Work<'_>,
+    views: impl FnOnce() -> Vec<Named>,
+) -> Option<Regular> {
     if budget::enabled() {
         let hash = p.stages.first()?.shader.hash.as_str();
         if budget::entries(hash).next().is_some() {
             let pending = budget::begin(list, hash, &views())?;
-            return Some(Targets(Vec::new(), Vec::new(), None, Some(Box::new(pending))));
+            return Some(Regular(Vec::new(), Vec::new(), None, Some(Box::new(pending))));
         }
     }
     if guard::enabled() && !chain_enabled() && p.stages.first()?.shader.hash == guard::TEMPORAL {
         let [a, b] = stats::samples(guard::TEMPORAL, chain::dispatch_id())?;
         chain::copy_buffers(list, vec![a]);
-        return Some(Targets(Vec::new(), vec![b], None, None));
+        return Some(Regular(Vec::new(), vec![b], None, None));
     }
     if !enabled() {
         return None;
@@ -2252,10 +2313,12 @@ pub(crate) fn before(
     } else {
         None
     };
-    Some(Targets(outputs, buffers, query, None))
+    Some(Regular(outputs, buffers, query, None))
 }
 pub(crate) fn after(list: &HostList, targets: Option<Targets>) {
-    if let Some(Targets(outputs, buffers, query, budget)) = targets {
+    let Some(targets) = targets else { return };
+    borg::after(list, targets.borg);
+    if let Some(Regular(outputs, buffers, query, budget)) = targets.regular {
         if let Some(pending) = budget {
             pending.finish(list);
             return;

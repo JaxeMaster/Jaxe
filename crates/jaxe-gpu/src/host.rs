@@ -8079,6 +8079,8 @@ impl CardInputs {
 }
 
 pub(crate) fn prepare_card_inputs(lists: &[crate::list::Detached], order: &[usize]) -> CardInputs {
+    #[cfg(feature = "bench")]
+    let _producer = crate::producer_trace::time(crate::producer_trace::Kind::Prepare);
     let runs: Vec<_> = order.iter().map(|&i| lists[i].host()).collect();
     let mut inputs = CardInputs(Vec::new(), SubmissionWrites::default(), None);
     scan_card_inputs(&runs, &mut inputs.0, &mut inputs.1);
@@ -9039,7 +9041,17 @@ fn relay_worker() {
                     host.fences[queue]
                         .SetEventOnCompletion(target, event)
                         .map(|()| {
+                            let registered = crate::queue_trace::begin();
                             wait_card(event, "the relay");
+                            if let Some(registered) = registered {
+                                let (arm, wait) = if queue == crate::queues::GRAPHICS {
+                                    ("graphics_register", "graphics_wait")
+                                } else {
+                                    ("compute_register", "compute_wait")
+                                };
+                                crate::queue_trace::span(arm, waiting, registered, target);
+                                crate::queue_trace::elapsed(wait, registered, target);
+                            }
                         })
                 };
                 if waited.is_err() {
@@ -11204,6 +11216,8 @@ impl Host {
     /// Their mappings and writes share a queue throughout the run. Consumers
     /// on the host queues wait for independent copies through behind_copies.
     fn pieces_send(&self, number: u64) {
+        #[cfg(feature = "bench")]
+        let _producer = crate::producer_trace::time(crate::producer_trace::Kind::CopyGeometry);
         let _zone = jaxe_tracy::zone!("pieces_send");
         let copies = crate::pieces::take();
         if copies.is_empty() {
@@ -11282,6 +11296,8 @@ impl Host {
         }
         let send = |sc: &mut Scratch, drained: Option<crate::texevents::Drained>, mips_take_us: u64| {
             let t2 = std::time::Instant::now();
+            #[cfg(feature = "bench")]
+            let _send = crate::producer_trace::activity("texture_batch", None);
             if crate::stream_work::copy_waits() {
                 stream_copy::resolve(self, number, readers, &sc.ops, drained.as_ref())
                     .unwrap_or_else(|e| fail(format_args!("pending texture copies: {e}")));
@@ -11291,6 +11307,8 @@ impl Host {
             let has_drain_uploads = drained.as_ref().is_some_and(|d| !d.uploads.is_empty());
 
             let batch = (has_mips || has_drain_uploads) && crate::perf_flags::aim_streaming();
+            #[cfg(feature = "bench")]
+            let release;
             if has_mips || has_drain_uploads {
                 // One filled again is moved out of the state running lists
                 // may read it in.
@@ -11588,6 +11606,8 @@ impl Host {
                     }
                 }
 
+                #[cfg(feature = "bench")]
+                crate::producer_trace::since("texture_mips", t2, sc.ops.len() as u64);
                 // A fresh texture can cross queues in COMMON. Refreshes and
                 // mip handles depend on earlier graphics work and stay here.
                 let mut stream = stream_copy::Batch::new();
@@ -11598,6 +11618,8 @@ impl Host {
                 if let Some(d) = drained.as_ref()
                     && !d.uploads.is_empty()
                 {
+                    #[cfg(feature = "bench")]
+                    let _upload = crate::producer_trace::activity("texture_upload", None);
                     let read = crate::texevents::shader_read();
                     let bytes = if crate::stream_work::budget() {
                         d.uploads
@@ -11731,10 +11753,14 @@ impl Host {
                         ));
                     }
                     keep_small(number, (lease, list), Vec::new());
+                    #[cfg(feature = "bench")]
+                    crate::producer_trace::since("texture_execute", t_exec, 0);
                     mips_exec_us += t_exec.elapsed().as_micros() as u64;
                 }
 
                 let t_post = std::time::Instant::now();
+                #[cfg(feature = "bench")]
+                let _publish = crate::producer_trace::activity("texture_publish", None);
                 if has_mips {
                     for s in &sc.seen {
                         s.hosted.drained();
@@ -11780,7 +11806,23 @@ impl Host {
                     MIPS_STATS[5].fetch_add(mips_exec_us, Ordering::Relaxed);
                     MIPS_STATS[6].fetch_add(t_post.elapsed().as_micros() as u64, Ordering::Relaxed);
                 }
+                #[cfg(feature = "bench")]
+                {
+                    drop(_publish);
+                    release = crate::producer_trace::work();
+                }
+            } else {
+                #[cfg(feature = "bench")]
+                {
+                    release = None;
+                }
             }
+            #[cfg(feature = "bench")]
+            if let Some(timer) = release {
+                timer.finish("texture_release", 0);
+            }
+            #[cfg(feature = "bench")]
+            let clear = crate::producer_trace::work();
             sc.ops.clear();
             sc.seen.clear();
             sc.seen_idx.clear();
@@ -11792,9 +11834,21 @@ impl Host {
             sc.drain_textures.clear();
             sc.to_copy.clear();
             sc.to_read.clear();
+            #[cfg(feature = "bench")]
+            if let Some(timer) = clear {
+                timer.finish("texture_clear", 0);
+            }
 
             if let Some(drained) = drained {
+                #[cfg(feature = "bench")]
+                let linger = crate::producer_trace::work().map(|t| (t, drained.unbind.len()));
                 crate::texevents::linger_batch(drained.unbind, number);
+                #[cfg(feature = "bench")]
+                if let Some((timer, n)) = linger {
+                    timer.finish("texture_linger", n as u64);
+                }
+                #[cfg(feature = "bench")]
+                let collect = crate::producer_trace::work().map(|t| (t, drained.uploads.len()));
                 for upload in drained.uploads {
                     if let Some(buffer) = upload.buffer() {
                         sc.buffers.push(buffer);
@@ -11803,9 +11857,25 @@ impl Host {
                 if batch {
                     sc.stream.unique_uploads(&mut sc.buffers);
                 }
+                #[cfg(feature = "bench")]
+                if let Some((timer, n)) = collect {
+                    timer.finish("texture_collect", n as u64);
+                }
+                #[cfg(feature = "bench")]
+                let retire = crate::producer_trace::work().map(|t| (t, sc.buffers.len()));
                 retire_vec(std::mem::take(&mut sc.buffers));
+                #[cfg(feature = "bench")]
+                if let Some((timer, n)) = retire {
+                    timer.finish("texture_retire", n as u64);
+                }
+                #[cfg(feature = "bench")]
+                let mirror = crate::producer_trace::work().map(|t| (t, drained.mirrors.len()));
                 for handle in drained.mirrors {
                     crate::descriptor::mirror_now(handle);
+                }
+                #[cfg(feature = "bench")]
+                if let Some((timer, n)) = mirror {
+                    timer.finish("texture_mirror", n as u64);
                 }
             }
             let tail_us = t2.elapsed().as_micros() as u64;
@@ -11835,6 +11905,8 @@ impl Host {
                         .sum(),
                 );
             }
+            #[cfg(feature = "bench")]
+            crate::producer_trace::since("mips_take", t0, sc.ops.len() as u64);
             let mut mips_take_us = t0.elapsed().as_micros() as u64;
             // Same graphics queue and submission lifetime. A ready prefix can
             // execute while take() finishes the remaining CPU detiles.
@@ -11846,6 +11918,8 @@ impl Host {
             }
             let t1 = std::time::Instant::now();
             let drained = crate::texevents::take();
+            #[cfg(feature = "bench")]
+            crate::producer_trace::since("texture_take", t1, drained.as_ref().map_or(0, |d| d.uploads.len() as u64));
             TEX_PARTS[1].fetch_add(t1.elapsed().as_micros() as u64, Ordering::Relaxed);
             send(sc, drained, mips_take_us);
             let t3 = std::time::Instant::now();
@@ -11874,6 +11948,8 @@ impl Host {
                     crate::texevents::nulled();
                 }
             }
+            #[cfg(feature = "bench")]
+            crate::producer_trace::since("texture_slots", t3, 0);
             TEX_PARTS[3].fetch_add(t3.elapsed().as_micros() as u64, Ordering::Relaxed);
         });
     }
@@ -14195,6 +14271,8 @@ impl Host {
         after: [u64; 2],
         inputs: Option<CardInputs>,
     ) {
+        #[cfg(feature = "bench")]
+        let _producer = crate::producer_trace::time(crate::producer_trace::Kind::Submit);
         if order.is_empty() {
             crate::list::recycle(lists, &order);
             return;
@@ -19752,6 +19830,10 @@ impl Meter {
         let now = std::time::Instant::now();
         if let Some(before) = self.presented.replace(now) {
             let us = (now - before).as_micros().min(u128::from(u32::MAX)) as u32;
+            #[cfg(feature = "bench")]
+            if crate::producer_trace::detailed() {
+                crate::producer_trace::emit("frame", now, u64::from(us) * 1000, crate::frame::current(), false);
+            }
             crate::frame_lab::frame(us);
             self.intervals.push(us);
             hitches::TOTALS.count(us);

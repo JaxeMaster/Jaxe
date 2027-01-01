@@ -1,4 +1,18 @@
 @'
+advice.title|Revisar ajustes ({0})
+advice.hide|Ocultar
+advice.all|Aplicar todo
+advice.apply|Aplicar
+advice.pool|Con este l\u00edmite, la carga de recursos podr\u00eda ocupar casi toda la memoria de v\u00eddeo. Reserva espacio para renderizar.
+advice.manage|La gesti\u00f3n autom\u00e1tica de memoria est\u00e1 desactivada. Auto puede reducir el detalle de las texturas si falta memoria.
+advice.texture|La calidad alta de carga de texturas requiere m\u00e1s memoria de v\u00eddeo. El perfil elige Baja en este equipo.
+advice.shared|La GPU comparte la RAM del sistema. El perfil elige Baja para reducir la carga de texturas.
+advice.size|4K requiere b\u00faferes m\u00e1s grandes. Prueba 1080p para reducir el uso de memoria.
+advice.fg|La generaci\u00f3n de fotogramas necesita b\u00faferes adicionales. Desactivarla puede liberar memoria de v\u00eddeo.
+advice.cap|Este l\u00edmite activa la generaci\u00f3n de fotogramas. Elige 30 para mantener la misma tasa de juego sin generar fotogramas.
+advice.taa|La generaci\u00f3n de fotogramas tiene prioridad y mantiene TAA activo. El valor predeterminado coincide con el de inicio.
+advice.over|Varias lecturas superaron el presupuesto de VRAM. Prueba Auto para la memoria de carga o reduce el detalle de las texturas.
+advice.sample|Mayor uso relativo de VRAM registrado en la GPU de {0} GB   {1} MiB usados / {2} MiB de presupuesto
 opt.Focused|Enfocado
 lens.focused|Aten\u00faa los destellos fuera del centro, elimina los reflejos de color y limita el resplandor. Reinicia para aplicar.
 btn.updateFg|Obtener el \u00faltimo NoExcuse-FG
@@ -428,6 +442,7 @@ sw.copied|Copiado. Pega en las opciones avanzadas para restaurar.
 sw.manual|Opci\u00f3n manual de Extra.
 sw.JAXE_LEGACY_AVX|Compatibilidad AVX autom\u00e1tica en CPU antiguas. Desactivarla con 0 puede impedir el inicio.
 sw.JAXE_LEGACY_BMI|Compatibilidad BMI autom\u00e1tica en modo AVX antiguo. Usa 0 para desactivarla durante las pruebas.
+sw.JAXE_BORG_TRACE|Diagn\u00f3stico de manchas verdes en Radeon. Registra posiciones y colores. Desactivado por defecto. Puede reducir los FPS.
 sw.JAXE_NATIVE_RENDER|Renderizado nativo. Usa 0 para desactivarlo en pruebas o workers-callbacks para el valor predeterminado.
 sw.title|Variables - referencia JAXE_
 sw.note|Las variables avanzadas son pares CLAVE=valor separados por ';' (solo nombres JAXE_), aplicados al final sobre todo lo dem\u00e1s. Stock = lo que fija el launcher con cada opci\u00f3n en su valor predeterminado; Active = lo que fijar\u00e1 el pr\u00f3ximo inicio con tus opciones (un valor distinto se muestra en el color de acento). Elige una fila, edita el valor y pulsa Insertar variable.

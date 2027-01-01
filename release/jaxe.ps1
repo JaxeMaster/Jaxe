@@ -577,6 +577,7 @@ function Get-Hardware {
 }
 
 $Defaults = [ordered]@{
+    AdviceDismissed = '' # Local UI state, excluded from exported and saved profiles.
     NativeFsrExact = 'Off' # Legacy key. Only the Upscaler dropdown selects a provider now.
     NoExcuseMode = 'Quality'
     KeroseneChannel = 'Jaxe managed'
@@ -1419,6 +1420,7 @@ function Start-RebarProbe {
     $button = $script:barChip
     $button.IsEnabled = $false
     $button.Tag = $null
+    if ($script:advicePanel) { Update-HardwareAdvice -RefreshInspector }
     $button.ToolTip = $null
     $button.Label.Text = 'ReBAR: Checking...'
     $button.Uploads.Text = 'Checking direct GPU uploads'
@@ -10221,6 +10223,7 @@ function Set-RebarStatus($result, $system = (Get-RebarSystem), [string]$Failure 
     }
     $script:barSnapshot = @{ Result=$result; System=$system; Failure=$Failure }
     Update-RebarDisplay
+    if ($script:advicePanel) { Update-HardwareAdvice -RefreshInspector }
 }
 
 function Update-RebarDisplay {
@@ -10581,6 +10584,7 @@ function Show-SwitchesGuide {
         ,@('JAXE_REFLECTION_RULES', '1', 'Apply linked temporal cache and spatial-filter corrections. Changes the four affected shader keys.')
         ,@('JAXE_FIXED_PARITY', '1', 'Test fixed checkerboard parity in selected FinalGather replacements. Keeps frame-varying noise.')
         ,@('JAXE_REFLECTION_SYNC', '1', 'AMD test: GPU barriers before and after recognized reflection passes.')
+        ,@('JAXE_BORG_TRACE', '1', 'Radeon green patch diagnostics. Logs sample positions and colors. Off by default. May reduce FPS.')
         ,@('JAXE_LIGHTING_PROBES', '1', 'AMD diagnostics: measure lighting and FSR textures around flicker events. Off by default. May affect performance.')
         ,@('JAXE_LIGHTING_DEEP', '1', 'Identify candidate atlas writers and measure adjacent shadow updates. Requires lighting probes.')
         ,@('JAXE_PROBE_CHAIN', '1', 'Sample ray records, atlas injection, filter mips and temporal GI. Enable the lighting monitor and probes too. Readbacks can affect timing.')
@@ -11296,6 +11300,7 @@ function Invoke-RowChanged([string]$key) {
         try { Set-Val 'AmdNrRuntime' } finally { $script:uiSetting = $false }
     }
     $s[$key] = Get-Val $boxes[$key]
+    if ($s.AdviceDismissed -and $s.AdviceDismissed.Contains("|$key=")) { $s.AdviceDismissed = '' }
     # Keep manual choices consistent with Get-Launch. Only an explicit edit
     # resolves a conflict, so opening a saved profile leaves it untouched.
     if ($s.Taa -in 'Native TAA (no upscaler)', 'Off' -and $s.Upscaler -in 'FSR', 'XeSS', 'FSR 4.1.2 Lite (Experimental)', 'DittoSR (Experimental)', 'ANR SR (Experimental)', 'ANR RR (Experimental)', 'NoExcuse-SR', 'FSR 4 INT8 Exact (RX 6000/7000)', 'FSR 4 FP8 Exact (RX 9000)') {
@@ -11772,6 +11777,7 @@ $smallCardBtn.Add_Click({
 $profNote.Child = $pnS
 [void]$pPlBody.Children.Add($profNote)
 $script:uiProfNote = $profNote
+. "$PSScriptRoot\launcher\hardware-advice.ps1"
 $legacySection = New-UiSection $pPl 'GPU compatibility'
 $legacySection.Head.Visibility = 'Collapsed'
 $legacySection.Wrap.Margin = '0,8,0,0'
@@ -11949,12 +11955,15 @@ function Get-LastSession($folder = $Root) {
     $gapRx = [regex]'^(\S+?)Z\s.*?jaxe_gpu::host\S*\s+times between presents.*?longest ([\d.]+)'
     # flash::report runs once per second, host FPS about every five seconds.
     # Keep one severe report per host window, even if quiet seconds follow it.
+    $play = $false; $scene = $false; $discreteMB = 0
+    $vram = $null; $overSince = $null; $repeatedOver = $false
     $shadowKey = $null; $shadowState = $null; $lastDip = $null; $pendingDip = $null; $windows = 0
     if ($err.Name -match '^run-(\d{8}-\d{6})\.log\.err$') {
         $meta = Join-Path $err.DirectoryName "settings-$($Matches[1]).txt"
         if ([IO.File]::Exists($meta)) {
             try {
                 foreach ($row in (Get-Content -LiteralPath $meta -TotalCount 8 -ErrorAction Stop)) {
+                    if ($row -match '^release=\S+ mode=play startedUtc=') { $play = $true }
                     if ($row -match '^shadowTest=([a-z0-9.-]{1,180}) (base|trial|saved|aggressive)$') {
                         $shadowKey = $Matches[1]; $shadowState = $Matches[2]; break
                     }
@@ -11970,6 +11979,33 @@ function Get-LastSession($folder = $Root) {
         $fs = New-Object IO.FileStream($err.FullName, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::ReadWrite)
         $rd = New-Object IO.StreamReader($fs)
         while ($null -ne ($line = $rd.ReadLine())) {
+            # Keep memory history in the existing background pass. The engine tells us
+            # whether the previous GPU was discrete, including legacy fallback devices.
+            if ($play -and !$scene) {
+                if ($line.Contains('automatic memory profile')) {
+                    $sample = $line -replace '\x1b\[[0-9;]*m',''
+                    if ($sample -match '\bbytes=(\d{1,15}) policy_bytes=(\d{1,15}) discrete=true\b' -and
+                        $Matches[1] -eq $Matches[2]) { $discreteMB = [long]$Matches[1] -shr 20 }
+                }
+                if ($line.Contains('first_scene') -and ($line -replace '\x1b\[[0-9;]*m','') -match 'jaxe_gpu::session: boot stage=first_scene\b') { $scene = $true }
+            }
+            if ($scene -and $discreteMB -and $line.Contains('own memory in use')) {
+                $sample = $line -replace '\x1b\[[0-9;]*m',''
+                $time = [datetime]::MinValue
+                if ($sample -match '^(\S{10,35})Z\s.*?jaxe_gpu::hostmem: .*?own memory in use (\d{1,7}) of a budget of (\d{1,7}),' -and
+                    [datetime]::TryParse($Matches[1], $inv, [Globalization.DateTimeStyles]::None, [ref]$time)) {
+                    $used = [int]$Matches[2]; $budget = [int]$Matches[3]
+                    if (!$budget) { $overSince = $null; continue }
+                    # Compare paired samples. The available budget changes during play.
+                    if (!$vram -or $used / $budget -gt $vram.Used / $vram.Budget) {
+                        $vram = @{ Used=$used; Budget=$budget; Capacity=$discreteMB }
+                    }
+                    if ($used -le $budget) { $overSince = $null }
+                    elseif (!$overSince -or $time -lt $overSince -or ($time - $overSince).TotalSeconds -gt 90) { $overSince = $time }
+                    elseif (($time - $overSince).TotalSeconds -ge 5) { $repeatedOver = $true }
+                }
+                continue
+            }
             if ($shadowKey -and $line.Contains('AMD lighting: sampled frames')) {
                 $sample = $line -replace "\x1b\[[0-9;]*m", ''
                 if ($sample -match '^(\S+?)Z\s.*?jaxe_gpu::flash\S*\s+AMD lighting: sampled frames samples=(\d{1,8})\b.*?\bsevere=(\d{1,8})\b') {
@@ -12020,6 +12056,7 @@ function Get-LastSession($folder = $Root) {
     $b = @($busy | Sort-Object)
     $when = if ($err.Name -match '^run-(\d{8}-\d{6})') { [datetime]::ParseExact($Matches[1], 'yyyyMMdd-HHmmss', $inv) } else { $err.LastWriteTime }
     [pscustomobject]@{
+        Vram = $vram; RepeatedOver = $repeatedOver
         ShadowKey = $shadowKey; ShadowState = $shadowState; RepeatedDips = ($windows -ge 2)
         When = $when; Minutes = [int]($end - $start).TotalMinutes; Avg = [int][Math]::Round(($all | Measure-Object -Average).Average)
         Busy = $(if ($b.Count -ge 3) { [int][Math]::Round($b[[int][Math]::Floor($b.Count / 2)]) } else { $null }); Freezes = $freezes; Hitches = $hitches
@@ -12058,7 +12095,8 @@ function Set-LastSessionCard($ls) {
         if ($flickerCard) { Update-FlickerCard (Get-Launch $hw $s) }
         return
     }
-    $tip = if ($ls.Busy -and $ls.Busy -lt 45) { TL 'ui.lsTipCpu' 'Busy areas are limited by the processor, not the card. Detail > World detail (LOD) 0.5 helps there most.' }
+    $tip = if ($ls.RepeatedOver) { TL 'advice.over' 'Repeated VRAM readings exceeded the budget. Try Auto for streaming memory or lower texture detail.' }
+        elseif ($ls.Busy -and $ls.Busy -lt 45) { TL 'ui.lsTipCpu' 'Busy areas are limited by the processor, not the card. Detail > World detail (LOD) 0.5 helps there most.' }
         elseif ($ls.Freezes -gt 2) { TL 'ui.lsTipFreeze' 'Several freezes: if they keep coming, run Tools > Compile Shaders before playing.' }
         else { TL 'ui.lsTipOk' 'Ran smoothly. Nothing to change.' }
     $tipT = New-Tb $tip 12.5 'MutedBrush' -Wrap; $tipT.VerticalAlignment = 'Center'; $tipT.LineHeight = 18
@@ -12073,7 +12111,24 @@ function Set-LastSessionCard($ls) {
             New-LsStat (TL 'ui.lsFreezes' 'Freezes') "$($ls.Freezes)" (TL 'ui.lsFreezesSub' 'over half a second') 3 ($ls.Freezes -gt 2)
         }),
         (Set-Cell $tipT 4)))
-    $uiLsCard.Child = $g
+    if ($ls.Vram) {
+        $stack = New-Stack
+        $sample = $ls.Vram
+        $tone = if ($ls.RepeatedOver) { 'WarnBrush' } else { 'MutedBrush' }
+        $caption = (TL 'advice.sample' 'Highest recorded VRAM share on the {0} GB GPU   {1} MiB used / {2} MiB budget') -f
+            [math]::Round($sample.Capacity / 1024.0,1), $sample.Used, $sample.Budget
+        $label = New-Tb $caption 12.5 $tone -Wrap
+        $label.Margin = '0,14,0,6'
+        $meter = New-Object Windows.Controls.ProgressBar
+        $meter.Height = 6
+        $meter.Maximum = $sample.Budget
+        $meter.Value = [math]::Min($sample.Used, $sample.Budget)
+        Res $meter 'Foreground' $tone
+        Res $meter 'Background' 'Surface3Brush'
+        [Windows.Automation.AutomationProperties]::SetName($meter, $caption)
+        [void](Add-Kids $stack @($g,$label,$meter))
+        $uiLsCard.Child = $stack
+    } else { $uiLsCard.Child = $g }
     $tipT.Tag = $tip
     $script:sessionTip = $tipT
     if ($flickerCard) { Update-FlickerCard (Get-Launch $hw $s) }
@@ -14251,6 +14306,9 @@ function Set-Desc($key) {
         [void]$vg.Children.Add((Set-Cell $vb ($i * 2))); $i++
     }
     [void]$b.Children.Add($vg)
+    if ($script:adviceByKey -and $script:adviceByKey[$key]) {
+        [void]$b.Children.Add((New-Tb $script:adviceByKey[$key].Message 13 'WarnBrush' -Wrap))
+    }
     if ($mod -and !$script:nrOverrides.ContainsKey($key) -and !($key -eq 'D_global_illumination_quality' -and !$boxes[$key].IsEnabled)) {
         $rb = New-Btn (TL 'ui.resetSetting' 'Back to default') 'Btn' 'E777'; $rb.Margin = '0,10,0,0'; $rb.HorizontalAlignment = 'Stretch'; $rb.MinHeight = 36; $rb.Tag = $key
         $rb.Add_Click({
@@ -14595,6 +14653,7 @@ function Show-Tier([switch]$FromEdit) {
         $preview.Summary
     } catch { '' }
     $script:inspectorLaunch = $preview
+    Update-HardwareAdvice
     $script:packSelections = $preview.Env.JAXE_SUPPORT_PACK -split ','
     Update-CpuRamBadge $hw $s.SupportPack $script:packSelections
     foreach ($key in 'PackStorage','PackTextures','PackRam','PackApu','PackDsp') {

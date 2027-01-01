@@ -2895,6 +2895,8 @@ struct Job {
 /// where no lock of the layer is held: the arena's entries take a lock of the title's), with
 /// the scratch the title gave it ([`title_scratch`]).
 pub(crate) fn built(list: usize, count: u32, descs: *const u8) {
+    #[cfg(feature = "bench")]
+    let _producer = crate::producer_trace::time(crate::producer_trace::Kind::Accel);
     let Some(ready) = ready() else { return };
     C[C_CALL_BUILDS].fetch_add(1, Ordering::Relaxed);
     let count = u64::from(count.min(4096));

@@ -6150,6 +6150,8 @@ impl State {
     /// (`DispatchX` with the hardware's `USE_THREAD_DIMENSIONS`), else
     /// thread groups.
     pub(crate) fn dispatch(&mut self, list: &HostList, x: u32, y: u32, z: u32, threads: bool) {
+        #[cfg(feature = "bench")]
+        let _producer = crate::producer_trace::time(crate::producer_trace::Kind::Compute);
         let fog = self.pending_fog();
         if crate::perf_flags::stage_barriers() {
             list.stages.shader(true);
@@ -6484,6 +6486,11 @@ impl State {
                     && crate::lighting_probe::enabled() {
                     // The atlas is indexed through a table word even when not statically named.
                     entries.push(79);
+                }
+                if table_plan.slot == 1 && stage.shader.hash == crate::lighting_probe::guard::TEMPORAL
+                    && crate::lighting_probe::borg::requested() && crate::flash::monitor()
+                {
+                    entries.extend(crate::lighting_probe::borg::ENTRIES);
                 }
                 if table_plan.slot == 1 && crate::lighting_probe::budget::enabled() {
                     entries.extend(crate::lighting_probe::budget::entries(&stage.shader.hash));
@@ -7684,6 +7691,8 @@ impl State {
     }
 
     pub(crate) fn dispatch_mesh(&mut self, list: &HostList, x: u32, ret_b_direct: bool) {
+        #[cfg(feature = "bench")]
+        let _producer = crate::producer_trace::time(crate::producer_trace::Kind::Mesh);
         if x == 0 && self.empty_draw(list) {
             return;
         }
@@ -9823,6 +9832,8 @@ impl State {
         first: u32,
         first_instance: u32,
     ) {
+        #[cfg(feature = "bench")]
+        let _producer = crate::producer_trace::time(crate::producer_trace::Kind::Draw);
         if (vertices == 0 || instances == 0) && self.empty_draw(list) {
             return;
         }
@@ -10032,6 +10043,8 @@ impl State {
         base: i32,
         first_instance: u32,
     ) {
+        #[cfg(feature = "bench")]
+        let _producer = crate::producer_trace::time(crate::producer_trace::Kind::Draw);
         if (indices == 0 || instances == 0) && self.empty_draw(list) {
             return;
         }
@@ -10666,6 +10679,17 @@ impl State {
             list.note_program(label);
         };
         let probe = if kind == DISPATCH {
+            // These temporal passes share a packed tile list and sun mask.
+            // Order compute UAV accesses separately from the indirect
+            // argument guard to prevent one-frame shadow flashes.
+            static SUN_ORDER: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| {
+                std::env::var("JAXE_SUN_UAV_ORDER").as_deref() != Ok("0")
+            });
+            if *SUN_ORDER && p.stages.first().is_some_and(|s| {
+                temporal_sun_order(&s.shader.hash, max, counter.is_some())
+            }) {
+                crate::barriers::compute_uav_wait(list);
+            }
             let irradiance = if (crate::lighting_probe::trace::enabled()
                 || crate::lighting_probe::guard::enabled()) && len >= 12
                 && p.stages.first().is_some_and(|s| s.shader.hash == "f607780aa8e502d0")
@@ -11667,6 +11691,24 @@ fn indirect_counts_preserve_all_three_dimensions() {
         [1024, 17, 1]
     );
     assert_eq!(decode_group_counts([255; 12]), [u32::MAX; 3]);
+}
+
+fn temporal_sun_order(hash: &str, max: u32, counted: bool) -> bool {
+    // RTShadowTrace32TemporalHQ, half and eighth rate respectively.
+    max == 1 && !counted && matches!(hash, "ffd9788ba9fec033" | "7ec122fc9eedf367")
+}
+
+#[test]
+fn temporal_sun_order_only_selects_single_half_and_eighth_rate_dispatches() {
+    for hash in ["ffd9788ba9fec033", "7ec122fc9eedf367"] {
+        assert!(temporal_sun_order(hash, 1, false));
+        assert!(!temporal_sun_order(hash, 0, false));
+        assert!(!temporal_sun_order(hash, 2, false));
+        assert!(!temporal_sun_order(hash, 1, true));
+    }
+    assert!(!temporal_sun_order("693d1d787d4a22eb", 1, false)); // quarter rate
+    assert!(!temporal_sun_order("191ecaed66eea3b1", 1, false)); // cascades
+    assert!(!temporal_sun_order("7ec122fc9eedf366", 1, false));
 }
 
 fn window_mask(stage: &str, hash: &str) -> bool {

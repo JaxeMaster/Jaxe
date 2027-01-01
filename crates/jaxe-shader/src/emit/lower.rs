@@ -97,6 +97,8 @@ pub(crate) struct Parts<'a> {
     /// Mesh: what the group id arrives multiplied by.
     pub mesh_stride: u32,
     pub unused_texcoords: &'static [u32],
+    /// Sorted registers of the textures to sample as arrays of cubes ([`Lower::array_kind`]).
+    pub cube_arrays: Vec<u32>,
 }
 
 enum Stop {
@@ -10970,7 +10972,7 @@ impl<'a> Lower<'a> {
                         1 => 2,
                         2 => 4,
                         4 => 6,
-                        5 => 7,
+                        5 if self.array_kind(&src) == 7 => 7,
                         _ => return Err("an image dimension (cube or MSAA)"),
                     };
                     ((kind | u, 0x409), Some(kind))
@@ -11476,6 +11478,18 @@ impl<'a> Lower<'a> {
                     && u.table_offset_dwords <= dword
             })
             .max_by_key(|u| u.table_offset_dwords)
+    }
+
+    /// The host's kind for the console's 2D array dimension: a 2D array (7), or an array of
+    /// cubes (9) where [`Parts::cube_arrays`] names the view's register.
+    fn array_kind(&self, src: &Source) -> u32 {
+        if self.x.cube_arrays.is_empty() {
+            return 7;
+        }
+        let cubes = self.used_kind(src).is_some_and(|u| {
+            u.kind == ResourceType::Srv && self.x.cube_arrays.binary_search(&u.lower_bound).is_ok()
+        });
+        if cubes { 9 } else { 7 }
     }
 
     /// AMD `amdxc64` (RX 9060 XT / 9070 / 9070 XT) crash fix (ported from GPL-3.0 code):
@@ -15364,9 +15378,14 @@ impl<'a> Lower<'a> {
                 (5, 3)
             }
             4 => (6, 2),
-            5 => (7, 3),
+            5 => {
+                let src = self.descriptors.get(&(site, false));
+                (src.map_or(7, |src| self.array_kind(src)), 3)
+            }
             _ => return Err("an image dimension (cube loads or MSAA)"),
         };
+        // Sampled by a direction: a cube, or one of an array.
+        let cube = matches!(kind, 5 | 9);
         // Address VGPRs in order.
         let mut regs = Vec::new();
         for a in addr {
@@ -15665,7 +15684,7 @@ impl<'a> Lower<'a> {
             // gradients (x then y) come before the coordinates.
             let spatial = coords - usize::from(kind == 6 || kind == 7);
             // A cube's gradients are the two of its face coordinates.
-            let grads = if kind == 5 { 2 } else { spatial };
+            let grads = if cube { 2 } else { spatial };
             let deriv_regs = if op == 63 {
                 if *a16 { grads.div_ceil(2) } else { grads }
             } else {
@@ -15681,7 +15700,7 @@ impl<'a> Lower<'a> {
                     l.as_float(x)
                 }
             };
-            if kind == 5 && (*unorm || op == 81) {
+            if cube && (*unorm || op == 81) {
                 return Err("a cube sample with texel coordinates or a level query");
             }
             // The coordinates the host's sampler takes, of the coordinate VGPRs' values `raw`
@@ -15701,7 +15720,17 @@ impl<'a> Lower<'a> {
                     }
                     *slot = to_float(l, x);
                 }
-                if kind == 5
+                if kind == 9 {
+                    // The layer is the face plus 8 times the cube.
+                    let (i32t, f32t) = (l.s.t.i32, l.s.t.f32);
+                    let (three, seven) = (l.s.m.i32(3), l.s.m.i32(7));
+                    let layer = l.s.m.cast(c, Cast::FpToUi, cs[2], i32t);
+                    let face = l.s.m.bin(c, Bin::And, layer, seven);
+                    let nth = l.s.m.bin(c, Bin::LShr, layer, three);
+                    cs[2] = l.s.m.cast(c, Cast::UiToFp, face, f32t);
+                    cs[3] = l.s.m.cast(c, Cast::UiToFp, nth, f32t);
+                }
+                if cube
                     && (compute_quad_sample
                         || !cube_bypass_enabled()
                         || !l.try_direct_cube_coords(&mut cs))
@@ -15758,7 +15787,7 @@ impl<'a> Lower<'a> {
                 }
                 return Ok(());
             }
-            let offsets = if kind == 5 {
+            let offsets = if cube {
                 0
             } else {
                 (coords - usize::from(kind == 6 || kind == 7)).min(3)
@@ -15853,7 +15882,7 @@ impl<'a> Lower<'a> {
                     let [c0, c1, c2] = lanes.map(|raw| make_coords(self, &raw));
                     let scale = bias.map(|b| self.unary(21, b)); // 2^bias (Exp is base 2)
                     let mut g = vec![fu; 6];
-                    for k in 0..if kind == 5 { 3 } else { spatial } {
+                    for k in 0..if cube { 3 } else { spatial } {
                         let mut dx = self.s.m.bin(c, Bin::Sub, c1[k], c0[k]);
                         let mut dy = self.s.m.bin(c, Bin::Sub, c2[k], c0[k]);
                         if let Some(s) = scale {
@@ -15892,7 +15921,7 @@ impl<'a> Lower<'a> {
                         Some(("sampleLevel.f32", 62))
                     }
                 }
-                63 if kind == 5 => {
+                63 if cube => {
                     // A cube with explicit gradients: the host wants them
                     // as changes of the direction, the console gives the
                     // changes of the face coordinates (the face is one
@@ -16333,8 +16362,6 @@ impl<'a> Lower<'a> {
     /// console takes s and t in [1, 2] (`v_cubesc`/`v_cubetc` over
     /// `|v_cubema|`, plus 1.5) and the face id (`v_cubeid`), which the
     /// host's cube sampling turns back into the same texel.
-    // shortcut: the view is taken as a cube, not a cube array (whose face
-    // operand adds 8 × the slice).
     fn cube_direction(&mut self, s: V, t: V, face: V) -> [V; 3] {
         crate::CUBE_DIRECTION_FALLBACK_HITS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         #[cfg(test)]
@@ -18657,6 +18684,7 @@ mod int_image_load_tests {
             prims: Vec::new(),
             mesh_stride: 0,
             unused_texcoords: &[],
+            cube_arrays: Vec::new(),
         });
         super::TEST_HOST_AMD.set(was_amd);
         super::TEST_HOST_WAVE32.set(was_wave32);
@@ -18744,7 +18772,7 @@ mod int_image_load_tests {
         let request=SamplerFeedback{instruction:site,texture_descriptor:42,descriptor:123};
         let run=||super::lower(&super::Parts{
             native:&native,p:&p,st:&st,io:&stage_io,res:&res,inputs:vec![],outputs:vec![target.clone()],
-            prims:vec![],mesh_stride:0,unused_texcoords:&[],
+            prims:vec![],mesh_stride:0,unused_texcoords:&[],cube_arrays:Vec::new(),
         });
         let normal=run().unwrap().dxil;
         let counters = super::super::sampler_feedback::with_counters(123, run).unwrap().dxil;
@@ -18894,6 +18922,7 @@ mod int_image_load_tests {
             prims: Vec::new(),
             mesh_stride: 0,
             unused_texcoords: &[],
+            cube_arrays: Vec::new(),
         })
         .expect("lower");
         lowered.dxil
@@ -19209,6 +19238,7 @@ mod int_image_load_tests {
             prims: Vec::new(),
             mesh_stride: 0,
             unused_texcoords: &[],
+            cube_arrays: Vec::new(),
         };
         super::super::shader::HEAP_HANDLES.take();
         super::super::TEST_NONUNIFORM_HELPER.set(Some(switch));
@@ -19402,6 +19432,7 @@ mod direct_cube_coord_tests {
 
     const SAMPLE_LZ_CUBE: [u32; 2] = [0xF09C_0118, 0x0082_0405];
     const SAMPLE_CUBE: [u32; 2] = [0xF080_0118, 0x0082_0405];
+    const SAMPLE_LZ_ARRAY: [u32; 2] = [0xF09C_0128, 0x0082_0405];
 
     #[derive(Clone, Copy)]
     enum ScX {
@@ -19415,6 +19446,16 @@ mod direct_cube_coord_tests {
         mul_add_op: u16,
         addend_bits: u32,
         source: ScX,
+    ) -> Lowered {
+        run_with_cube_arrays(sample, mul_add_op, addend_bits, source, Vec::new())
+    }
+
+    fn run_with_cube_arrays(
+        sample: [u32; 2],
+        mul_add_op: u16,
+        addend_bits: u32,
+        source: ScX,
+        cube_arrays: Vec<u32>,
     ) -> Lowered {
         let root = |user_data, slot| RootParam {
             root: RootType::Table,
@@ -19512,6 +19553,7 @@ mod direct_cube_coord_tests {
             prims: Vec::new(),
             mesh_stride: 0,
             unused_texcoords: &[],
+            cube_arrays,
         })
         .expect("cube shader lowers");
         #[cfg(windows)]
@@ -19522,6 +19564,19 @@ mod direct_cube_coord_tests {
                 .expect("DXIL validation failed");
         }
         lowered
+    }
+
+    /// One console dimension samples 2D arrays and arrays of cubes: the declaration decides.
+    #[test]
+    fn a_declared_cube_array_is_sampled_by_direction() {
+        let run = |cubes| {
+            run_with_cube_arrays(SAMPLE_LZ_ARRAY, 0x14B, 1.5f32.to_bits(), ScX::Same, cubes)
+        };
+        let array = run(vec![]);
+        assert_eq!(array.cube_directions_emitted, 0);
+        assert_eq!(run(vec![0]).cube_directions_emitted, 1);
+        // An array of cubes at another register leaves this one a 2D array.
+        assert!(run(vec![1]).dxil == array.dxil);
     }
 
     #[test]

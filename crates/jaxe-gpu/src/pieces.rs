@@ -1066,6 +1066,8 @@ fn said_once(once: &'static std::sync::Once, text: &'static str) {
 /// (counted) when the card or the range has no room: the buffer is then
 /// served from title memory as any other.
 pub fn make(object: usize, vtable: usize, system: usize, len: usize, bind: u16) -> Option<u64> {
+    #[cfg(feature = "bench")]
+    let _producer = crate::producer_trace::time(crate::producer_trace::Kind::Geometry);
     if RANGE[1].load(Relaxed) == 0 {
         return None;
     }
@@ -1663,6 +1665,8 @@ pub(crate) fn test_geometry_growth(direct_blocks: usize) -> Vec<ID3D12Resource> 
 /// The copies waiting for the submission about to start (`Host::pieces_send`,
 /// ahead of its lists).
 pub(crate) fn take() -> Vec<crate::host::CopyUp> {
+    #[cfg(feature = "bench")]
+    let _producer = crate::producer_trace::time(crate::producer_trace::Kind::Upload);
     let queue = ready::queue();
     #[cfg(feature = "bench")]
     let start = std::time::Instant::now();

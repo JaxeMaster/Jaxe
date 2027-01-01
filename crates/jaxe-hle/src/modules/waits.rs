@@ -41,10 +41,14 @@ extern "system" fn sleep_from(ms: u32, caller: usize) {
     if ms <= 2 {
         pacer();
     }
+    let started = jaxe_gpu::queue_trace::title_wait();
     // SAFETY: plain wait.
     jaxe_gpu::framewaits::title_sleep(place, ms, || unsafe {
         windows_sys::Win32::System::Threading::Sleep(ms)
     });
+    if let Some(start) = started {
+        jaxe_gpu::queue_trace::waited(start, true);
+    }
 }
 
 /// Test switch `JAXE_SLEEP_CAP=0x25a595c:0,0x1e951bb:1`: the most milliseconds
@@ -159,9 +163,10 @@ fn wait_ex_with_spin(
     wait_with_spin(timeout_ms, spin_us, |timeout| wait(timeout, alertable))
 }
 
-#[cfg(feature = "diagnostics")]
+#[cfg(any(feature = "diagnostics", feature = "bench"))]
 mod handoff {
     use super::*;
+    #[cfg(feature = "diagnostics")]
     use jaxe_gpu::mip_trace::{self, Kind};
     use std::sync::atomic::{AtomicU32, Ordering};
     use windows_sys::Win32::Foundation::{GetLastError, SetLastError, WAIT_OBJECT_0};
@@ -174,19 +179,38 @@ mod handoff {
     }
 
     pub(super) fn wait(handle: HANDLE, call: impl FnOnce() -> u32) -> u32 {
-        let Some(mut time) = mip_trace::span(Kind::Wait, handle as u64) else {
+        #[cfg(feature = "diagnostics")]
+        let time = mip_trace::span(Kind::Wait, handle as u64);
+        #[cfg(feature = "diagnostics")]
+        let observing = time.is_some();
+        #[cfg(not(feature = "diagnostics"))]
+        let observing = false;
+        #[cfg(feature = "bench")]
+        let probe = jaxe_gpu::producer_trace::handoff_start(true);
+        #[cfg(not(feature = "bench"))]
+        let probe: Option<Instant> = None;
+        if !observing && probe.is_none() {
             return call();
-        };
+        }
         let slot = active(handle);
         slot.fetch_add(1, Ordering::AcqRel);
         let result = call();
         // SAFETY: save the host result before touching the tracer.
         let error = unsafe { GetLastError() };
         slot.fetch_sub(1, Ordering::AcqRel);
-        if result != WAIT_OBJECT_0 {
-            time.other_wait();
+        #[cfg(feature = "bench")]
+        if result == WAIT_OBJECT_0
+            && let Some(start) = probe
+        {
+            jaxe_gpu::producer_trace::handoff_end(start, handle as usize, true);
         }
-        drop(time);
+        #[cfg(feature = "diagnostics")]
+        if let Some(mut time) = time {
+            if result != WAIT_OBJECT_0 {
+                time.other_wait();
+            }
+            drop(time);
+        }
         // SAFETY: restore the calling thread's last error.
         unsafe { SetLastError(error) };
         result
@@ -198,15 +222,30 @@ mod handoff {
         prior: *mut i32,
     ) -> i32 {
         let observed = active(handle).load(Ordering::Acquire) != 0;
+        #[cfg(feature = "diagnostics")]
         let time = if observed {
             mip_trace::span(Kind::Release, handle as u64)
         } else {
             None
         };
+        #[cfg(feature = "bench")]
+        let probe = observed
+            .then(|| jaxe_gpu::producer_trace::handoff_start(false))
+            .flatten();
         // SAFETY: forward the handle, release count and optional output unchanged.
         let result = unsafe {
             windows_sys::Win32::System::Threading::ReleaseSemaphore(handle, count, prior)
         };
+        #[cfg(feature = "bench")]
+        if result != 0
+            && let Some(start) = probe
+        {
+            // SAFETY: preserve the calling thread's last error across the trace.
+            let error = unsafe { GetLastError() };
+            jaxe_gpu::producer_trace::handoff_end(start, handle as usize, false);
+            unsafe { SetLastError(error) };
+        }
+        #[cfg(feature = "diagnostics")]
         if let Some(mut time) = time {
             // SAFETY: both operations refer to this thread's last error.
             let error = unsafe { GetLastError() };
@@ -219,6 +258,7 @@ mod handoff {
         result
     }
 
+    #[cfg(feature = "diagnostics")]
     #[test]
     fn mip_trace_keeps_semaphore_semantics_and_defers_output() {
         use windows_sys::Win32::Foundation::CloseHandle;
@@ -306,33 +346,47 @@ mod handoff {
 
 /// Title `WaitForSingleObject` with opt-in spin polling before blocking.
 extern "system" fn WaitForSingleObject(handle: HANDLE, timeout_ms: u32) -> u32 {
-    wait_with_spin(timeout_ms, wait_spin_us(), |timeout| {
+    let start = jaxe_gpu::queue_trace::title_wait();
+    let result = wait_with_spin(timeout_ms, wait_spin_us(), |timeout| {
         // SAFETY: forwards the title's handle and timeout to the host API.
         let call = || unsafe { host_wait_for_single_object(handle, timeout) };
-        #[cfg(feature = "diagnostics")]
+        #[cfg(any(feature = "diagnostics", feature = "bench"))]
         if timeout != 0 {
             return handoff::wait(handle, call);
         }
         call()
-    })
+    });
+    record_title_wait(start, result)
+}
+
+fn record_title_wait(start: Option<Instant>, result: u32) -> u32 {
+    // On failure the calling thread must still see the host's last error.
+    if result != windows_sys::Win32::Foundation::WAIT_FAILED
+        && let Some(start) = start
+    {
+        jaxe_gpu::queue_trace::waited(start, false);
+    }
+    result
 }
 
 /// Title `WaitForSingleObjectEx`; alertable waits are never spin-polled.
 extern "system" fn WaitForSingleObjectEx(handle: HANDLE, timeout_ms: u32, alertable: i32) -> u32 {
-    wait_ex_with_spin(
+    let start = jaxe_gpu::queue_trace::title_wait();
+    let result = wait_ex_with_spin(
         timeout_ms,
         wait_spin_us(),
         alertable,
         |timeout, alertable| {
             // SAFETY: forwards the title's handle, timeout, and alertable flag.
             let call = || unsafe { host_wait_for_single_object_ex(handle, timeout, alertable) };
-            #[cfg(feature = "diagnostics")]
+            #[cfg(any(feature = "diagnostics", feature = "bench"))]
             if timeout != 0 {
                 return handoff::wait(handle, call);
             }
             call()
         },
-    )
+    );
+    record_title_wait(start, result)
 }
 
 thread_local! {
@@ -502,11 +556,13 @@ pub(crate) fn module() -> HleModule {
     let trace = crate::benchfly::on() && jaxe_gpu::mip_trace::requested();
     #[cfg(not(feature = "diagnostics"))]
     let trace = false;
+    #[cfg(feature = "bench")]
+    let trace = trace || jaxe_gpu::producer_trace::requested();
     if wait_spin_us() != 0 || trace {
         exports.push(hle_export!(WaitForSingleObject));
         exports.push(hle_export!(WaitForSingleObjectEx));
     }
-    #[cfg(feature = "diagnostics")]
+    #[cfg(any(feature = "diagnostics", feature = "bench"))]
     if trace {
         use handoff::ReleaseSemaphore;
         exports.push(hle_export!(ReleaseSemaphore));

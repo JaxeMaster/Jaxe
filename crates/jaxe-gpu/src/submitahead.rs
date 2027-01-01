@@ -40,6 +40,7 @@
 //! Disabled automatically when `JAXE_GPU_TIMING` is enabled (no late flights).
 //! Logs a periodic summary line alongside the frame line ([`line`]).
 
+use crate::queue_trace;
 use std::cell::Cell;
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed, Ordering::SeqCst};
@@ -202,6 +203,7 @@ fn push(work: Work) {
             line = RAN.wait(line).unwrap_or_else(|e| e.into_inner());
         }
         line.room -= 1;
+        queue_trace::elapsed("queue_full", began, 0);
         add(FULL, 1);
         add(FULL_US, began.elapsed().as_micros() as u64);
     }
@@ -212,12 +214,19 @@ fn push(work: Work) {
         None
     };
     let signal = line.queue.is_empty() || !crate::native_trials::options().submit;
-    line.queue.push_back((work, Instant::now()));
+    let at = Instant::now();
+    line.queue.push_back((work, at));
     line.pushed += 1;
+    #[cfg(feature = "bench")]
+    let sequence = line.pushed;
+    queue_trace::enqueue(at, line.pushed);
     PUSHED.store(line.pushed, SeqCst);
     STATS[QUEUED_MOST].fetch_max(line.queue.len() as u64, Relaxed);
     drop(line);
     if signal { GIVEN.notify_one(); }
+    // Sample after releasing the FIFO lock. The timestamp is the actual push.
+    #[cfg(feature = "bench")]
+    crate::producer_trace::emit("enqueue", at, 0, sequence, true);
 }
 
 /// Enqueues a detached title submission (taken starting at `began`).
@@ -259,6 +268,13 @@ fn wait_all(why: Drain) {
     }
     BLOCKED.fetch_sub(1, Relaxed);
     drop(line);
+    let site = match why {
+        Drain::Present => "present_drain",
+        Drain::Fence => "fence_drain",
+        Drain::Release => "release_drain",
+        Drain::Other => "other_drain",
+    };
+    queue_trace::elapsed(site, began, target);
     add(DRAINS + 2 * why as usize, 1);
     add(
         DRAINS + 2 * why as usize + 1,
@@ -286,10 +302,14 @@ fn dequeue() -> (Work, Instant) {
 type Prepared = (Work, Instant, Vec<crate::host::CardInputs>);
 
 fn prepare_one((work, at): (Work, Instant)) -> Prepared {
+    let start = queue_trace::begin();
     let inputs = match &work {
         Work::Lists(ahead) => ahead.prepare(),
         Work::Call(_) => Vec::new(),
     };
+    if let Some(start) = start {
+        queue_trace::elapsed("prepare_lists", start, 0);
+    }
     (work, at, inputs)
 }
 
@@ -316,6 +336,7 @@ fn worker() {
     crate::perf_flags::submit_priority();
     let prepared = preparer();
     loop {
+        let receiving = queue_trace::begin();
         let (work, at, inputs) = if let Some(rx) = &prepared {
             rx.recv().unwrap_or_else(|_| crate::host::fail(format_args!("preparation worker stopped")))
         } else {
@@ -329,6 +350,13 @@ fn worker() {
             None
         };
         let delay = at.elapsed().as_micros() as u64;
+        if let Some(start) = receiving {
+            let seq = DONE.load(Relaxed) + 1;
+            let end = Instant::now();
+            // Separate lack of queued input from preparation and worker wakeup.
+            queue_trace::span("await_enqueue", start, at, seq);
+            queue_trace::span("receive", start.max(at), end, seq);
+        }
         add(RUNS, 1);
         add(DELAY_US, delay);
         STATS[DELAY_MOST_US].fetch_max(delay, Relaxed);
@@ -373,6 +401,9 @@ fn worker() {
             }
         }
         add(RUN_US, began.elapsed().as_micros() as u64);
+        if let Some(end) = queue_trace::begin() {
+            queue_trace::span("worker_run", began, end, DONE.load(Relaxed) + 1);
+        }
         let wake = {
             let mut line = lock();
             line.done += 1;
@@ -380,6 +411,11 @@ fn worker() {
             line.should_wake() || !crate::native_trials::options().submit
         };
         if wake {
+            if let Some(now) = queue_trace::begin()
+                && BLOCKED.load(Relaxed) != 0
+            {
+                queue_trace::completion(now, DONE.load(Relaxed));
+            }
             RAN.notify_all();
         } else if BLOCKED.load(Relaxed) != 0 {
             crate::native_trials::WAKE_SAVED.fetch_add(1, Relaxed);

@@ -3270,7 +3270,13 @@ fn pro_detail_uses_the_actual_preset_and_keeps_f10_choices() {
 fn travel_tree_settings_preserve_explicit_picks() {
     for enabled in [false, true] {
         settings_fixture("hooks::travel_tree_settings_preserve_explicit_picks", enabled, |file| {
-            for (manual, original) in [(false, 1.0f32), (false, 1.5), (true, 1.0)] {
+            for (manual, original) in [
+                (false, 1.0f32),
+                (false, 1.5),
+                (false, 0.75),
+                (false, 2.0),
+                (true, 1.0),
+            ] {
                 let text = if manual {
                     "[untested]\ntree_quality = low\nimposter_quality = ultra\nlod_scale = 0.5\n"
                 } else {
@@ -3286,17 +3292,18 @@ fn travel_tree_settings_preserve_explicit_picks() {
                     unsafe { jaxe_hle::settings::applying(block.as_mut_ptr()) };
                     let distance = f32::from_le_bytes(block[0x524..0x528].try_into().unwrap());
                     let actual = (block[0x5c8], block[0x5d0], distance);
+                    let auto_distance = enabled && matches!(original, 1.0 | 1.5);
                     let expected = if manual {
                         (0, 3, 0.5)
                     } else if enabled {
-                        (2, 2, original)
+                        (2, 2, if auto_distance { 1.5 } else { original })
                     } else {
                         (1, 0, original)
                     };
                     assert_eq!(actual, expected);
                     assert_eq!(
                         jaxe_hle::settings::applied_object_distance(),
-                        manual.then_some(expected.2),
+                        (manual || auto_distance).then_some(expected.2),
                     );
                 }
                 assert_eq!(std::fs::read_to_string(file).unwrap(), text);
@@ -3325,8 +3332,8 @@ fn world_init_restores_only_the_applied_object_distance() {
                 ("0.75", 0.75f32),
                 ("1.5", 1.5),
                 ("1", 1.0),
-                ("default", 1.0),
-                ("bad", 1.0),
+                ("default", 1.5),
+                ("bad", 1.5),
             ] {
                 let text = format!("[untested]\nlod_scale = {pick}\ngrass_lod = 0.5\n");
                 std::fs::write(file, &text).unwrap();

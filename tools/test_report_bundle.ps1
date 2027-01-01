@@ -72,6 +72,8 @@ try {
     [IO.File]::WriteAllText($path, $tail, [Text.Encoding]::Unicode)
     $small = Read-ReportTail $path 30000
     if ($small -notlike '*device removed user <ip> pc*') { throw 'UTF-16 or redaction failed' }
+    $trace = 'Borg trace green candidate frame=120 area=9 green=12 first=Some([16, 33])'
+    $tail = $trace + "`n" + $tail
     $stream = [IO.File]::Create($path)
     try {
         $block = [Text.Encoding]::ASCII.GetBytes(('x' * 65530) + 'EXAMPLETESTER' + ('y' * 65529))
@@ -96,6 +98,7 @@ try {
                 if ($cap) {
                     if ($entry.Length -gt $cap + 64) { throw 'Oversized tail' }
                     $text = $reader.ReadToEnd()
+                    if (!$text.Contains($trace)) { throw 'Borg trace lost from share ZIP' }
                     if ($text -match 'ExampleTester' -or $text -notlike '*device removed user <ip> pc') { throw 'Remote redaction failed' }
                 } else {
                     $expected = ('x' * 65530) + 'user' + ('y' * 65529)

@@ -847,6 +847,8 @@ where
             chunks.append(&mut slot.chunks);
             leases.append(&mut slot.leases);
         }
+        #[cfg(feature = "bench")]
+        crate::producer_trace::since("recycle_join", t_join, workers as u64);
         LAND_PARTS[3].fetch_add(
             t_join.elapsed().as_micros() as u64,
             std::sync::atomic::Ordering::Relaxed,
@@ -1243,6 +1245,8 @@ fn taking(list: &List, host: &crate::host::HostList) {
 /// writes ([`end_at_write`]) gives its parts in order, its upload memory and
 /// draw state going with the last.
 pub(crate) fn detach(lists: &[This]) -> (Vec<Detached>, Vec<usize>) {
+    #[cfg(feature = "bench")]
+    let _producer = crate::producer_trace::time(crate::producer_trace::Kind::Detach);
     let mut taken: Vec<Detached> = Vec::new();
     // The lists taken, with the places of their host lists in `taken`.
     let mut seen: Vec<(This, Vec<usize>)> = Vec::new();
@@ -1422,6 +1426,8 @@ extern "system" fn list_type(this: This) -> u32 {
     unsafe { (*this.cast::<List>()).kind }
 }
 extern "system" fn close(this: This) -> HRESULT {
+    #[cfg(feature = "bench")]
+    let _producer = crate::producer_trace::time(crate::producer_trace::Kind::Close);
     #[cfg(feature = "diagnostics")]
     let _timing = crate::mip_trace::span(crate::mip_trace::Kind::CloseList, 0);
     crate::frame_lab::note(crate::frame_lab::Op::Close);
@@ -1432,6 +1438,8 @@ extern "system" fn close(this: This) -> HRESULT {
     S_OK
 }
 extern "system" fn reset(this: This, allocator: This, pipeline: This) -> HRESULT {
+    #[cfg(feature = "bench")]
+    let _producer = crate::producer_trace::time(crate::producer_trace::Kind::Reset);
     crate::frame_lab::note(crate::frame_lab::Op::Reset);
     if allocator.is_null() {
         return E_INVALIDARG;

@@ -58,7 +58,7 @@ fn promote(jobs: &mut VecDeque<Job>, sorted_ids: &[usize]) -> u64 {
 
 #[cfg(test)]
 fn job(id: usize) -> Job {
-    Job(id, Arc::default())
+    Job::new(id, Arc::default())
 }
 
 #[test]

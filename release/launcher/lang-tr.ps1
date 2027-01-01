@@ -1,4 +1,18 @@
 @'
+advice.title|Ayarlar\u0131 g\u00f6zden ge\u00e7ir ({0})
+advice.hide|Gizle
+advice.all|T\u00fcm\u00fcn\u00fc uygula
+advice.apply|Uygula
+advice.pool|Bu s\u0131n\u0131rda veri ak\u0131\u015f\u0131 neredeyse t\u00fcm video belle\u011fini kullanabilir. G\u00f6r\u00fcnt\u00fc i\u015fleme i\u00e7in yer b\u0131rak\u0131n.
+advice.manage|Otomatik bellek y\u00f6netimi kapal\u0131. Otomatik mod bellek azald\u0131\u011f\u0131nda doku ayr\u0131nt\u0131s\u0131n\u0131 azaltabilir.
+advice.texture|Y\u00fcksek doku ak\u0131\u015f\u0131 daha fazla video belle\u011fi kullanabilir. Profil bu bilgisayarda D\u00fc\u015f\u00fck ayar\u0131n\u0131 se\u00e7er.
+advice.shared|GPU sistem RAM\u2019ini payla\u015f\u0131yor. Profil doku trafi\u011fini azaltmak i\u00e7in D\u00fc\u015f\u00fck ayar\u0131n\u0131 se\u00e7er.
+advice.size|4K daha b\u00fcy\u00fck tamponlar gerektirir. Bellek kullan\u0131m\u0131n\u0131 azaltmak i\u00e7in 1080p deneyin.
+advice.fg|Kare \u00fcretimi ek tamponlar gerektirir. Kapatmak video belle\u011finde yer a\u00e7abilir.
+advice.cap|Bu s\u0131n\u0131r kare \u00fcretimini etkinle\u015ftirir. Ek kareler olmadan oyun h\u0131z\u0131n\u0131 korumak i\u00e7in 30 se\u00e7in.
+advice.taa|Kare \u00fcretimi \u00f6nceliklidir ve TAA a\u00e7\u0131k kal\u0131r. Ba\u015flang\u0131\u00e7ta varsay\u0131lan ayar kullan\u0131l\u0131r.
+advice.over|Birden fazla \u00f6l\u00e7\u00fcmde VRAM b\u00fct\u00e7esi a\u015f\u0131ld\u0131. Ak\u0131\u015f belle\u011fi i\u00e7in Otomatik ayar\u0131n\u0131 deneyin veya doku ayr\u0131nt\u0131s\u0131n\u0131 azalt\u0131n.
+advice.sample|{0} GB GPU i\u00e7in kaydedilen en y\u00fcksek VRAM oran\u0131   {1} MiB kullan\u0131m / {2} MiB b\u00fct\u00e7e
 opt.Focused|Odakl\u0131
 lens.focused|Merkezden uzaktaki \u0131\u015f\u0131nlar\u0131 azalt\u0131r, renkli yans\u0131malar\u0131 kald\u0131r\u0131r ve parlamay\u0131 s\u0131n\u0131rlar. Uygulamak i\u00e7in yeniden ba\u015flat.
 btn.updateFg|En yeni NoExcuse-FG s\u00fcr\u00fcm\u00fcn\u00fc al
@@ -448,6 +462,7 @@ sw.copied|Kopyaland\u0131. Geri y\u00fcklemek i\u00e7in geli\u015fmi\u015f anaht
 sw.manual|Elle eklenen Extra anahtar\u0131.
 sw.JAXE_LEGACY_AVX|Eski i\u015flemciler i\u00e7in otomatik AVX uyumlulu\u011fu. 0 ile kapatmak oyunun ba\u015flamas\u0131n\u0131 engelleyebilir.
 sw.JAXE_LEGACY_BMI|AVX uyumluluk modunda otomatik BMI deste\u011fi. Test i\u00e7in 0 ile kapat\u0131n.
+sw.JAXE_BORG_TRACE|Radeon ye\u015fil leke tan\u0131lamas\u0131. \u00d6rnek konumlar\u0131n\u0131 ve renkleri kaydeder. Varsay\u0131lan olarak kapal\u0131d\u0131r. FPS d\u00fc\u015febilir.
 sw.JAXE_NATIVE_RENDER|Yerel i\u015fleme. Test i\u00e7in 0 ile kapat\u0131n. Varsay\u0131lan de\u011fer workers-callbacks.
 sw.title|Anahtarlar - JAXE_ ba\u015fvurusu
 sw.note|Geli\u015fmi\u015f anahtarlar, ';' ile ayr\u0131lm\u0131\u015f ANAHTAR=de\u011fer \u00e7iftleridir (yaln\u0131zca JAXE_ adlar\u0131) ve her \u015feyin \u00fczerine en son uygulan\u0131r. Stock = her se\u00e7im varsay\u0131landayken ba\u015flat\u0131c\u0131n\u0131n ayarlad\u0131\u011f\u0131 de\u011fer; Active = se\u00e7imlerinle bir sonraki a\u00e7\u0131l\u0131\u015fta ayarlanacak de\u011fer (farkl\u0131 bir de\u011fer vurgu renginde g\u00f6r\u00fcn\u00fcr). Bir sat\u0131r se\u00e7, de\u011feri d\u00fczenle, sonra Anahtar Ekle'ye bas.

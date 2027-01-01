@@ -28,6 +28,7 @@ To everyone who shared a fix, published their research or dug through a crash wi
 
 | Thanks to | What Jaxe learned or adapted |
 | --- | --- |
+| E1kka, gamingwithhomie, vanya890 and PandaChanMan | [Cube array sampling for light profiles](https://github.com/JaxeMaster/Jaxe/pull/1034) builds on [LARP #1388](https://git.larpcity.xyz/larpcity/larp/pulls/1388). PandaChanMan identified the cause. |
 | AMD GPUOpen | The [FSR integration guide](https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/blob/v2.4.0/Kits/FidelityFX/docs/techniques/super-resolution-upscaler.md) helped us check motion vector units for tracking headlight glow. |
 | Qempie and the Hustler AMD team | Their [investigation of pulsing lights after bloom downsampling](https://git.gtahub.st/Macko/hustler-amd/commit/2c18bfe3cc717221fe07706c5f5397eb678e92ac) helped identify the visible bloom pass for Jaxe’s lamp recorder and informed our motion tracking for bright lights. |
 | Zalthor and zeex64 of ReVIctory | [Compiler passes and replacement shaders](https://github.com/JaxeMaster/Jaxe/pull/791) for hair, vertices, lighting probes and exposure. Zalthor also contributed [rendering without ray tracing](https://github.com/JaxeMaster/Jaxe/pull/795). |

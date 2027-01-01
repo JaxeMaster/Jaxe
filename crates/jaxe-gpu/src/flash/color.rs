@@ -14,7 +14,7 @@ pub(crate) struct Counts {
 }
 
 // Red and blue are symmetric in both tests, so BGRA and RGBA are identical.
-fn channels(format: u32, p: &[u8]) -> [f32; 3] {
+pub(crate) fn channels(format: u32, p: &[u8]) -> [f32; 3] {
     match format {
         26 => {
             let v = u32::from_le_bytes(p[..4].try_into().unwrap());

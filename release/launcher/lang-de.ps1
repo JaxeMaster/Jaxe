@@ -1,4 +1,18 @@
 @'
+advice.title|Einstellungen pr\u00fcfen ({0})
+advice.hide|Ausblenden
+advice.all|Alle \u00fcbernehmen
+advice.apply|\u00dcbernehmen
+advice.pool|Bei diesem Limit k\u00f6nnte Streaming fast den gesamten Grafikspeicher belegen. Lass Platz zum Rendern.
+advice.manage|Die automatische Speicherverwaltung ist aus. Bei Speichermangel kann Auto die Texturdetails verringern.
+advice.texture|Hohes Texturstreaming ben\u00f6tigt mehr Grafikspeicher. Das Profil w\u00e4hlt hier Niedrig.
+advice.shared|Die GPU nutzt den Arbeitsspeicher mit. Das Profil w\u00e4hlt Niedrig, um weniger Texturen zu laden.
+advice.size|4K ben\u00f6tigt gr\u00f6\u00dfere Bildpuffer. Versuche 1080p, um Speicher zu sparen.
+advice.fg|Die Bilderzeugung ben\u00f6tigt zus\u00e4tzliche Puffer. Ausschalten kann Grafikspeicher freigeben.
+advice.cap|Dieses Limit aktiviert die Bilderzeugung. Mit 30 bleibt die Spielrate gleich und die Zusatzbilder entfallen.
+advice.taa|Die Bilderzeugung hat Vorrang und l\u00e4sst TAA aktiv. Standard entspricht dem Startwert.
+advice.over|Mehrere Messwerte lagen \u00fcber dem VRAM-Budget. Versuche Auto f\u00fcr den Streaming-Speicher oder weniger Texturdetails.
+advice.sample|H\u00f6chste gemessene VRAM-Auslastung der {0}-GB-GPU   {1} MiB genutzt / {2} MiB Budget
 opt.Focused|Fokussiert
 lens.focused|Blendet Strahlen am Bildrand aus, entfernt farbige Geisterbilder und begrenzt den Lichtschein. Neustart erforderlich.
 btn.updateFg|Neuestes NoExcuse-FG holen
@@ -428,6 +442,7 @@ sw.copied|Kopiert. Zum Wiederherstellen in die erweiterten Schalter einf\u00fcge
 sw.manual|Manuell gesetzter Extra-Schalter.
 sw.JAXE_LEGACY_AVX|Automatische AVX-Kompatibilit\u00e4t f\u00fcr \u00e4ltere CPUs. Bei 0 kann der Start fehlschlagen.
 sw.JAXE_LEGACY_BMI|Automatische BMI-Unterst\u00fctzung im AVX-Kompatibilit\u00e4tsmodus. Zum Testen mit 0 deaktivieren.
+sw.JAXE_BORG_TRACE|Diagnose gr\u00fcner Flecken auf Radeon. Protokolliert Positionen und Farben. Standardm\u00e4\u00dfig aus. Kann die FPS senken.
 sw.JAXE_NATIVE_RENDER|Natives Rendering. Zum Testen mit 0 deaktivieren. Standardwert workers-callbacks.
 sw.title|Schalter - JAXE_-Referenz
 sw.note|Erweiterte Schalter sind KEY=value-Paare, getrennt durch ';' (nur JAXE_-Namen), zuletzt \u00fcber allem anderen angewendet. \u201eStandard\u201c ist, was der Launcher setzt, wenn jede Auswahl auf Standard steht; \u201eAktiv\u201c ist, was der n\u00e4chste Start mit deiner Auswahl setzt (ein abweichender Wert erscheint in der Akzentfarbe). W\u00e4hle eine Zeile, \u00e4ndere den Wert, dann Einf\u00fcgen.

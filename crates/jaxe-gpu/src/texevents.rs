@@ -1214,6 +1214,8 @@ fn abandoned_texture_read_preserves_cancellation_and_results() {
 /// `by_drain`: a drain reads what the texture thread has not reached; the
 /// texture thread leaves an upload over the upload bound to the drain.
 fn read_late(late: &Late, by_drain: bool) {
+    #[cfg(feature = "bench")]
+    let _read = crate::producer_trace::activity(if by_drain { "drain_read" } else { "async_read" }, None);
     {
         let mut state = late.state();
         if by_drain && matches!(*state, Bytes::Reading(_)) {

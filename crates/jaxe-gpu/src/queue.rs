@@ -1102,6 +1102,9 @@ extern "system" fn release(this: This) -> u32 {
 /// Runs the lists' host lists and waits for them (decision 0007). A queue
 /// that waits for a fence keeps them until the fence is reached.
 extern "system" fn execute(this: This, count: u32, lists: *const This) {
+    #[cfg(feature = "bench")]
+    let _producer = crate::producer_trace::time(crate::producer_trace::Kind::Execute);
+    crate::queue_trace::producer();
     #[cfg(feature = "diagnostics")]
     let _timing = crate::mip_trace::span(crate::mip_trace::Kind::Submit, u64::from(count));
     if lists.is_null() {
@@ -1460,6 +1463,8 @@ extern "system" fn present(
     plane_parameters: *const Plane,
     _parameters: *const u8,
 ) -> HRESULT {
+    crate::queue_trace::producer();
+    crate::queue_trace::point("present_enter", 0);
     crate::submitahead::drain(crate::submitahead::Drain::Present);
     title_role!("title: presents");
     std::thread_local! {
@@ -1575,6 +1580,7 @@ extern "system" fn present(
             },
         ];
         let reflex = crate::reflex::present_begin();
+        crate::queue_trace::point("host_enter", 0);
         let shown = host.present(&texture, &over, spaces, frame);
         crate::reflex::present_end(reflex);
         #[cfg(feature = "diagnostics")]
@@ -1590,6 +1596,7 @@ extern "system" fn present(
         hook();
     }
     // The profiler's frame: from present to present.
+    crate::queue_trace::point("present_exit", 0);
     jaxe_tracy::frame_mark();
     S_OK
 }

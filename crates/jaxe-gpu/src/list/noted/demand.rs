@@ -72,20 +72,20 @@ fn take(jobs: &mut VecDeque<Job>, active: bool) -> Option<Job> {
     }
     let index = jobs
         .iter()
-        .position(|Job(_, s)| s.demand.load(Acquire) != 0)?;
+        .position(|Job(_, s, ..)| s.demand.load(Acquire) != 0)?;
     jobs.remove(index)
 }
 
 #[test]
 fn suspended_jobs_resume_in_order_after_nested_demand() {
-    let mut jobs: VecDeque<_> = (0..70).map(|id| Job(id, Arc::default())).collect();
+    let mut jobs: VecDeque<_> = (0..70).map(|id| Job::new(id, Arc::default())).collect();
     let wanted = jobs[60].1.clone();
     wanted.demand.store(2, Release);
-    jobs.push_front(Job(60, Arc::default())); // same address, older stream
+    jobs.push_front(Job::new(60, Arc::default())); // same address, older stream
     assert!(Arc::ptr_eq(&take(&mut jobs, true).unwrap().1, &wanted));
     assert!(take(&mut jobs, true).is_none());
     wanted.demand.fetch_sub(1, Release);
-    jobs.push_back(Job(60, wanted));
+    jobs.push_back(Job::new(60, wanted));
     assert_eq!(take(&mut jobs, true).unwrap().0, 60);
     assert_eq!(take(&mut jobs, false).unwrap().0, 60);
     assert_eq!(take(&mut jobs, false).unwrap().0, 0);
@@ -117,7 +117,7 @@ fn worker_executes_demand_first_and_wakes_on_release() {
             let mut chunk = vec![];
             append(&mut chunk, report, |w| w.push(i as u64));
             lock(&s.line).chunks.push_back(chunk);
-            queue.push_back(Job(0, s.clone()));
+            queue.push_back(Job::new(0, s.clone()));
         }
         GIVEN.notify_all();
     }

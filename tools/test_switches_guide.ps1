@@ -69,6 +69,12 @@ function Test-GuideControls($body) {
     $script:swVal.Text='0'
     Add-SwitchToExtra
     if ($render.Active -ne '0' -or $xt.Text -cne 'JAXE_MY_PRIVATE=a=b;JAXE_NATIVE_RENDER=0') { throw 'Edit after filter' }
+    $box.Text = 'borg_trace'
+    $trace = @($script:swRowsUi | Where-Object { $_.Border.Visibility -eq 'Visible' })
+    if ($trace.Count -ne 1 -or $trace[0].Name -ne 'JAXE_BORG_TRACE') { throw 'Borg switch missing' }
+    Select-SwitchRow $trace[0]
+    Add-SwitchToExtra
+    if ($trace[0].Active -ne '1' -or $xt.Text -cne 'JAXE_MY_PRIVATE=a=b;JAXE_NATIVE_RENDER=0;JAXE_BORG_TRACE=1') { throw 'Borg insertion' }
     $box.Clear()
     if ($script:swMatches.Text -ne "$total / $total") { throw 'Clear filter' }
     $script:busy=$true
@@ -88,7 +94,7 @@ foreach ($file in Get-ChildItem "$PSScriptRoot\..\release\launcher" -Filter 'lan
     foreach ($line in [IO.File]::ReadAllLines($file.FullName)) {
         if ($line -match '^(sw\.[^|]+)\|(.+)$') { $table[$Matches[1]] = [regex]::Unescape($Matches[2]) }
     }
-    foreach ($key in 'find','copy','copied','empty','copyFailed','manual','JAXE_NATIVE_RENDER','JAXE_LEGACY_AVX','JAXE_LEGACY_BMI') {
+    foreach ($key in 'find','copy','copied','empty','copyFailed','manual','JAXE_BORG_TRACE','JAXE_NATIVE_RENDER','JAXE_LEGACY_AVX','JAXE_LEGACY_BMI') {
         if (!$table["sw.$key"]) {throw "Missing $key in $file"}
     }
     $script:i18n[$file.BaseName] = $table

@@ -480,6 +480,16 @@ impl Pending {
     }
 
     pub(super) fn attribute(&self, why: crate::work::Miss) {
+        #[cfg(feature = "bench")]
+        if why == crate::work::Miss::Pending && crate::producer_trace::enabled() {
+            crate::producer_trace::emit(
+                "pipeline_skip",
+                Instant::now(),
+                0,
+                trace_stage(self),
+                false,
+            );
+        }
         if let Some(record) = self.misses.get_or_init(|| {
             let stages = self
                 .shaders
@@ -784,6 +794,17 @@ fn entry_name(container: &[u8]) -> Option<&str> {
     std::str::from_utf8(&container[start..end]).ok()
 }
 
+#[cfg(feature = "bench")]
+fn trace_stage(p: &Pending) -> u64 {
+    if p.computes() {
+        1
+    } else if p.shaders.iter().any(|s| s.stage == "mesh") {
+        2
+    } else {
+        3
+    }
+}
+
 /// A draw or dispatch with `p` was dropped while it was being made
 /// (diagnostics): its first such drop is said at once, with the shaders'
 /// names; how many there were, and in which frames, when it is made. (The
@@ -859,6 +880,11 @@ pub(crate) fn waiting() -> u64 {
 static LONGEST_WAIT_US: AtomicU64 = AtomicU64::new(0);
 
 fn note_wait(p: &Pending, waited: Duration) {
+    #[cfg(feature = "bench")]
+    if crate::producer_trace::enabled() {
+        let now = Instant::now();
+        crate::producer_trace::interval("pipeline_wait", now - waited, now, trace_stage(p));
+    }
     LONGEST_WAIT_US.fetch_max(waited.as_micros() as u64, Ordering::Relaxed);
     if !p.computes() {
         super::wait_rank::note(&p.key, waited.as_micros() as u64);

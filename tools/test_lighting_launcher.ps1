@@ -181,6 +181,13 @@ $Defaults.FrameRate = '60'
 $Defaults.CompileThreads = 'Few'
 $defaultLaunch = Get-Launch $hw $Defaults
 if ($defaultLaunch.Env.JAXE_FOCUSED_FLARES -ne '0') { throw 'Native must opt out of Focused' }
+if ($defaultLaunch.Env.Contains('JAXE_BORG_TRACE')) { throw 'Borg tracing must stay off by default' }
+foreach ($mode in '1','0') {
+    $Defaults.Extra = "JAXE_BORG_TRACE=$mode"
+    $trace = Get-Launch $hw $Defaults
+    if ($trace.Env.JAXE_BORG_TRACE -ne $mode -or $trace.Env.JAXE_BORG_FIX) { throw "Borg trace switch $mode" }
+}
+$Defaults.Extra = ''
 if ($defaultLaunch.Env.Contains('JAXE_FOG_FIX')) { throw 'Launcher must inherit the engine fog default' }
 foreach ($mode in '0','1','history','coords') {
     $Defaults.Extra = "JAXE_FOG_FIX=$mode"

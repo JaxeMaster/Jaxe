@@ -47,6 +47,7 @@ pub(crate) fn poll() {
 
 pub(crate) fn report() {
     if monitor() {
+        crate::lighting_probe::borg::report();
         let samples = SAMPLES.swap(0, Relaxed);
         let busy = BUSY.swap(0, Relaxed);
         let candidates = EVENTS.swap(0, Relaxed);
@@ -120,6 +121,7 @@ struct Slot {
     /// The submission that copies the rows (0: not sent yet).
     ordinal: u64,
     pending: bool,
+    height: u32,
     width: u32,
     format: u32,
     stride: u64,
@@ -213,6 +215,7 @@ pub(crate) fn rows(list: &ID3D12GraphicsCommandList, texture: &ID3D12Resource, f
                 frame,
                 ordinal: 0,
                 pending: false,
+                height,
                 width,
                 format,
                 stride,
@@ -226,6 +229,7 @@ pub(crate) fn rows(list: &ID3D12GraphicsCommandList, texture: &ID3D12Resource, f
         }
     };
     let s = &mut r.slots[at];
+    s.height = height;
     (s.frame, s.ordinal, s.pending, s.width, s.format, s.stride) =
         (frame, 0, true, width, format, stride);
     for i in 0..FLASH_ROWS {
@@ -373,6 +377,11 @@ pub(crate) fn flash_poll() -> Option<(u64, u32, f32)> {
                 counts[b] += 1;
             }
         }
+        let borg = if monitor() && crate::lighting_probe::borg::requested() {
+            crate::lighting_probe::borg::screen(bytes, s.format, [s.width, s.height], s.stride)
+        } else {
+            None
+        };
         let color = if colors {
             color::sample(bytes, s.format, s.width, s.stride)
         } else {
@@ -387,11 +396,12 @@ pub(crate) fn flash_poll() -> Option<(u64, u32, f32)> {
                 .map(|(s, &n)| s / n.max(1) as f32)
                 .collect::<Vec<_>>(),
             color,
+            borg,
         ));
     }
     read.sort_by_key(|r| r.0);
     let mut found = None;
-    for (frame, means, color) in read {
+    for (frame, means, color, borg) in read {
         if r.history
             .back()
             .is_some_and(|h| h.0 + 1 != frame || h.1.len() != means.len())
@@ -400,6 +410,9 @@ pub(crate) fn flash_poll() -> Option<(u64, u32, f32)> {
         }
         if monitor() {
             crate::lighting_probe::picture(frame, &means);
+            if let Some(strip) = borg {
+                crate::lighting_probe::borg::present(frame, strip);
+            }
             if let Some(c) = color
                 && r.color.rise(frame, c)
             {

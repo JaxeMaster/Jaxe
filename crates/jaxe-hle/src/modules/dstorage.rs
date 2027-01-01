@@ -1765,6 +1765,8 @@ fn queue(this: QueueRef, command: Command) {
 }
 
 extern "system" fn submit(this: QueueRef) {
+    #[cfg(feature = "bench")]
+    let _producer = jaxe_gpu::producer_trace::time(jaxe_gpu::producer_trace::Kind::StorageSubmit);
     let _zone = jaxe_tracy::zone!("dstorage: the title submits");
     // SAFETY: as above.
     let id = unsafe { &*this }.state.id;
@@ -1812,6 +1814,8 @@ fn fail(request: &Request, hr: HRESULT, why: &str) -> HRESULT {
 /// Reads, inflates and/or unpacks, and writes one request; how it was
 /// served.
 fn execute(request: &Request, into: Option<&Destination>) -> Result<Served, HRESULT> {
+    #[cfg(feature = "bench")]
+    let _producer = jaxe_gpu::producer_trace::time(jaxe_gpu::producer_trace::Kind::StorageRequest);
     let _zone = jaxe_tracy::zone!("dstorage: request", "{} B", request.destination_size);
     let options = request.options;
     let fail = |hr: HRESULT, why: &str| fail(request, hr, why);
@@ -2026,6 +2030,8 @@ fn unpack(
     source: &[u8],
     out: &mut [u8],
 ) -> Result<usize, HRESULT> {
+    #[cfg(feature = "bench")]
+    let _producer = jaxe_gpu::producer_trace::time(jaxe_gpu::producer_trace::Kind::Decode);
     match tables {
         Some(tables) => stats::timed(Phase::Unpack, || {
             if bc == 1 && jaxe_gpu::gpu_decode::bc1(source, out, tables) {
@@ -2194,6 +2200,8 @@ fn read_into(request: &Request, out: &mut [u8]) -> Result<(), HRESULT> {
 }
 
 fn read_from(request: &Request, out: &mut [u8]) -> Result<(), HRESULT> {
+    #[cfg(feature = "bench")]
+    let _producer = jaxe_gpu::producer_trace::time(jaxe_gpu::producer_trace::Kind::Read);
     if request.options & MEMORY_SOURCE != 0 {
         // SAFETY: the title's source holds `out.len()` bytes until completion.
         out.copy_from_slice(unsafe {
