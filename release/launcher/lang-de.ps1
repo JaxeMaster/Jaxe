@@ -387,6 +387,7 @@ msg.shaderReady|Shader-Cache vorbereitet. Das Spiel l\u00e4dt beim Start gespeic
 msg.shaderEmpty|Noch nichts vorzubereiten. Beim Spielen werden die verwendeten Shader erfasst.
 msg.shaderStall|Seit 60 Sekunden kein Fortschritt. Mit \u201e{0}\u201c erneut versuchen. Bei erneutem Stillstand mit \u201e{1}\u201c die Compilerprotokolle speichern.
 msg.waitGpuUpdate|Warte, bis die GPU-Pr\u00fcfung abgeschlossen ist, und versuche es erneut, um die Engine zu aktualisieren.
+msg.benchCamera|Die freie Kamerafahrt kann die Kamera ohne Jaxe-Upscaling nicht pr\u00fcfen. W\u00e4hle FSR und die Standardeinstellung f\u00fcr TAA.
 msg.benchSave|Benchmark abgebrochen. Spielstand SARC0015 konnte nicht vorbereitet werden. Entpacke die vollst\u00e4ndige Version mit bench/save in einen beschreibbaren Ordner und pr\u00fcfe den Spielordner.
 msg.viseMultiplayer|VISE wurde \u00fcbersprungen, weil die Datei f\u00fcr die Mehrspielerkompatibilit\u00e4t fehlt. Deaktiviere den Mehrspielermodus oder stelle das vollst\u00e4ndige Jaxe-Paket wieder her, um das Men\u00fc zu nutzen.
 msg.viseBusy|VISE konnte f\u00fcr den Mehrspielermodus nicht entfernt werden. Schlie\u00dfe Programme, die die Dateien verwenden, und versuche es erneut.

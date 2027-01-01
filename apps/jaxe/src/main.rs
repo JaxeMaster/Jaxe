@@ -465,6 +465,15 @@ fn main() -> Result<()> {
                 )
             };
             if execute {
+                if jaxe_hle::benchfly::on()
+                    && jaxe_hle::benchfly::detached()
+                    && !jaxe_hle::dlss::wanted()
+                {
+                    anyhow::bail!(
+                        "The detached drive cannot verify the camera with Jaxe upscaling off. \
+                         Enable FSR and use the default TAA setting."
+                    );
+                }
                 jaxe_gpu::session::boot("start");
                 if radv_vise {
                     mods::load_radv_vise();

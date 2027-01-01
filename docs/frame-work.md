@@ -46,6 +46,8 @@ Confirm **Recording workers** to cycle through Default and 5–8 recording threa
 
 During the lap the reporter samples the presented viewport every 100 ms. It compares position, direction and FOV with recent camera requests to allow for presentation latency. Check `tp-log.txt` for the `detached camera v2` marker, a passing viewport check, zero camera mismatches and zero respawns. Position must be within 0.25 m, direction within 2 degrees and FOV within 0.5 degrees of the same recent view. A mismatch, a stalled camera or an unsupported build prevents a scored result. The driver releases the view and streaming override when finished. Normal Play installs no benchmark camera.
 
+The built-in detached drive reads the camera during the Jaxe upscaler dispatch. With Jaxe upscaling off, the launcher and command line stop before loading the game. Use FSR with the default TAA setting and remove any override that disables upscaling.
+
 Compare like camera modes only. The detached route hash includes its version and height. Camera v2 fixes the lens settings. The launcher ignores incomplete CPU comparisons made with the earlier lens. For historical reproduction, `JAXE_DRIVE_CAMERA=0` uses the previous player-warp path with ordinary game physics and chase camera. The two paths can show very different scenes. Camera frame and streaming focus references come from ReVIctory `4c40792`.
 
 ## Reproduction and offline tools

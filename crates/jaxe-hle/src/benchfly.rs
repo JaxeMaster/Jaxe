@@ -134,6 +134,11 @@ pub fn on() -> bool {
     *ON.get_or_init(|| var("JAXE_DRIVE_BENCH").is_some_and(|v| v == "1"))
 }
 
+/// Only the detached drive needs samples from the Jaxe upscaler dispatch.
+pub fn detached() -> bool {
+    var("JAXE_DRIVE_CAMERA").as_deref() != Some("0")
+}
+
 /// The run's settings, from the switches.
 #[derive(Clone, Debug)]
 struct Plan {
@@ -190,7 +195,7 @@ fn plan() -> Plan {
         })
         .filter(|d| !d.as_os_str().is_empty());
     let step = var("JAXE_DRIVE_STEP").map(|_| number("JAXE_DRIVE_STEP", 0.5, 0.001, 50.0));
-    let detached = var("JAXE_DRIVE_CAMERA").as_deref() != Some("0");
+    let detached = detached();
     Plan {
         detached,
         laps: number("JAXE_DRIVE_LAPS", 2.0, 1.0, 100.0) as u32,

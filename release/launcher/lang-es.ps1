@@ -372,6 +372,7 @@ msg.shaderReady|Cach\u00e9 de shaders preparada. El juego carga los pipelines gu
 msg.shaderEmpty|A\u00fan no hay nada que preparar. Juega para registrar los shaders que usa el juego.
 msg.shaderStall|Sin progreso durante 60 segundos. Usa {0} para reintentar. Si vuelve a bloquearse, usa {1} para guardar los registros del compilador.
 msg.waitGpuUpdate|Espera a que termine la comprobaci\u00f3n de la GPU y vuelve a intentarlo para actualizar el motor.
+msg.benchCamera|El recorrido con c\u00e1mara libre no puede verificar la c\u00e1mara sin el reescalado de Jaxe. Selecciona FSR y el ajuste predeterminado de TAA.
 msg.benchSave|Prueba detenida. No se pudo preparar la partida SARC0015. Extrae el paquete completo con bench/save en una carpeta con permisos de escritura y comprueba la carpeta del juego.
 msg.viseMultiplayer|Se omiti\u00f3 VISE porque falta el archivo de compatibilidad multijugador. Desactiva el multijugador o restaura la versi\u00f3n completa de Jaxe para usar el men\u00fa.
 msg.viseBusy|No se pudo quitar VISE para el multijugador. Cierra los programas que usan sus archivos y vuelve a intentarlo.
