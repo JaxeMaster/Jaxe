@@ -347,6 +347,23 @@ try {
         $env:JAXE_DATA_DIR -eq $DataRoot -or [IO.File]::ReadAllText("$env:JAXE_DATA_DIR\$TitleId\saves\$account\$slot\0") -ne 'bundled' -or
         [IO.File]::ReadAllText("$personal\0") -ne 'personal') { throw 'Benchmark save isolation failed' }
     $firstData = $env:JAXE_DATA_DIR
+    $boxes.FrameGen = 'Off'
+    foreach ($pick in 'Upscaler=Game', 'Taa=Native TAA (no upscaler)') {
+        $started = $runs.Count
+        $script:messages = @()
+        $env:JAXE_BENCH_SET = $pick
+        Start-Benchmark $s $hw | Out-Null
+        if ($runs.Count -ne $started -or $script:watchers -ne 1 -or !($script:messages -match 'detached.*FSR')) {
+            throw "Detached drive must explain the missing upscaler before either child starts ($pick)"
+        }
+    }
+    $NoGui = $true
+    try {
+        $env:JAXE_BENCH_SET = 'Upscaler=Off'
+        try { Start-Benchmark $s $hw | Out-Null; throw 'Headless drive continued' }
+        catch { if ($_.Exception.Message -notmatch 'detached.*FSR') { throw } }
+    } finally { $NoGui = $false }
+    $boxes.FrameGen = 'FSR 2x'
     $boxes.Intro = 'Skip'
     $env:JAXE_BENCH_SET = 'Intro=Play;FrameRate=30'
     Start-Benchmark $s $hw | Out-Null

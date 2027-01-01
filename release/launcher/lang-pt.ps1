@@ -372,6 +372,7 @@ msg.shaderReady|Cache de shaders pronto. O jogo carrega os pipelines em cache ao
 msg.shaderEmpty|Ainda n\u00e3o h\u00e1 nada para preparar. Jogue para registrar os shaders usados pelo jogo.
 msg.shaderStall|Nenhum progresso por 60 segundos. Use {0} para tentar de novo. Se travar novamente, use {1} para salvar os logs do compilador.
 msg.waitGpuUpdate|Aguarde a conclus\u00e3o da verifica\u00e7\u00e3o da GPU e tente novamente para atualizar o motor.
+msg.benchCamera|O percurso com c\u00e2mera livre n\u00e3o pode verificar a c\u00e2mera sem o upscaling do Jaxe. Selecione FSR e use a configura\u00e7\u00e3o padr\u00e3o de TAA.
 msg.benchSave|Teste interrompido. N\u00e3o foi poss\u00edvel preparar o save SARC0015. Extraia o pacote completo com bench/save para uma pasta com permiss\u00e3o de grava\u00e7\u00e3o e confira a pasta do jogo.
 msg.viseMultiplayer|O VISE foi ignorado porque falta o arquivo de compatibilidade multijogador. Desative o multijogador ou restaure a vers\u00e3o completa do Jaxe para usar o menu.
 msg.viseBusy|N\u00e3o foi poss\u00edvel remover o VISE para o multijogador. Feche os programas que usam esses arquivos e tente novamente.

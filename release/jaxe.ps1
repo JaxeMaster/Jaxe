@@ -6066,6 +6066,14 @@ function Start-Game($s, $hw, [string]$TuneInput, [switch]$Review, [switch]$Repla
     # this launch. Otherwise Set-StreamPolicy sees stale values as overrides.
     Get-ChildItem env: | Where-Object Name -match '^JAXE_' | ForEach-Object { Remove-Item "env:$($_.Name)" -ErrorAction SilentlyContinue }
     $l = Get-Launch $hw $s -ForGame:(!$TuneInput -and !$s.Contains('_Bench')) -Menus @{ Vise = $viseDeployed; Kerosene = $keroInstalled }
+    # Detached camera validation reads the viewport at the Jaxe upscaler dispatch.
+    if ("$($l.Env.JAXE_DRIVE_BENCH)".Trim() -eq '1' -and "$($l.Env.JAXE_DRIVE_CAMERA)".Trim() -ne '0' -and
+        "$($l.Env.JAXE_UPSCALER)".Trim() -eq 'off') {
+        $message = 'The detached drive cannot verify the camera with Jaxe upscaling off. Select FSR and use the default TAA setting.'
+        if ($NoGui) { throw $message }
+        Show-Msg (TL 'msg.benchCamera' $message) 'OK' 'Warning' | Out-Null
+        return
+    }
     try { $driverEngine = Initialize-DriverEngine $s $Exe $l.DriverAdapter }
     catch { if ($NoGui) { throw }; Show-Msg $_.Exception.Message 'OK' 'Error' | Out-Null; return }
     # DX12 imports the proxy beside jaxe.exe. RADV runs one directory lower.

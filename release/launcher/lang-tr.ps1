@@ -395,6 +395,7 @@ msg.shaderReady|Shader \u00f6nbelle\u011fi haz\u0131r. Oyun a\u00e7\u0131l\u0131
 msg.shaderEmpty|Hen\u00fcz haz\u0131rlanacak bir \u015fey yok. Kullan\u0131lan shader\u2019lar\u0131n kaydedilmesi i\u00e7in oyunu oynay\u0131n.
 msg.shaderStall|60 saniyedir ilerleme yok. Yeniden denemek i\u00e7in {0} se\u00e7ene\u011fini kullan\u0131n. Tekrar tak\u0131l\u0131rsa {1} ile derleyici g\u00fcnl\u00fcklerini kaydedin.
 msg.waitGpuUpdate|GPU denetiminin bitmesini bekleyin ve motoru g\u00fcncellemek i\u00e7in yeniden deneyin.
+msg.benchCamera|Jaxe \u00f6l\u00e7eklendirmesi kapal\u0131yken serbest kamera s\u00fcr\u00fc\u015f\u00fcnde kamera do\u011frulanamaz. FSR se\u00e7in ve varsay\u0131lan TAA ayar\u0131n\u0131 kullan\u0131n.
 msg.benchSave|Performans testi durdu. SARC0015 kayd\u0131 haz\u0131rlanamad\u0131. bench/save i\u00e7eren tam paketi yaz\u0131labilir bir klas\u00f6re \u00e7\u0131kar\u0131n ve oyun klas\u00f6r\u00fcn\u00fc kontrol edin.
 msg.viseMultiplayer|\u00c7ok oyunculu mod i\u00e7in uyumluluk dosyas\u0131 eksik oldu\u011fundan VISE atland\u0131. Men\u00fcy\u00fc kullanmak i\u00e7in \u00e7ok oyunculu modu kapat\u0131n veya tam Jaxe paketini geri y\u00fckleyin.
 msg.viseBusy|\u00c7ok oyunculu mod i\u00e7in VISE kald\u0131r\u0131lamad\u0131. Dosyalar\u0131n\u0131 kullanan programlar\u0131 kapat\u0131p tekrar deneyin.
