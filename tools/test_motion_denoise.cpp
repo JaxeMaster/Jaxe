@@ -110,7 +110,7 @@ int main() {
     const char *plain[] = {"fast-cs", "radeon-lighting/lighting-history",
                            "radeon-lighting/lighting-history/stability"};
     const char *filters[] = {"", "motion-denoise", "spatial-denoise", "hybrid-denoise"};
-    constexpr U modes = 95;
+    constexpr U modes = 101;
     std::vector<Plane> control(modes);
     Plane motionOnly{};
     for (U arg = 0; arg < 12; arg++) {
@@ -167,12 +167,16 @@ int main() {
         // 91-94: one previous observation, a short line along the sampling
         // direction, a diagonal contact and a weak reflection change.
         Plane lastDiffuse{};
-        for (U mode = 0; mode < modes; mode++) {
+        // Fast path only. 95/96 skipped one previous specular write,
+        // 97/98 wrote it, 99/100 skipped all. Still then half-pixel.
+        for (U mode = 0; mode < (variant == 0 ? modes : 95); mode++) {
+            bool historyCase = mode >= 95;
+            bool validHighlight = mode == 97 || mode == 98;
             bool packed = mode >= 6 && mode <= 9;
             bool spec = mode == 11 || mode == 13 || mode == 16 || mode == 20 ||
                         mode == 21 || mode == 23 || mode == 27 || mode == 61 ||
                         mode == 63 || mode == 68 || mode == 69 || mode == 73 || mode == 77 ||
-                        mode == 80 || (mode >= 85 && mode <= 88) || mode == 94;
+                        mode == 80 || (mode >= 85 && mode <= 88) || mode == 94 || historyCase;
             keep.clear();
             ComPtr<ID3D12CommandAllocator> ca;
             check(d->CreateCommandAllocator(qd.Type, IID_PPV_ARGS(&ca)));
@@ -238,7 +242,9 @@ int main() {
             buf(b[0], cam);
             buf(b[27], prev);
             buf(a[123], tile);
-            buf(a[120], {});
+            std::array<U, 1024> tonemap{};
+            tonemap[168] = historyCase;
+            buf(a[120], tonemap);
             buf(a[23], exp);
             buf(a[38], exp);
             Plane depth{}, normal{}, motion{}, mat{}, diff{}, prevZ{}, prevNorm{}, meta{}, prevDiff{},
@@ -246,6 +252,18 @@ int main() {
             for (U y = 0; y < H; y++)
                 for (U x = 0; x < W; x++) {
                     U j = y * W + x;
+                    if (historyCase) {
+                        depth[j].x = .5f;
+                        normal[j] = {0, 8.f / 255.f, 128.f / 255.f, 0};
+                        prevNorm[j] = {.5f, .5f, 0, 0};
+                        prevZ[j].x = mode >= 99 || (!validHighlight && x == 32 && y == 22) ? 2.f : -2.f;
+                        meta[j].x = fl(10);
+                        rough[j].x = fl(15);
+                        flags[j].y = fl(4);
+                        diff[j] = prevDiff[j] = {.25f, .25f, .25f, 0};
+                        if (mode % 2 == 0) motion[j] = {.5f / W, .5f / H, 0, 0};
+                        continue;
+                    }
                     bool parked = mode == 1, settled = mode == 3;
                     float l = x < 32 ? .4f : .05f;
                     if ((x == 0 && y == 0) || (x == 7 && y == 7) || (x == 10 && y == 21) ||
@@ -409,7 +427,7 @@ int main() {
                     }
                 }
             mask[0].x = 0;
-            mask[W + 1].x = 1;
+            if (!historyCase) mask[W + 1].x = 1;
             tex(a[86], depth);
             tex(a[56], mask);
             tex(a[58], mat);
@@ -426,6 +444,7 @@ int main() {
             tex(b[3], {});
             tex(b[8], flags);
             if (spec) {
+                if (historyCase) prevDiff[22 * W + 32] = {16, 16, 16, 0};
                 if (mode == 85) prevDiff[9 * W + 9] = {.02f, .02f, .02f, 0};
                 if (mode == 86) prevDiff[9 * W + 9] = {.068f, .068f, .068f, 0};
                 if (mode == 88) diff[9 * W + 9] = {.8f, .8f, .8f, 0};
@@ -441,7 +460,7 @@ int main() {
                 auto r = alloc(D3D12_HEAP_TYPE_DEFAULT, true, true);
                 b[i] = next++;
                 d->CreateUnorderedAccessView(r, nullptr, nullptr, slot(b[i]));
-                if (i == (packed ? 26 : spec ? 24 : 22))
+                if (i == (historyCase ? 19 : packed ? 26 : spec ? 24 : 22))
                     out = r;
             }
             // D3D12 committed resources are zero initialized unless CREATE_NOT_ZEROED is used.
@@ -477,6 +496,20 @@ int main() {
             Pixel *data;
             check(rb->Map(0, nullptr, (void **)&data));
             auto at = [&](U x, U y) { return data[y * W + x].x; };
+            if (historyCase) {
+                U bright = 0, changed = 0;
+                for (U i = 0; i < W * H; ++i) {
+                    U word = bits(data[i].x);
+                    float green = std::ldexp(float((word >> 9) & 511), int(word >> 27) - 24);
+                    bright += green > 1;
+                    changed += std::abs(green - .25f) > .002f;
+                }
+                printf("mode %u history bright %u changed %u\n", mode, bright, changed);
+                U expected = validHighlight ? (mode == 97 ? 1u : 4u) : 0u;
+                if (bright != expected || changed != expected) failures++;
+                rb->Unmap(0, nullptr);
+                continue;
+            }
             if (packed)
                 printf("mode %u half 0x%04x\n", mode, bits(at(4, 4)));
             else if (mode >= 4)
