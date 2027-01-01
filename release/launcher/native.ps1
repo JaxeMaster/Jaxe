@@ -1,6 +1,7 @@
 Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase, System.Xaml
 Add-Type -TypeDefinition @'
 using System;
+using IO = System.IO;
 using System.Runtime.InteropServices;
 namespace jaxeLauncher {
     public static class Ux {
@@ -19,6 +20,86 @@ public sealed class RadioTrack {
     public string Relative { get; private set; }
     static readonly string[] formats = { ".mp3", ".flac", ".ogg", ".oga", ".wav", ".m4a", ".aac", ".aiff", ".aif", ".mp2" };
 
+    static bool IsAudio(IO.FileSystemInfo item) {
+        return Array.IndexOf(formats, item.Extension.ToLowerInvariant()) >= 0;
+    }
+
+    // One sequential copy at a time. Never expose an unfinished track or
+    // replace an existing file, even if the destination changes mid-copy.
+    public static int[] Import(string root, string[] paths, System.Threading.CancellationToken stop) {
+        int added = 0, skipped = 0;
+        var pending = new System.Collections.Generic.Stack<string>();
+        var buffer = new byte[128 * 1024];
+        root = IO.Path.GetFullPath(root);
+        foreach (string input in paths) {
+            stop.ThrowIfCancellationRequested();
+            string parent;
+            try {
+                if (String.IsNullOrEmpty(input) || input.Length < 4 || input[1] != ':' ||
+                    input[2] != '\\' || input.IndexOf(':', 2) >= 0) { skipped++; continue; }
+                string path = IO.Path.GetFullPath(input).TrimEnd('\\');
+                parent = IO.Path.GetDirectoryName(path);
+                if (String.IsNullOrEmpty(parent) ||
+                    new IO.DriveInfo(path.Substring(0, 3)).DriveType == IO.DriveType.Network ||
+                    (root + "\\").StartsWith(path + "\\", StringComparison.OrdinalIgnoreCase) ||
+                    path.StartsWith(root + "\\", StringComparison.OrdinalIgnoreCase)) { skipped++; continue; }
+                pending.Push(path);
+            } catch (IO.IOException) { skipped++; continue; }
+              catch (ArgumentException) { skipped++; continue; }
+              catch (UnauthorizedAccessException) { skipped++; continue; }
+            while (pending.Count != 0) {
+                stop.ThrowIfCancellationRequested();
+                string path = pending.Pop();
+                try {
+                    var attrs = IO.File.GetAttributes(path);
+                    if ((attrs & (IO.FileAttributes.ReparsePoint | IO.FileAttributes.Offline)) != 0 ||
+                        String.Equals(path, root, StringComparison.OrdinalIgnoreCase)) { skipped++; continue; }
+                    if ((attrs & IO.FileAttributes.Directory) != 0) {
+                        foreach (var child in new IO.DirectoryInfo(path).EnumerateFileSystemInfos()) {
+                            stop.ThrowIfCancellationRequested();
+                            if (child is IO.DirectoryInfo || IsAudio(child)) pending.Push(child.FullName);
+                        }
+                        continue;
+                    }
+                    var file = new IO.FileInfo(path);
+                    if (!IsAudio(file)) { skipped++; continue; }
+                    string relative = file.FullName.Substring(parent.TrimEnd('\\').Length + 1);
+                    string target = IO.Path.GetFullPath(IO.Path.Combine(root, relative));
+                    if (!target.StartsWith(root + "\\", StringComparison.OrdinalIgnoreCase)) { skipped++; continue; }
+                    var folder = IO.Directory.CreateDirectory(root);
+                    string[] parts = relative.Split('\\');
+                    for (int i = 0; i < parts.Length; ++i) {
+                        if ((folder.Attributes & IO.FileAttributes.ReparsePoint) != 0)
+                            throw new IO.IOException();
+                        if (i == parts.Length - 1) break;
+                        folder = folder.CreateSubdirectory(parts[i]);
+                    }
+                    if (IO.File.Exists(target)) { skipped++; continue; }
+                    string temp = IO.Path.Combine(folder.FullName, Guid.NewGuid().ToString("N") + ".part");
+                    bool created = false;
+                    try {
+                        using (var src = file.OpenRead())
+                        using (var dst = new IO.FileStream(temp, IO.FileMode.CreateNew, IO.FileAccess.Write, IO.FileShare.None)) {
+                            created = true;
+                            int n;
+                            while ((n = src.Read(buffer, 0, buffer.Length)) > 0) {
+                                stop.ThrowIfCancellationRequested();
+                                dst.Write(buffer, 0, n);
+                            }
+                        }
+                        stop.ThrowIfCancellationRequested();
+                        IO.File.Move(temp, target);
+                        created = false;
+                        added++;
+                    } finally { if (created) IO.File.Delete(temp); }
+                } catch (IO.IOException) { skipped++; }
+                  catch (UnauthorizedAccessException) { skipped++; }
+                  catch (ArgumentException) { skipped++; }
+            }
+        }
+        return new int[] { added, skipped };
+    }
+
     public static RadioTrack[] Scan(string root, System.Threading.CancellationToken stop) {
         var pending = new System.Collections.Generic.Stack<System.IO.DirectoryInfo>();
         var tracks = new System.Collections.Generic.List<RadioTrack>();
@@ -32,12 +113,11 @@ public sealed class RadioTrack {
                     if ((item.Attributes & System.IO.FileAttributes.ReparsePoint) != 0) continue;
                     var child = item as System.IO.DirectoryInfo;
                     if (child != null) { pending.Push(child); continue; }
-                    string ext = item.Extension.ToLowerInvariant();
-                    if (Array.IndexOf(formats, ext) < 0) continue;
+                    if (!IsAudio(item)) continue;
                     string path = item.FullName.Substring(root.Length + 1);
                     tracks.Add(new RadioTrack {
                         Relative = path, Title = System.IO.Path.GetFileNameWithoutExtension(path),
-                        Folder = System.IO.Path.GetDirectoryName(path), Format = ext.Substring(1).ToUpperInvariant()
+                        Folder = System.IO.Path.GetDirectoryName(path), Format = item.Extension.Substring(1).ToUpperInvariant()
                     });
                 }
             } catch (System.IO.IOException) { continue; }

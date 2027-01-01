@@ -98,6 +98,38 @@ try {
         $radioRefresh.RaiseEvent([Windows.RoutedEventArgs]::new($click))
         Wait-RadioIdle
         Assert-Ui ($radioGrid.Items.Count -eq ($tracks.Count - 1)) 'Rescan missed removal'
+        # Route a real WPF file drop from a child control. Use the same
+        # IDataObject and allowed effects as Explorer, without touching it.
+        $sourceDir = "$fixture\Drop"
+        [void][IO.Directory]::CreateDirectory("$sourceDir\Album\Disc 1")
+        [IO.File]::WriteAllText("$sourceDir\Album\Disc 1\track.FLAC",'lossless')
+        [IO.File]::WriteAllText("$sourceDir\Album\cover.png",'skip')
+        [IO.File]::WriteAllText("$sourceDir\song.mp3",'music')
+        [IO.File]::WriteAllText("$sourceDir\mix.wav",'collision')
+        $data = [Windows.DataObject]::new()
+        $data.SetData([Windows.DataFormats]::FileDrop, [string[]]@("$sourceDir\Album","$sourceDir\song.mp3",
+            "$sourceDir\mix.wav","$radioRoot\A",$fixture))
+        $ctor = [Windows.DragEventArgs].GetConstructors([Reflection.BindingFlags]'Instance,NonPublic,Public')[0]
+        function Send-FileDrop($effects) {
+            $ev = $ctor.Invoke([object[]]@($data, [Windows.DragDropKeyStates]::None, $effects, $radioGrid, [Windows.Point]::new(1,1)))
+            $ev.RoutedEvent = [Windows.DragDrop]::PreviewDropEvent
+            $radioGrid.RaiseEvent($ev)
+            $ev.Effects
+        }
+        Assert-Ui ($radioPage.Panel.AllowDrop -and $radioAdd.IsEnabled) 'Import controls missing'
+        Assert-Ui ((Send-FileDrop ([Windows.DragDropEffects]::Move)) -eq [Windows.DragDropEffects]::None) 'Accepted a move'
+        $radioQuery.Text = 'unmatched'
+        Start-RadioScan
+        Assert-Ui ((Send-FileDrop ([Windows.DragDropEffects]::Copy)) -eq [Windows.DragDropEffects]::Copy) 'Drop refused'
+        Assert-Ui ($script:radioImporting -and !$radioAdd.IsEnabled -and !$radioRefresh.IsEnabled) 'Synchronous or overlapping import'
+        Wait-RadioIdle
+        Assert-Ui ($radioGrid.Items.Count -eq ($tracks.Count + 1) -and $radioAdd.IsEnabled -and !$radioQuery.Text) 'Drop did not refresh'
+        Assert-Ui ([IO.File]::ReadAllText("$radioRoot\Album\Disc 1\track.FLAC") -eq 'lossless') 'Album layout lost'
+        Assert-Ui ([IO.File]::ReadAllText("$radioRoot\song.mp3") -eq 'music' -and [IO.File]::Exists("$sourceDir\song.mp3")) 'Track moved or lost'
+        Assert-Ui (![IO.File]::ReadAllText("$radioRoot\mix.wav") -and ![IO.File]::Exists("$radioRoot\Album\cover.png")) 'Overwrote or copied unrelated files'
+        Start-RadioScan -Files @("$sourceDir\song.mp3")
+        Wait-RadioIdle
+        Assert-Ui ($radioGrid.Items.Count -eq ($tracks.Count + 1) -and !(Get-ChildItem $radioRoot -Recurse -Filter *.part)) 'Duplicate or unfinished copy'
         $surface = $script:uiWin.Content
         foreach ($height in 900,760,1000) {
             $surface.Measure([Windows.Size]::new(1250,$height))
@@ -297,7 +329,7 @@ try {
             $s.Language = $lang
             if ($lang -ne 'English') {
                 foreach ($key in 'nav.Self Radio','page.Self Radio.title','page.Self Radio.sub','lbl.LocalRadio','help.LocalRadio','sec.Playback',
-                    'radio.open','radio.refresh','radio.track','radio.folder','radio.format','radio.search','radio.keys','radio.empty','radio.none','radio.busy','radio.error') {
+                    'radio.add','radio.copy','radio.done','radio.open','radio.refresh','radio.track','radio.folder','radio.format','radio.search','radio.keys','radio.empty','radio.none','radio.busy','radio.error') {
                     Assert-Ui ((TL $key '') -ne '') "Missing $key in $lang"
                 }
                 foreach ($key in 'JAXE_LOCAL_RADIO','JAXE_RADIO_VOLUME') {

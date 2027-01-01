@@ -560,7 +560,10 @@ sw.JAXE_D3D12_DRED|Dados de falhas: registra detalhes das falhas da GPU. Custa F
 sw.JAXE_PERF_OVERLAY|Painel de desempenho F1 ligado ao iniciar.
 nav.Self Radio|Self Radio
 page.Self Radio.title|Self Radio
-page.Self Radio.sub|Uma esta\u00e7\u00e3o para Music e suas subpastas.
+page.Self Radio.sub|Solte arquivos ou pastas aqui para copiar para Music.
+radio.add|Adicionar arquivos
+radio.copy|Copiando faixas...
+radio.done|{0} faixas adicionadas. {1} ignoradas.
 sec.Playback|Reprodu\u00e7\u00e3o
 lbl.LocalRadio|Ativar Self Radio
 help.LocalRadio|Ou\u00e7a sua m\u00fasica no modo solo. Dispensa VISE. Desative outros plugins de r\u00e1dio. Reinicie o jogo ap\u00f3s adicionar faixas.

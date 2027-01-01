@@ -1,8 +1,17 @@
-# Only the explicit folder button creates a directory.
-$radioPage = New-UiPage 'Self Radio' 'One station for the tracks in Music and its subfolders.' 'E8D6' $true
+$radioPage = New-UiPage 'Self Radio' 'Drop audio files or folders here to copy them into Music.' 'E8D6' $true
 $radioSection = New-UiSection $radioPage 'Playback'
 Add-Choice $radioSection 'Enable Self Radio' 'LocalRadio' @('Off', 'On')
 $radioRoot = Join-Path $Root 'Music'
+$radioAdd = New-Btn '' 'Btn' 'E710'
+Reg-T $radioAdd.Label 'radio.add' 'Add files'
+$radioAdd.Margin = '0,0,8,0'
+$radioAdd.Add_Click({
+    $dlg = [Microsoft.Win32.OpenFileDialog]::new()
+    $dlg.Multiselect = $true
+    $dlg.Filter = 'Self Radio|*.mp3;*.flac;*.ogg;*.oga;*.wav;*.m4a;*.aac;*.aiff;*.aif;*.mp2'
+    if ($dlg.ShowDialog($script:uiWin)) { Start-RadioScan -Files $dlg.FileNames }
+})
+[void]$radioPage.Acts.Children.Add($radioAdd)
 $radioOpen = New-Btn '' 'Btn' 'E8B7'
 Reg-T $radioOpen.Label 'radio.open' 'Open Music folder'
 $radioOpen.Add_Click({
@@ -88,11 +97,13 @@ $uiScroll.Add_SizeChanged({ Resize-RadioList })
 
 $radioStop = [Threading.CancellationTokenSource]::new()
 $script:radioLoaded = $false
+$script:radioImporting = $false
 $script:radioScanning = $false
 $script:radioTracks = [jaxeUi.RadioTrack[]]@()
 function Update-RadioStatus {
     $radioCount.Text = "$($radioGrid.Items.Count) / $($script:radioTracks.Length)"
-    $radioStatus.Text = if ($script:radioScanning) { TL 'radio.busy' 'Reading Music...' }
+    $radioStatus.Text = if ($script:radioImporting) { TL 'radio.copy' 'Copying tracks...' }
+        elseif ($script:radioScanning) { TL 'radio.busy' 'Reading Music...' }
         elseif (!$script:radioLoaded) { TL 'radio.error' 'Could not read Music. Try rescanning.' }
         elseif (!$script:radioTracks.Length) { TL 'radio.empty' 'Add audio files to Music, then rescan.' }
         elseif (!$radioGrid.Items.Count) { TL 'radio.none' 'No matching tracks.' }
@@ -112,18 +123,30 @@ function Find-RadioTracks {
         Update-RadioStatus
     } -Refresh
 }
-function Start-RadioScan {
-    if ($script:radioScanning) { return }
+function Start-RadioScan([string[]]$Files) {
+    if ($script:radioImporting -or ($script:radioScanning -and !$Files)) { return }
+    $script:radioImporting = [bool]$Files
+    $radioAdd.IsEnabled = !$script:radioImporting
+    if ($Files) { $radioQuery.Clear() }
     $script:radioScanning = $true
     $radioRefresh.IsEnabled = $false
     Update-RadioStatus
     Start-UiRead 'Radio' {
-        param($path, $stop)
-        @{ Tracks = [jaxeUi.RadioTrack]::Scan($path, $stop) }
-    } @($radioRoot, $radioStop.Token) {
+        param($request)
+        $counts = $null
+        if ($request.Files) {
+            $counts = [jaxeUi.RadioTrack]::Import($request.Path, $request.Files, $request.Stop)
+        }
+        @{ Counts = $counts; Tracks = [jaxeUi.RadioTrack]::Scan($request.Path, $request.Stop) }
+    } @(@{ Path = $radioRoot; Files = $Files; Stop = $radioStop.Token }) {
         param($result)
         $script:radioScanning = $false
+        $script:radioImporting = $false
+        $radioAdd.IsEnabled = $true
         $radioRefresh.IsEnabled = $true
+        if ($result.Counts) {
+            Show-Toast ((TL 'radio.done' 'Added {0} tracks. Skipped {1}.') -f $result.Counts[0], $result.Counts[1])
+        }
         $script:radioLoaded = $null -ne $result
         if (!$script:radioLoaded) { Update-RadioStatus; return }
         $script:radioTracks = $result.Tracks
@@ -140,3 +163,26 @@ $radioQuery.Add_TextChanged({
     $radioTimer.Start()
 })
 $radioRefresh.Add_Click({ Start-RadioScan })
+
+# Handle the preview events before TextBox and DataGrid handle the drop.
+# Only accept a copy, so Explorer never removes the originals.
+$radioPage.Panel.AllowDrop = $true
+$radioPage.Panel.Background = [Windows.Media.Brushes]::Transparent
+$radioDrag = {
+    param($sender, $ev)
+    if (!$ev.Data.GetDataPresent([Windows.DataFormats]::FileDrop, $false)) { return }
+    $ev.Handled = $true
+    $ev.Effects = [Windows.DragDropEffects]::None
+    if (!$script:radioImporting -and ($ev.AllowedEffects -band [Windows.DragDropEffects]::Copy)) {
+        $ev.Effects = [Windows.DragDropEffects]::Copy
+    }
+}
+$radioPage.Panel.Add_PreviewDragEnter($radioDrag)
+$radioPage.Panel.Add_PreviewDragOver($radioDrag)
+$radioPage.Panel.Add_PreviewDrop({
+    param($sender, $ev)
+    & $radioDrag $sender $ev
+    if ($ev.Handled -and $ev.Effects -eq [Windows.DragDropEffects]::Copy) {
+        Start-RadioScan -Files $ev.Data.GetData([Windows.DataFormats]::FileDrop, $false)
+    }
+})
