@@ -93,7 +93,13 @@ impl Titles {
 }
 
 fn needs_fallback(text: &str) -> bool {
-    text.chars().any(|c| jaxe_core::i18n::char_width(c) == 2 || matches!(c, '\u{ff61}'..='\u{ff9f}'))
+    // The active UI language need not include the song's alphabet.
+    // Keep Western names and punctuation native, including common accents.
+    text.chars().any(|c| {
+        jaxe_core::i18n::char_width(c) == 2
+            || matches!(c, '\u{ff61}'..='\u{ff9f}')
+            || (c > '\u{024f}' && c.is_alphabetic())
+    })
 }
 
 // Only the audio worker owns this. Wheel queries publish an atomic request,
@@ -742,12 +748,17 @@ mod tests {
             display.update(now, false, artist, title);
             assert!(display.visible.is_none());
             assert_eq!((song_title(2), song_artist(2)), (11, 11));
+            assert!(!needs_fallback("Café — Live"));
+            assert!(needs_fallback("Звёзды"));
             let mut mixed = Caption::default();
             mixed.start("English artist", "あいう");
             assert_eq!(caption(song_artist(1)), "English artist");
             assert_eq!(caption(song_title(1)), " ");
             mixed.update(now, true, "English artist", "あいう");
             assert!(mixed.visible.is_some());
+            now_playing(Some(("Москва", "Ночное небо")));
+            assert_eq!(caption(song_artist(1)), " ");
+            assert_eq!(caption(song_title(1)), " ");
             now_playing(Some(("", "Other song")));
             mixed.update(now, true, "English artist", "あいう");
             assert!(mixed.visible.is_none());

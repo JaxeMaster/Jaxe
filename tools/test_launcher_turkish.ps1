@@ -76,6 +76,7 @@ try {
         }
         # ID3v2.3 UTF-16LE and v2.4 UTF-8/UTF-16BE. Keep this script ASCII
         # for Windows PowerShell, including on non-Asian system code pages.
+        $ru = -join [char[]](0x417,0x432,0x451,0x437,0x434,0x44b)
         $jp = -join [char[]](0x6771,0x4eac,0x306e,0x591c)
         $kr = -join [char[]](0xc11c,0xc6b8)
         $cn = -join [char[]](0x542c,0x89c1,0x98ce)
@@ -121,6 +122,14 @@ try {
         Wait-RadioIdle
         Assert-Ui ($radioGrid.Items.Count -eq ($tracks.Count - 1)) 'Rescan missed removal'
         Assert-Ui ($radioGrid.Items[1].Title -ceq 'one') 'Invalid ID3 did not fall back to filename'
+        New-TestTag "$radioRoot\B\one.mp3" 4 (@(3) + [Text.Encoding]::UTF8.GetBytes($ru)) (@(3) + [Text.Encoding]::UTF8.GetBytes($jp))
+        $radioRefresh.RaiseEvent([Windows.RoutedEventArgs]::new($click))
+        Wait-RadioIdle
+        $radioQuery.Text = $ru.ToLowerInvariant()
+        Wait-RadioIdle
+        Assert-Ui ($radioGrid.Items.Count -eq 1 -and $radioGrid.Items[0].Title -ceq "$ru - $jp") 'Cyrillic tag or search missing'
+        $radioQuery.Clear()
+        Wait-RadioIdle
         # Route a real WPF file drop from a child control. Use the same
         # IDataObject and allowed effects as Explorer, without touching it.
         $sourceDir = "$fixture\Drop"
