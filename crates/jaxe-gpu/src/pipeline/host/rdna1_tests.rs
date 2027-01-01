@@ -55,6 +55,12 @@ fn intel_triangle_weights_match_at_pixel_centers_with_native_rays() {
     check_triangle_weights(s);
 }
 
+#[test]
+#[ignore = "isolated D3D12 device, default scratch settings and dxc on PATH"]
+fn mesh_draw_recovers_after_output_and_indirect_allocation_failures() {
+    crate::mesh_emu::check_scratch_recovery(check_triangle_weights);
+}
+
 fn check_triangle_weights(s: &Scratch) {
     use windows::Win32::Foundation::RECT;
     use windows::Win32::Graphics::Direct3D::D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST;
