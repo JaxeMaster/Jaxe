@@ -148,7 +148,7 @@ try {
     $TitleId = 'TEST'
     New-Item -ItemType Directory $desktop,"$Root\logs\launcher","$DataRoot\TEST\temp" | Out-Null
     $choices = @{Profile='test';CrashReports='test'}
-    $s = @{Profile='RX 6000';CrashReports='Always';TesterKey='secret'}
+    $s = @{Profile='RX 6000';CrashReports='Always';TesterKey='secret';GameDir=$Root;CacheDir=$DataRoot;Extra='private'}
     $run = "$Root\logs\run-$stamp.log.err"
     $end = "jaxe: host GPU failure: device removed ExampleTester 192.0.2.1 $env:COMPUTERNAME"
     $startup = @(

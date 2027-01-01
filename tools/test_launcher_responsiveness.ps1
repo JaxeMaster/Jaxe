@@ -84,10 +84,10 @@ try {
             Assert-Ui ($script:i18n[$lang][$key] -and (T $key) -eq $script:i18n[$lang][$key]) "Missing $key in $lang"
         }
         if ($lang -eq 'English') { continue } # Dialog defaults are inline.
-        foreach ($caption in 'Preview Launch','Save Profiles','Resume Previous Launch','Export Bindings','Import Bindings','Mod Order','Delete Mod','Cache Storage') {
+        foreach ($caption in 'Preview Launch','Save Profiles','Resume Previous Launch','Export Bindings','Import Bindings','Mod Order','Delete Mod','Cache Storage','Local Settings Backup') {
             Assert-Ui ((TL "tool.$caption" '') -and (TL "tooldesc.$caption" '')) "Missing $caption in $lang"
         }
-        foreach ($key in 'btn.deleteMod','msg.deleteAddon','msg.closeModGame','msg.noModFiles','msg.deleteMod','msg.shaderReady','msg.shaderEmpty','msg.shaderOffer','msg.shaderReset','msg.pickCache','msg.cacheMoved',
+        foreach ($key in 'msg.restoreFolder','msg.invalidGameFolder','btn.deleteMod','msg.deleteAddon','msg.closeModGame','msg.noModFiles','msg.deleteMod','msg.shaderReady','msg.shaderEmpty','msg.shaderOffer','msg.shaderReset','msg.pickCache','msg.cacheMoved',
                          'ui.cacheMeasuring','ui.unknown','ui.cacheTotal','ui.cacheShaders','ui.cacheDetails') {
             Assert-Ui (TL $key '') "Missing $key in $lang"
         }
@@ -121,6 +121,51 @@ try {
     Assert-Ui (@($rules.Keys)[0] -eq 'example.asi' -and $rules['example.asi'][1] -eq 'base.dll' -and !$rules['base.dll'][0]) 'Order or dependencies lost'
     function Click-ModButton($button) {
         $button.RaiseEvent([Windows.RoutedEventArgs]::new([Windows.Controls.Button]::ClickEvent))
+    }
+    & {
+        $local = $script:uiToolCards | Where-Object { $_.Title.Text -eq 'Local Settings Backup' }
+        $share = $script:uiToolCards | Where-Object { $_.Title.Text -eq 'Export Settings' }
+        $load = $script:uiToolCards | Where-Object { $_.Title.Text -eq 'Import Settings' }
+        Assert-Ui ($null -ne $local) 'Missing local settings backup'
+        $original = $gt.Text
+        $game = "$fixture\offline [game]"
+        [void][IO.Directory]::CreateDirectory($game)
+        [IO.File]::WriteAllText("$game\MicrosoftGame.Config", '<Executable Name="sample.exe"/><TitleId>ABC</TitleId>')
+        [IO.File]::WriteAllText("$game\sample.exe", 'inert')
+        function Show-FileDialog($dialog) { $dialog.FileName = $file; $true }
+        function Show-Msg($text,$buttons,$icon,[switch]$DefaultNo) {
+            if ($buttons -eq 'YesNo') {
+                $script:asked = $DefaultNo -and $text.Contains($game)
+                return $answer
+            }
+        }
+        $gt.Text = $game
+        $file = "$fixture\shared.jaxe.ini"
+        Click-ModButton $share.Card
+        $shared = [IO.File]::ReadAllText($file)
+        Assert-Ui (!$shared.Contains($game) -and $shared -notmatch '(?m)^(GameDir|CacheDir|Extra|CrashReports)=') 'Shared export exposed private fields'
+        $file = "$fixture\local.jaxe.ini"
+        Click-ModButton $local.Card
+        $raw = [IO.File]::ReadAllText($file)
+        Assert-Ui ($raw.Contains("LocalGameFolder=$game") -and $raw -notmatch '(?m)^(GameDir|CacheDir|Extra|CrashReports)=') 'Local backup must add only the game folder'
+        $gt.Text = $original
+        Read-Form
+        $answer = 'No'
+        $script:asked = $false
+        Click-ModButton $load.Card
+        Assert-Ui ($script:asked -and $gt.Text -eq $original -and $s.GameDir -eq $original) 'Declined folder changed'
+        $answer = 'Yes'
+        Click-ModButton $load.Card
+        Assert-Ui ($gt.Text -eq $game -and $script:uiFolderOk -and (Load-Settings).GameDir -eq $game) 'Accepted folder lost after reload'
+        $gt.Text = $original
+        Read-Form
+        [IO.File]::Delete("$game\sample.exe")
+        Click-ModButton $load.Card
+        Assert-Ui ($gt.Text -eq $original -and $s.GameDir -eq $original) 'Missing executable accepted'
+        $script:asked = $false
+        $file = "$fixture\shared.jaxe.ini"
+        Click-ModButton $load.Card
+        Assert-Ui (!$script:asked -and $gt.Text -eq $original -and $s.GameDir -eq $original) 'Ordinary settings proposed or replaced a folder'
     }
     function Test-AddonGameOpen { $script:gameOpen }
     function Show-Msg($text) { $script:prompt = $text; $script:answer }

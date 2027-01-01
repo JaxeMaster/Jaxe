@@ -436,7 +436,11 @@ tooldesc.Open VISE Scripts Folder|VISE Luau modlar\u0131 (.luau): buraya koy; mo
 tool.Export Settings|Ayarlar\u0131 D\u0131\u015fa Aktar
 tooldesc.Export Settings|T\u00fcm ba\u015flat\u0131c\u0131 ayarlar\u0131n\u0131 bir dosyaya kaydeder (saklamak, ba\u015fka bir bilgisayara ta\u015f\u0131mak veya payla\u015fmak i\u00e7in). Oyun klas\u00f6r\u00fc dahil de\u011fildir; shader \u00f6nbelle\u011fi klas\u00f6r\u00fc de.
 tool.Import Settings|Ayarlar\u0131 \u0130\u00e7e Aktar
-tooldesc.Import Settings|Ba\u015flat\u0131c\u0131 ayarlar\u0131n\u0131 d\u0131\u015fa aktar\u0131lm\u0131\u015f bir dosyadan y\u00fckler. Oyun klas\u00f6r\u00fcn, shader \u00f6nbelle\u011fi klas\u00f6r\u00fcn ve Geli\u015fmi\u015f anahtarlar\u0131n oldu\u011fu gibi kal\u0131r.
+tool.Local Settings Backup|Yerel ayar yede\u011fi
+tooldesc.Local Settings Backup|Oyun klas\u00f6r\u00fcn\u00fcn yolunu i\u00e7erir. Bu yede\u011fi payla\u015fmay\u0131n.
+tooldesc.Import Settings|Ayarlar\u0131 y\u00fckler. Yerel yedekler oyun klas\u00f6r\u00fcn\u00fc de\u011fi\u015ftirmeden \u00f6nce onay ister. \u00d6nbellek yolu ve geli\u015fmi\u015f se\u00e7enekler korunur.
+msg.restoreFolder|Yedekteki bu oyun klas\u00f6r\u00fc kullan\u0131ls\u0131n m\u0131?
+msg.invalidGameFolder|Oyun klas\u00f6r\u00fc kullan\u0131lam\u0131yor veya eksik. Mevcut klas\u00f6r korundu.
 tool.Check Updates|G\u00fcncelleme Denetle
 tooldesc.Check Updates|Daha yeni bir s\u00fcr\u00fcm arar. Ayarlar\u0131n, kay\u0131tlar\u0131n, shader \u00f6nbelle\u011fin ve g\u00fcnl\u00fcklerin korunur.
 tool.Copy Launch Info|Bilgiyi Kopyala

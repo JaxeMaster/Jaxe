@@ -430,7 +430,11 @@ tooldesc.Open VISE Scripts Folder|VISE-Luau-Mods (.luau): Leg sie hier ab; sie l
 tool.Export Settings|Settings exportieren
 tooldesc.Export Settings|Speichert alle Launcher-Einstellungen in einer Datei (zum Aufbewahren, f\u00fcr einen anderen PC oder zum Teilen). Der Spielordner bleibt au\u00dfen vor; der Shader-Cache-Ordner auch.
 tool.Import Settings|Settings importieren
-tooldesc.Import Settings|L\u00e4dt Launcher-Einstellungen aus einer exportierten Datei. Dein Spielordner, Shader-Cache-Ordner und die Erweiterten Schalter bleiben, wie sie sind.
+tool.Local Settings Backup|Lokale Sicherung
+tooldesc.Local Settings Backup|Enth\u00e4lt den Spielordner als Pfad. Diese Datei nicht weitergeben.
+tooldesc.Import Settings|Einstellungen laden. Bei lokalen Sicherungen wird vor dem Ordnerwechsel nachgefragt. Cache und erweiterte Schalter bleiben unver\u00e4ndert.
+msg.restoreFolder|Diesen Spielordner aus der Sicherung verwenden?
+msg.invalidGameFolder|Spielordner nicht verf\u00fcgbar oder unvollst\u00e4ndig. Der aktuelle Ordner bleibt erhalten.
 tool.Check Updates|Nach Updates suchen
 tooldesc.Check Updates|Sucht nach einem neueren Release. Deine Einstellungen, Saves, dein Shader-Cache und deine Logs bleiben. Hinweis: Das Update \u00fcberschreibt jaxe.ps1 mit dem Standard-Launcher; sichere die Datei oder installiere jaxe+ danach neu.
 ctl.note|Standardbelegung (v2026.12.09.2) f\u00fcr Controller-Layout 1/3. Live im Spiel neu belegen \u00fcber F10 -> Controls (F10 -> Controls -> Reset stellt den Standard wieder her) oder bin\\bindings.ini bearbeiten (Tasten durch Komma getrennt).
