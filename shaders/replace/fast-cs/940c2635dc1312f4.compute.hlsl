@@ -232,8 +232,17 @@ void main(uint3 gid : SV_GroupID, uint3 gtid : SV_GroupThreadID)
     }
 
     uint4 tab1_448 = t_tables.Load4(t1Base + 56u); // +448 outDiffU, +480 outDiffP, +512 outHalf, +544 cbCam
+    uint4 tab1_320 = t_tables.Load4(t1Base + 40u); // +320 gbufSpecNorm, +352 outMeta, +384 outSpec1, +416 outSpec2
+    RWTexture2D<float4> outSpec1Tex = ResourceDescriptorHeap[min(tab1_320.z, NULL_VIEW_SLOT)];
+    RWTexture2D<float4> outSpec2Tex = ResourceDescriptorHeap[min(tab1_320.w, NULL_VIEW_SLOT)];
+    const bool isEvenPix = ((pixX | pixY) & 1u) == 0u;
+    RWTexture2D<float4> outHalfTex = ResourceDescriptorHeap[min(tab1_448.z, NULL_VIEW_SLOT)];
     if (doClear)
     {
+        outSpec1Tex[pix] = 0.0f;
+        outSpec2Tex[pix] = 0.0f;
+        if (isEvenPix)
+            outHalfTex[pix >> 1u] = 0.0f;
         if (packFlag != 0u)
         {
             RWTexture2D<float4> outDiffP = ResourceDescriptorHeap[min(tab1_448.y, NULL_VIEW_SLOT)];
@@ -251,7 +260,6 @@ void main(uint3 gid : SV_GroupID, uint3 gtid : SV_GroupThreadID)
 
     // 3. Reconstruct camera ray, full-res depth, world position, and G-buffer flags.
     uint2 tab1_128 = t_tables.Load2(t1Base + 16u); // +128 transProbeBuf, +160 gbufNormRoughTex
-    uint4 tab1_320 = t_tables.Load4(t1Base + 40u); // +320 gbufSpecNorm, +352 outMeta, +384 outSpec1, +416 outSpec2
     const float2 uv = saturate((float2(pix) + 0.5f) * screenParams.zw);
 
     float4 cam8  = asfloat(camBuf.Load4(raw_off(camBase, 8u)));
@@ -610,7 +618,7 @@ void main(uint3 gid : SV_GroupID, uint3 gtid : SV_GroupThreadID)
                    select(k == 1u, topWeight.y,
                    select(k == 2u, topWeight.z,
                    select(k == 3u, topWeight.w, 0.0f))));
-        bool active = select(isFallback, shWSum == 0.0f, (pw > 0.0f) & (pid != -1));
+        bool active = (pid >= 0) & select(isFallback, shWSum == 0.0f, pw > 0.0f);
         if (active)
         {
             float3 rgb = eval_probe_sh(shBuf, shBase, pid, shB);
@@ -664,7 +672,7 @@ void main(uint3 gid : SV_GroupID, uint3 gtid : SV_GroupThreadID)
                        select(k == 1u, topWeight.y,
                        select(k == 2u, topWeight.z,
                        select(k == 3u, topWeight.w, 0.0f))));
-            bool active = select(isFb, transWSum == 0.0f, pw > 0.0f);
+            bool active = (pid >= 0) & select(isFb, transWSum == 0.0f, pw > 0.0f);
             if (active)
             {
                 float3 rgb = unpack_rgb9e5(asuint(transProbeBuf[min(asuint(pid), BUF_MAX_INDEX)].x));
@@ -744,7 +752,7 @@ void main(uint3 gid : SV_GroupID, uint3 gtid : SV_GroupThreadID)
     // 11. Store GI roughness/probe-age metadata.
     const uint probeMetaIdx = min(asuint(selectedProbe), BUF_MAX_INDEX);
     Buffer<float4> probeAgeBuf = ResourceDescriptorHeap[min(tab0_1472.x, NULL_VIEW_SLOT)];
-    uint  ageByte = asuint(probeAgeBuf[probeMetaIdx].y);
+    uint  ageByte = selectedProbe >= 0 ? asuint(probeAgeBuf[probeMetaIdx].y) : 0u;
     float agePow  = asfloat(cbMain.Load(min(cbMainBase + 128u, RAW_MAX_OFFSET)));
     float ageVal  = exp2(agePow * log2(mad(-0.00392156886f, (float)ageByte, 1.0f)));
 
@@ -758,12 +766,18 @@ void main(uint3 gid : SV_GroupID, uint3 gtid : SV_GroupThreadID)
     uint giFlags = asuint(giFlagsTex.Load(int3(pix, 0)).y);
     const bool doSpec1   = (giFlags & 4u) != 0u;
     const bool doSpec2   = ((giFlags >> 3u) & 1u) != 0u;
-    const bool isEvenPix = ((pixX | pixY) & 1u) == 0u;
 
-    RWTexture2D<float4> outSpec1Tex = ResourceDescriptorHeap[min(tab1_320.z, NULL_VIEW_SLOT)];
-    if (!doSpec1)
-    {
+    // A fallback probe is usable even when the reservoir has zero weight.
+    // Only the negative sentinel means there is no atlas tile to sample.
+    if (!doSpec1 || selectedProbe < 0)
         outSpec1Tex[pix] = 0.0f;
+    if (!doSpec2 || selectedProbe < 0)
+        outSpec2Tex[pix] = 0.0f;
+    if (selectedProbe < 0)
+    {
+        if (isEvenPix)
+            outHalfTex[pix >> 1u] = 0.0f;
+        return;
     }
 
     uint3 selProbeRaw = 0u;
@@ -868,7 +882,6 @@ void main(uint3 gid : SV_GroupID, uint3 gtid : SV_GroupThreadID)
             }
             else
             {
-                RWTexture2D<float4> outSpec2Tex = ResourceDescriptorHeap[min(tab1_320.w, NULL_VIEW_SLOT)];
                 outSpec2Tex[pix] = float4(specRGB, 0.0f);
             }
         }
@@ -893,7 +906,6 @@ void main(uint3 gid : SV_GroupID, uint3 gtid : SV_GroupThreadID)
         c0 = saturate(mad(invRange, c0, dz) / invRange);
 
         uint packed16 = (uint)(63.0f * c0) | ((uint)(31.0f * c1) << 6u) | ((uint)(31.0f * c2) << 11u);
-        RWTexture2D<float4> outHalfTex = ResourceDescriptorHeap[min(tab1_448.z, NULL_VIEW_SLOT)];
         outHalfTex[pix >> 1u] = asfloat(packed16).xxxx;
     }
 }

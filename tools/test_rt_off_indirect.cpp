@@ -35,7 +35,7 @@ void check(HRESULT hr) {
 }
 enum Case { Missing, InvalidDepth, Empty, Bright, NoSky, BlackSky, Shaded, Distant,
     HalfExposure, SkyPixel, HotSky, Packed, DisabledSpec, Shifted, Indoor, JustBelow, JustAbove, Closed,
-    Directional, DirectionalBelow, InvalidSky, IndoorWall, NoLayersOdd, OccludedWhite, PartialWhite, Count };
+    Directional, DirectionalBelow, InvalidSky, IndoorWall, NoLayersOdd, OccludedWhite, PartialWhite, FirstOnly, SecondOnly, FallbackOnly, Count };
 int main(int argc, char **argv) {
     if (argc != 3 && argc != 4) return 2;
     const bool fast = argc == 3 && !strcmp(argv[2], "--fast");
@@ -190,7 +190,7 @@ int main(int argc, char **argv) {
                 lit = true;
                 sh[4] = 0x3c003c00; sh[5] = 0x3c00;
             }
-            probe[0] = 8 | (8 << 13); probe[1] = f(c == InvalidDepth ? -1.f : 1.f);
+            probe[0] = 8 | (8 << 13); probe[1] = f(c == InvalidDepth ? -1.f : c == FallbackOnly ? 8.f : 1.f);
             probe[2] = 0xff8080;
             // Valid interior lookup even with a uniform test sky.
             tile[2224/4] = tile[2228/4] = f(.5f);
@@ -212,7 +212,7 @@ int main(int argc, char **argv) {
             if (same && c == JustBelow) main[260/4] = f(1.25f);
             main[420/4] = f(c == Distant ? 1.f : 0.f);
             main[436/4] = f(c == Indoor || c == IndoorWall ? 0.f : 1.f);
-            main[500/4] = c == InvalidDepth || c == Empty || lit || c == DisabledSpec;
+            main[500/4] = c == InvalidDepth || c == Empty || lit || c == DisabledSpec || c == FirstOnly || c == SecondOnly || c == FallbackOnly;
             main[508/4] = f(1);
             buffer(0, 736, exp); buffer(0, 896, gi); buffer(0, 992, env);
             buffer(0, 1056, sh); buffer(0, 1120, probe); buffer(0, 3936, tile);
@@ -238,7 +238,7 @@ int main(int argc, char **argv) {
                 Pixel wall{1, 15.f/255, 128.f/255, .4f};
                 texture(B, i, c == IndoorWall ? wall : up);
             }
-            texture(B, 256, {0, word(c == DisabledSpec ? 0 : 12)});
+            texture(B, 256, {0, word(c == DisabledSpec ? 0 : c == FirstOnly ? 4 : c == SecondOnly ? 8 : 12)});
             ID3D12Resource *targets[6], *reads[6];
             for (U i = 0; i < 6; ++i)
                 targets[i] = texture(B, 352 + i * 32, {7, 7, 7, 7}, true);
@@ -298,7 +298,21 @@ int main(int argc, char **argv) {
         expect(closed.r == 0 && closed.g == 0 && closed.b == 0, "finite zero visibility");
         expect(a[OccludedWhite][3].r == 0, "closed white probe");
         expect(std::abs(a[PartialWhite][3].r - .75f * white) < .00001f, "partial visibility");
-        expect(a[Bright][1].r > 0 && a[Bright][2].r > 0, "valid reflections");
+        auto clear = [](Pixel p) { return p.r == 0 && p.g == 0 && p.b == 0 && p.a == 0; };
+        for (U c : {Missing, InvalidDepth, DisabledSpec, SkyPixel})
+            expect(clear(a[c][1]) && clear(a[c][2]), "absent or disabled reflections");
+        for (U c : {Missing, InvalidDepth}) {
+            expect((bits<U>(a[c][0].r) & 128u) != 0, "missing probe metadata");
+            expect(clear(a[c][5]), "missing probe half depth");
+        }
+        expect(a[Bright][1].r == 1 && a[Bright][2].r == 1, "valid reflections");
+        expect(a[FirstOnly][1].r == 1 && clear(a[FirstOnly][2]), "first lobe only");
+        expect(clear(a[SecondOnly][1]) && a[SecondOnly][2].r == 1, "second lobe only");
+        expect((bits<U>(a[FallbackOnly][0].r) & 128u) != 0 && a[FallbackOnly][2].r == 1, "usable zero-weight fallback");
+        for (U c : {Bright, DisabledSpec, FirstOnly, SecondOnly}) {
+            expect((bits<U>(a[c][0].r) & 128u) == 0, "valid probe metadata");
+            expect(bits<U>(a[c][5].r) == 0xffff, "valid half depth");
+        }
         printf("%d failures\n", failures);
         return failures != 0;
     }
