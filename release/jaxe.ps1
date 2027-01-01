@@ -628,7 +628,7 @@ function Merge-Tree($from, $to, $move) {
     if ($same -and $move) {
         foreach ($item in Get-ChildItem -LiteralPath $from -Force) {
             $dest = Join-Path $to $item.Name
-            if (-not (Test-Path -LiteralPath $dest)) { Move-Item -LiteralPath $item.FullName $dest; continue }
+            if (-not (Test-Path -LiteralPath $dest)) { Move-Item -LiteralPath $item.FullName $dest -ErrorAction Stop; continue }
             if ($item.PSIsContainer) { [void](Merge-Tree $item.FullName $dest $true) }
         }
         Remove-Item -LiteralPath $from -Recurse -Force -ErrorAction SilentlyContinue
@@ -653,9 +653,17 @@ function Initialize-Cache {
     if (-not $overlap -and $otherDrive -and -not $sharedHas -and -not $s.CacheDir -and $oldNonEmpty) {
         $script:Cache = $old; $s.CacheDir = $old; Save-Settings $s
     } elseif (-not $overlap -and (Test-Path -LiteralPath $old)) {
+        # Migration is optional. A failed move must unwind before Merge-Tree
+        # removes the source, so the next launch can retry the remaining files.
         if ($f) { $f.Hide() }
-        [void](Merge-Tree $old $Cache $true)
-        if ($f) { $f.Show() }
+        try { $migrated = Merge-Tree $old $Cache $true }
+        catch { $migrated = $false }
+        finally { if ($f) { $f.Show() } }
+        if (!$migrated) {
+            $warning = 'Some old cache files could not be moved. Jaxe will use the selected cache and retry next time.'
+            if ($NoGui) { Write-Warning $warning }
+            else { Show-Msg (TL 'msg.cacheRetry' $warning) 'OK' 'Warning' | Out-Null }
+        }
     }
     $pack = Join-Path $Root 'cache-pack'
     $stamp = Join-Path $Cache "pack-merged-$Version.txt"

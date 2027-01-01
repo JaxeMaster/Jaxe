@@ -398,6 +398,7 @@ msg.shaderOffer|Die Shader-Einstellungen haben sich ge\u00e4ndert. Bekannte Shad
 msg.shaderReset|Der gesamte Cache wurde unter {0} gesichert. Das Spiel baut ihn bei Bedarf neu auf. Der n\u00e4chste Start kann l\u00e4nger dauern.
 tool.Shader Cache Folder|Shader-Cache-Ordner
 tooldesc.Shader Cache Folder|Verschiebt den gesamten Cache samt Shadern und dekodierten Spieldaten ohne erneutes Kompilieren auf ein anderes Laufwerk. Der Standardordner ist %LOCALAPPDATA%\\jaxe\\cache.
+msg.cacheRetry|Einige alte Cache-Dateien konnten nicht verschoben werden. Jaxe nutzt den gew\u00e4hlten Cache und versucht es beim n\u00e4chsten Mal erneut.
 msg.cacheOverlap|W\u00e4hle einen separaten Ordner. Keiner der beiden Cache-Ordner darf den anderen enthalten.
 msg.pickCache|W\u00e4hle einen Ordner f\u00fcr den Jaxe-Cache. Der aktuelle Ordner ist {0}.
 msg.cacheMoved|Der Jaxe-Cache liegt jetzt in {0}.
