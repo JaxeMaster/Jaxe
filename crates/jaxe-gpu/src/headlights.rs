@@ -21,11 +21,47 @@ fn night(hour: Option<i32>) -> bool {
     matches!(hour, Some(20..=23 | 0..=5))
 }
 
+static START: Once = Once::new();
+static PASS: OnceLock<Pass> = OnceLock::new();
+
+fn configured() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("JAXE_STEADY_HEADLIGHTS").is_none_or(|v| v == "1"))
+}
+
+/// A first bloom dispatch can arrive while FXC or the driver is still busy.
+/// Only the worker builds the pass. Recording never waits for it.
+pub(crate) fn prepare() {
+    if !configured() || barriers::legacy::enabled() {
+        return;
+    }
+    START.call_once(|| {
+        let Some(h) = host() else { return };
+        let worker = std::thread::Builder::new()
+            .name("jaxe-headlights".into())
+            .spawn(move || {
+                let start = std::time::Instant::now();
+                match Pass::new(&h.device) {
+                    Ok(pass) => {
+                        let _ = PASS.set(pass);
+                        tracing::info!(
+                            ms = start.elapsed().as_millis() as u64,
+                            "headlight filter ready"
+                        );
+                    }
+                    Err(e) => tracing::warn!(error = %e, "headlight filter unavailable"),
+                }
+            });
+        if let Err(e) = worker {
+            tracing::warn!(error = %e, "headlight filter worker unavailable");
+        }
+    });
+}
+
 /// Publish only the validated hour from the title's weather tick. Never
 /// dereference title memory from the GPU submission threads.
 pub fn set_headlight_hour(hour: Option<i32>) {
-    static ON: OnceLock<bool> = OnceLock::new();
-    if *ON.get_or_init(|| std::env::var_os("JAXE_STEADY_HEADLIGHTS").is_none_or(|v| v == "1")) {
+    if configured() {
         let frame = if night(hour) {
             crate::frame::current()
         } else {
@@ -36,7 +72,7 @@ pub fn set_headlight_hour(hour: Option<i32>) {
 }
 
 pub(crate) fn enabled() -> bool {
-    NIGHT_FRAME.load(Ordering::Relaxed) != u64::MAX
+    NIGHT_FRAME.load(Ordering::Relaxed) != u64::MAX && PASS.get().is_some()
 }
 
 fn recent(last: u64, now: u64) -> bool {
@@ -188,6 +224,9 @@ pub(crate) fn after(
     if !recent(NIGHT_FRAME.load(Ordering::Relaxed), now) {
         return false;
     }
+    let Some(pass) = PASS.get() else {
+        return false;
+    };
     let vectors = {
         let store = SNAPSHOTS.lock().unwrap_or_else(|e| e.into_inner());
         let Some(v) = store.slots.iter().find(|v| {
@@ -203,15 +242,6 @@ pub(crate) fn after(
             return false;
         };
         v.clone()
-    };
-    static PASS: OnceLock<Option<Pass>> = OnceLock::new();
-    let Some(h) = host() else { return false };
-    let Some(pass) = PASS.get_or_init(|| {
-        Pass::new(&h.device)
-            .inspect_err(|e| tracing::warn!(error=%e,"headlight filter unavailable"))
-            .ok()
-    }) else {
-        return false;
     };
     if !pass.record(list, input, output, d, &vectors) {
         return false;
