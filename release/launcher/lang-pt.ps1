@@ -415,7 +415,11 @@ tooldesc.Open VISE Scripts Folder|Mods Luau do VISE (.luau): coloque-os aqui; el
 tool.Export Settings|Exportar ajustes
 tooldesc.Export Settings|Salva todos os ajustes do launcher num arquivo (para guardar, levar para outro PC ou compartilhar). A pasta do jogo fica de fora; a pasta do cache de shaders tamb\u00e9m.
 tool.Import Settings|Importar ajustes
-tooldesc.Import Settings|Carrega os ajustes do launcher de um arquivo exportado. A sua pasta do jogo, a do cache de shaders e as vari\u00e1veis avan\u00e7adas continuam como est\u00e3o.
+tool.Local Settings Backup|Backup local dos ajustes
+tooldesc.Local Settings Backup|Inclui o caminho do jogo. N\u00e3o compartilhe este backup.
+tooldesc.Import Settings|Carrega os ajustes. Backups locais pedem confirma\u00e7\u00e3o antes de mudar a pasta do jogo. O cache e as op\u00e7\u00f5es avan\u00e7adas s\u00e3o preservados.
+msg.restoreFolder|Usar esta pasta do jogo indicada no backup?
+msg.invalidGameFolder|Pasta do jogo indispon\u00edvel ou incompleta. A pasta atual foi mantida.
 tool.Check Updates|Buscar atualiza\u00e7\u00f5es
 tooldesc.Check Updates|Procura uma vers\u00e3o mais nova. Seus ajustes, saves, cache de shaders e logs continuam. Nota: atualizar sobrescreve o jaxe.ps1 com o launcher original, ent\u00e3o fa\u00e7a backup ou reinstale o jaxe+ depois.
 msg.resetTab|Voltar todos os ajustes desta aba ao padr\u00e3o?

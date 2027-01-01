@@ -7452,6 +7452,35 @@ function Write-LauncherSettings($settings, [string]$path) {
     if ($path) { $lines | Set-Content -LiteralPath $path -Encoding UTF8 } else { $lines }
 }
 
+# Only the explicit local backup tool adds a folder. Reports and portable
+# profiles continue to use Write-LauncherSettings without any local paths.
+function Test-LocalGameFolder([string]$folder) {
+    try {
+        if ($folder -notmatch '^[A-Za-z]:\\' -or [IO.Path]::GetFullPath($folder) -cne $folder) { return $false }
+        $title = Read-TitleInfo $folder
+        if (!$title.Exe -or $title.Exe -ne [IO.Path]::GetFileName($title.Exe) -or $title.Exe -notlike '*.exe') { return $false }
+        return [IO.File]::Exists([IO.Path]::Combine($folder, $title.Exe))
+    } catch { return $false }
+}
+
+function Restore-LocalGameFolder([string]$path) {
+    $folders = @(foreach ($line in [IO.File]::ReadLines($path)) {
+        if ($line -match '^LocalGameFolder=(.+)$') { $Matches[1] }
+    })
+    if ($folders.Count -ne 1) { return }
+    $folder = $folders[0]
+    if ($folder -eq $gt.Text.Trim() -or $folder -notmatch '^[A-Za-z]:\\' -or $folder -match '[\p{Cc}\p{Cf}]') { return }
+    # Ask before accessing a path supplied by another installation.
+    $prompt = (TL 'msg.restoreFolder' 'Use this game folder from the backup?') + [Environment]::NewLine + $folder
+    if ((Show-Msg $prompt 'YesNo' 'Question' -DefaultNo) -ne 'Yes') { return }
+    if (!(Test-LocalGameFolder $folder)) {
+        Show-Msg (TL 'msg.invalidGameFolder' 'The game folder is unavailable or incomplete. The current folder has been kept.') 'OK' 'Warning' | Out-Null
+        return
+    }
+    $gt.Text = $folder
+    $s.GameDir = $folder
+}
+
 function Import-LauncherSettings($settings, [string]$path) {
     $accepted = @{}
     foreach ($entry in Get-Content -LiteralPath $path) {
@@ -13532,11 +13561,24 @@ Add-Tool 'Settings' 'EDE1' 'Export Settings' "Save all launcher settings to a fi
     Write-LauncherSettings $s $d.FileName
     Show-Msg "Settings saved to $($d.FileName)." | Out-Null
 }
-Add-Tool 'Settings' 'E8E5' 'Import Settings' "Load launcher settings from an exported file. Your game folder, shader cache folder and Advanced switches stay as they are." {
+Add-Tool 'Settings' 'E74E' 'Local Settings Backup' 'Include the game folder in a private settings file. Do not share this backup.' {
+    Read-Form
+    if (!(Test-LocalGameFolder $s.GameDir)) {
+        Show-Msg (TL 'save.pickGame' 'Pick the game folder first.') 'OK' 'Warning' | Out-Null
+        return
+    }
+    $d = New-Object Microsoft.Win32.SaveFileDialog -Property @{ Filter = 'jaxe settings (*.jaxe.ini)|*.jaxe.ini'; FileName = 'private-settings.jaxe.ini' }
+    if (-not (Show-FileDialog $d)) { return }
+    $lines = @(Write-LauncherSettings $s) + "LocalGameFolder=$($s.GameDir)"
+    $lines | Set-Content -LiteralPath $d.FileName -Encoding UTF8 -ErrorAction Stop
+    Show-Msg "Settings saved to $($d.FileName)." | Out-Null
+}
+Add-Tool 'Settings' 'E8E5' 'Import Settings' "Load settings. Local backups ask before changing the game folder. Cache paths and Advanced switches stay unchanged." {
     $d = New-Object Microsoft.Win32.OpenFileDialog -Property @{ Filter = 'jaxe settings (*.jaxe.ini;*.ini)|*.jaxe.ini;*.ini' }
     if (-not (Show-FileDialog $d)) { return }
     $n = Import-LauncherSettings $s $d.FileName
     if ($n -eq 0) { Show-Msg 'No jaxe settings found in that file.' 'OK' 'Warning' | Out-Null; return }
+    Restore-LocalGameFolder $d.FileName
     $script:ready = $false
     try { foreach ($k in @($choices.Keys)) { Set-Val $k } } finally { $script:ready = $true }
     Save-Settings $s
