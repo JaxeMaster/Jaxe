@@ -445,6 +445,9 @@ mod tests {
                 0, 0, 0, 1, 1, 1, 0, 0,
             ];
             std::ptr::copy_nonoverlapping(slots.as_ptr(), ptr.cast::<u32>().add(16), slots.len());
+            // Two records at a 12-byte stride, plus a GPU count of one.
+            let multi = [4096u32, 1, 1, 4097, 1, 1, 32768, 1, 1, 32768, 1, 1];
+            std::ptr::copy_nonoverlapping(multi.as_ptr(), ptr.cast::<u32>().add(40), multi.len());
             args.Unmap(0, None);
             let (root, pso) = crate::mesh_emu::create_prep_pipeline(&device).unwrap();
             list.SetComputeRootSignature(&root);
@@ -480,6 +483,17 @@ mod tests {
                 [1, 12, 4, 8, 0, 4, crate::mesh_emu::PAIR_ARGS, 0],
                 [1, 12, 4096, 0x80000008, 20, 12, crate::mesh_emu::PAIR_ARGS, 1],
                 [1, 12, 4096, 8, 28, 20, crate::mesh_emu::PAIR_ARGS, 1],
+                // Per-record commands with and without a count buffer. A
+                // later batch must subtract records already consumed.
+                [2, 12, 8192, 128, 160, 8, 3, 0],
+                [2, 12, 8192, 128, 160, 8, 4, 0],
+                [2, 12, 65535, 128, 184, 8, 3, 0],
+                [2, 12, 65535, 128, 184, 8, 4, 0],
+                [2, 12, 4096, 128, 160, 164, 4, 1],
+                [2, 12, 4096, 128, 160, 8, 5, 1],
+                [2, 12, 4096, 128, 160, 8, 6, 1],
+                [2, 12, 4096, 128, 160, 8, 3, 1],
+                [2, 4, 4096, 8, 24, 8, 3, 1],
             ];
             let result = make(
                 &D3D12_RESOURCE_DESC { Width: 128 * cases.len() as u64, ..buffer_desc },
@@ -661,20 +675,24 @@ mod tests {
             bytes.Unmap(0, None);
             result.Map(0, None, Some(&mut ptr)).unwrap();
             let results = std::slice::from_raw_parts(ptr.cast::<u32>(), cases.len() * 32);
-            let expected: [&[u32]; 14] = [
+            let expected: [&[u32]; 23] = [
                 &[4095, 0], &[4096, 0], &[4096, 1], &[4, 1], &[0, 0], &[4096], &[4097],
                 &[8191, 0], &[8192, 0], &[8192, 1], &[8192, 1],
                 &[2, 3], &[4096, 1, 4095, 0], &[0, 0, 4096, 1],
+                &[4096, 4097], &[4096, 4097], &[32768, 32768], &[32768, 32768],
+                &[4096, 0, 0, 0], &[4096, 0, 0, 0], &[0, 0, 0, 0],
+                &[4096, 0, 4096, 1], &[0, 0, 0, 0],
             ];
             assert_eq!(expected.len(), cases.len());
             for (i, (words, groups)) in results.chunks_exact(32).zip(expected).enumerate() {
                 for j in 0..groups.len() {
                     let at = j * 8;
                     assert_eq!(&words[at..at + 3], &[groups[j], 1, 1], "case {i} chunk {j}");
+                    let vertices = groups[j] * (cases[i][3] & 0x7fff_ffff) * 3;
                     if cases[i][3] >> 31 != 0 {
-                        assert_eq!(&words[at + 3..at + 8], &[groups[j] * 24, 1, 0, 0, 0]);
+                        assert_eq!(&words[at + 3..at + 8], &[vertices, 1, 0, 0, 0]);
                     } else {
-                        assert_eq!(&words[at + 4..at + 8], &[groups[j] * 24, 1, 0, 0]);
+                        assert_eq!(&words[at + 4..at + 8], &[vertices, 1, 0, 0]);
                     }
                 }
                 if i == 3 {
