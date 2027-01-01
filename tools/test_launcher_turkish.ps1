@@ -55,7 +55,7 @@ try {
             $wake.Start()
             [Windows.Threading.Dispatcher]::PushFrame($frame)
             Assert-Ui ([DateTime]::UtcNow -lt $limit) 'Radio worker did not finish'
-        } while ($radioTimer.IsEnabled -or $script:uiReads.ContainsKey('Radio') -or $script:radioScanning)
+        } while ($radioTimer.IsEnabled -or $script:uiReads.ContainsKey('Radio') -or $script:uiReads.ContainsKey('RadioTags') -or $script:radioScanning)
     }
     Assert-Ui (!$script:uiReads.ContainsKey('Radio') -and !$script:radioLoaded) 'Scanned before opening Self Radio'
     Assert-Ui ((Get-PageByKey 'Self Radio') -ne $null) 'Self Radio page missing'
@@ -74,11 +74,33 @@ try {
             [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($path))
             [IO.File]::WriteAllText($path, '')
         }
+        # ID3v2.3 UTF-16LE and v2.4 UTF-8/UTF-16BE. Keep this script ASCII
+        # for Windows PowerShell, including on non-Asian system code pages.
+        $jp = -join [char[]](0x6771,0x4eac,0x306e,0x591c)
+        $kr = -join [char[]](0xc11c,0xc6b8)
+        $cn = -join [char[]](0x542c,0x89c1,0x98ce)
+        $tw = -join [char[]](0x807d,0x898b,0x98a8)
+        function New-TestTag($path, $version, $artist, $title) {
+            $data = [byte[]](@(84,80,69,49,0,0,0,$artist.Length,0,0) + $artist +
+                @(84,73,84,50,0,0,0,$title.Length,0,0) + $title)
+            [IO.File]::WriteAllBytes($path, [byte[]](@(73,68,51,$version,0,0,0,0,0,$data.Length) + $data))
+        }
+        New-TestTag "$radioRoot\A\Night\one.MP3" 3 (@(1,255,254) + [Text.Encoding]::Unicode.GetBytes($jp)) (@(1,255,254) + [Text.Encoding]::Unicode.GetBytes($kr))
+        New-TestTag "$radioRoot\B\one.mp3" 4 (@(3) + [Text.Encoding]::UTF8.GetBytes($cn)) (@(2) + [Text.Encoding]::BigEndianUnicode.GetBytes($tw))
         $radioRefresh.RaiseEvent([Windows.RoutedEventArgs]::new($click))
         Start-RadioScan
         Assert-Ui (!$script:uiReads.Radio.Next) 'A second scan was queued'
         Wait-RadioIdle
         Assert-Ui (($radioGrid.Items.Relative -join '|') -ceq ($tracks -join '|')) 'Playlist order or format mismatch'
+        Assert-Ui ($radioGrid.Items[0].Title -ceq "$jp - $kr") 'Japanese artist and Korean title missing'
+        Assert-Ui ($radioGrid.Items[1].Title -ceq "$cn - $tw") 'Chinese artist and title missing'
+        [IO.File]::WriteAllBytes("$radioRoot\B\one.mp3", [byte[]](73,68,51,4,0,0,127,127,127,127))
+        $radioQuery.Text = "$cn $tw one.mp3"
+        Wait-RadioIdle
+        Assert-Ui ($radioGrid.Items.Count -eq 1 -and $radioGrid.Items[0].Number -eq 2) 'Cached Chinese search failed'
+        $radioQuery.Text = "$kr $jp night"
+        Wait-RadioIdle
+        Assert-Ui ($radioGrid.Items.Count -eq 1 -and $radioGrid.Items[0].Number -eq 1) 'Mixed Japanese and Korean search failed'
         [IO.File]::Delete("$radioRoot\B\two.FLAC")
         $radioQuery.Text = 'one'
         Find-RadioTracks
@@ -98,6 +120,7 @@ try {
         $radioRefresh.RaiseEvent([Windows.RoutedEventArgs]::new($click))
         Wait-RadioIdle
         Assert-Ui ($radioGrid.Items.Count -eq ($tracks.Count - 1)) 'Rescan missed removal'
+        Assert-Ui ($radioGrid.Items[1].Title -ceq 'one') 'Invalid ID3 did not fall back to filename'
         # Route a real WPF file drop from a child control. Use the same
         # IDataObject and allowed effects as Explorer, without touching it.
         $sourceDir = "$fixture\Drop"

@@ -568,7 +568,7 @@ sec.Playback|Lecture
 lbl.LocalRadio|Activer Self Radio
 help.LocalRadio|\u00c9coutez votre musique en solo. VISE est facultatif. D\u00e9sactivez les autres extensions radio. Relancez le jeu apr\u00e8s tout ajout.
 radio.open|Ouvrir Music
-radio.search|Rechercher un titre, dossier ou format
+radio.search|Rechercher un artiste, titre, dossier ou format
 radio.refresh|Actualiser
 radio.track|Titre
 radio.folder|Dossier

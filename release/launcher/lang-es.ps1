@@ -569,7 +569,7 @@ sec.Playback|Reproducci\u00f3n
 lbl.LocalRadio|Activar Self Radio
 help.LocalRadio|Reproduce tu m\u00fasica en el modo individual. No requiere VISE. Desactiva otros complementos de radio. Reinicia el juego tras a\u00f1adir archivos.
 radio.open|Abrir Music
-radio.search|Buscar temas, carpetas o formatos
+radio.search|Buscar artistas, temas, carpetas o formatos
 radio.refresh|Actualizar
 radio.track|Tema
 radio.folder|Carpeta

@@ -18,6 +18,7 @@ public sealed class RadioTrack {
     public string Folder { get; private set; }
     public string Format { get; private set; }
     public string Relative { get; private set; }
+    string tagPath;
     static readonly string[] formats = { ".mp3", ".flac", ".ogg", ".oga", ".wav", ".m4a", ".aac", ".aiff", ".aif", ".mp2" };
 
     [ComImport, Guid("00021401-0000-0000-C000-000000000046")]
@@ -193,6 +194,10 @@ public sealed class RadioTrack {
                         string path = label + item.FullName.Substring(source.Length + 1);
                         tracks.Add(new RadioTrack {
                             Relative = path, Title = IO.Path.GetFileNameWithoutExtension(path),
+                            tagPath = (item.Extension.Equals(".mp3", StringComparison.OrdinalIgnoreCase) ||
+                                       item.Extension.Equals(".mp2", StringComparison.OrdinalIgnoreCase)) &&
+                                      (item.Attributes & IO.FileAttributes.Offline) == 0 && ((IO.FileInfo)item).Length >= 10
+                                      ? item.FullName : null,
                             Folder = IO.Path.GetDirectoryName(path), Format = item.Extension.Substring(1).ToUpperInvariant()
                         });
                     }
@@ -206,6 +211,107 @@ public sealed class RadioTrack {
         for (int i = 0; i < tracks.Count; ++i) tracks[i].Number = i + 1;
         return tracks.ToArray();
     }
+    static int Size(byte[] bytes, int start, int count, bool syncSafe) {
+        long value = 0;
+        for (int i = start; i < start + count; ++i) {
+            if (syncSafe && bytes[i] > 127) return -1;
+            value = (value << (syncSafe ? 7 : 8)) | bytes[i];
+        }
+        return value <= Int32.MaxValue ? (int)value : -1;
+    }
+
+    static string TagText(byte[] data) {
+        if (data.Length < 2) return "";
+        int start = 1;
+        System.Text.Encoding encoding;
+        switch (data[0]) {
+            case 0: encoding = System.Text.Encoding.GetEncoding(28591); break;
+            case 1:
+                if (data.Length < 3) return "";
+                if (data[1] == 255 && data[2] == 254) encoding = System.Text.Encoding.Unicode;
+                else if (data[1] == 254 && data[2] == 255) encoding = System.Text.Encoding.BigEndianUnicode;
+                else return "";
+                start = 3;
+                break;
+            case 2: encoding = System.Text.Encoding.BigEndianUnicode; break;
+            case 3: encoding = System.Text.Encoding.UTF8; break;
+            default: return "";
+        }
+        string text = encoding.GetString(data, start, data.Length - start);
+        var clean = new System.Text.StringBuilder();
+        foreach (char c in text) {
+            if (c == '\0') break;
+            if (c == '\ufffd') return "";
+            if (!Char.IsControl(c) && c != '\ufeff') clean.Append(c);
+        }
+        return clean.ToString().Trim();
+    }
+
+    // Only read artist and title. Bound frame count and text sizes, and
+    // seek over artwork without decoding it or touching an audio device.
+    RadioTrack ReadTags() {
+        var attrs = IO.File.GetAttributes(tagPath);
+        if ((attrs & (IO.FileAttributes.ReparsePoint | IO.FileAttributes.Offline | IO.FileAttributes.Directory)) != 0) return this;
+        using (var stream = new IO.FileStream(tagPath, IO.FileMode.Open, IO.FileAccess.Read, IO.FileShare.ReadWrite | IO.FileShare.Delete))
+        using (var reader = new IO.BinaryReader(stream)) {
+            var header = reader.ReadBytes(10);
+            if (header.Length != 10 || header[0] != 'I' || header[1] != 'D' || header[2] != '3') return this;
+            int version = header[3];
+            if (version < 2 || version > 4 || (header[5] & 128) != 0) return this;
+            long end = 10L + Size(header, 6, 4, true);
+            if (end <= 10 || end > stream.Length) return this;
+            if ((header[5] & 64) != 0) {
+                if (version == 2 || end < 14) return this;
+                var ext = reader.ReadBytes(4);
+                if (ext.Length != 4) return this;
+                int size = Size(ext, 0, 4, version == 4);
+                if (size < 4) return this;
+                stream.Position = (version == 4 ? 10L : 14L) + size;
+            }
+            string artist = "", title = "";
+            int length = version == 2 ? 6 : 10;
+            for (int i = 0; i < 64 && stream.Position + length <= end; ++i) {
+                var frame = reader.ReadBytes(length);
+                if (frame.Length != length || frame[0] == 0) break;
+                string id = System.Text.Encoding.ASCII.GetString(frame, 0, version == 2 ? 3 : 4);
+                int size = version == 2 ? Size(frame, 3, 3, false) : Size(frame, 4, 4, version == 4);
+                if (size < 1 || stream.Position + size > end) break;
+                bool isTitle = id == "TIT2" || id == "TT2";
+                bool isArtist = id == "TPE1" || id == "TP1";
+                if ((!isTitle && !isArtist) || size > 4096 || (version != 2 && frame[9] != 0)) {
+                    stream.Position += size;
+                    continue;
+                }
+                var bytes = reader.ReadBytes(size);
+                if (bytes.Length != size) break;
+                if (isTitle) title = TagText(bytes);
+                else artist = TagText(bytes);
+                if (title.Length != 0 && artist.Length != 0) break;
+            }
+            if (title.Length == 0 && artist.Length == 0) return this;
+            var tagged = (RadioTrack)MemberwiseClone();
+            tagged.Title = (artist.Length == 0 ? "" : artist + " - ") + (title.Length == 0 ? Title : title);
+            return tagged;
+        }
+    }
+
+    public static RadioTrack[] WithTags(RadioTrack[] tracks, System.Threading.CancellationToken stop) {
+        RadioTrack[] result = null;
+        int reads = 0;
+        for (int i = 0; i < tracks.Length; ++i) {
+            stop.ThrowIfCancellationRequested();
+            if (tracks[i].tagPath == null) continue;
+            if (++reads % 32 == 0) System.Threading.Thread.Sleep(12);
+            try {
+                var tagged = tracks[i].ReadTags();
+                if (tagged == tracks[i]) continue;
+                if (result == null) result = (RadioTrack[])tracks.Clone();
+                result[i] = tagged;
+            } catch (IO.IOException) { }
+              catch (UnauthorizedAccessException) { }
+        }
+        return result;
+    }
     public static RadioTrack[] Find(RadioTrack[] tracks, string query, System.Threading.CancellationToken stop) {
         var words = query.Split((char[])null, StringSplitOptions.RemoveEmptyEntries);
         if (words.Length == 0) return tracks;
@@ -214,7 +320,8 @@ public sealed class RadioTrack {
             stop.ThrowIfCancellationRequested();
             bool match = true;
             foreach (string word in words) {
-                if (track.Relative.IndexOf(word, StringComparison.OrdinalIgnoreCase) < 0) { match = false; break; }
+                if (track.Relative.IndexOf(word, StringComparison.OrdinalIgnoreCase) < 0 &&
+                    track.Title.IndexOf(word, StringComparison.OrdinalIgnoreCase) < 0) { match = false; break; }
             }
             if (match) found.Add(track);
         }

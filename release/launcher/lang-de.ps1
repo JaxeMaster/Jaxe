@@ -568,7 +568,7 @@ sec.Playback|Wiedergabe
 lbl.LocalRadio|Self Radio aktivieren
 help.LocalRadio|Spielt eigene Titel im Einzelspieler. Kein VISE erforderlich. Andere Radio-Plug-ins deaktivieren. Nach \u00c4nderungen das Spiel neu starten.
 radio.open|Music \u00f6ffnen
-radio.search|Titel, Ordner oder Format suchen
+radio.search|K\u00fcnstler, Titel, Ordner oder Format suchen
 radio.refresh|Neu einlesen
 radio.track|Titel
 radio.folder|Ordner

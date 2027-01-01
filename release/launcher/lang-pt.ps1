@@ -568,7 +568,7 @@ sec.Playback|Reprodu\u00e7\u00e3o
 lbl.LocalRadio|Ativar Self Radio
 help.LocalRadio|Ou\u00e7a sua m\u00fasica no modo solo. Dispensa VISE. Desative outros plugins de r\u00e1dio. Reinicie o jogo ap\u00f3s adicionar faixas.
 radio.open|Abrir Music
-radio.search|Buscar faixas, pastas ou formatos
+radio.search|Buscar artistas, faixas, pastas ou formatos
 radio.refresh|Atualizar
 radio.track|Faixa
 radio.folder|Pasta

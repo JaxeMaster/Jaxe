@@ -587,7 +587,7 @@ sec.Playback|\u00c7alma
 lbl.LocalRadio|Self Radio etkinle\u015ftir
 help.LocalRadio|Tek oyunculu modda kendi m\u00fczi\u011fini dinle. VISE gerekmez. Di\u011fer radyo eklentilerini kapat. Par\u00e7a ekleyince oyunu yeniden ba\u015flat.
 radio.open|Music klas\u00f6r\u00fcn\u00fc a\u00e7
-radio.search|Par\u00e7a, klas\u00f6r veya bi\u00e7im ara
+radio.search|Sanat\u00e7\u0131, par\u00e7a, klas\u00f6r veya bi\u00e7im ara
 radio.refresh|Yeniden tara
 radio.track|Par\u00e7a
 radio.folder|Klas\u00f6r

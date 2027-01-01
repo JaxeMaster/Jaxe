@@ -33,7 +33,7 @@ $radioHint = New-Tb '' 13 'MutedBrush'
 $radioHint.Margin = '14,0,0,0'
 $radioHint.VerticalAlignment = 'Center'
 $radioHint.IsHitTestVisible = $false
-Reg-T $radioHint 'radio.search' 'Search tracks, folders or formats'
+Reg-T $radioHint 'radio.search' 'Search artists, tracks, folders or formats'
 [void](Add-Kids $radioSearch @($radioQuery, $radioHint))
 $radioCount = New-Tb '0 / 0' 13 'MutedBrush'
 $radioCount.VerticalAlignment = 'Center'
@@ -96,6 +96,7 @@ $radioPage.Panel.Add_SizeChanged({ Resize-RadioList })
 $uiScroll.Add_SizeChanged({ Resize-RadioList })
 
 $radioStop = [Threading.CancellationTokenSource]::new()
+$script:radioTagStop = $null
 $script:radioLoaded = $false
 $script:radioImporting = $false
 $script:radioScanning = $false
@@ -123,8 +124,28 @@ function Find-RadioTracks {
         Update-RadioStatus
     } -Refresh
 }
+# Show filenames first. The reader works on a snapshot and publishes at most
+# once per scan. Typing never opens files or waits behind the tag reader.
+function Start-RadioTags {
+    if (!$script:radioTracks.Length) { return }
+    $script:radioTagStop = [Threading.CancellationTokenSource]::CreateLinkedTokenSource($radioStop.Token, [Threading.CancellationToken]::None)
+    Start-UiRead 'RadioTags' {
+        param($request)
+        @{ Tracks = [jaxeUi.RadioTrack]::WithTags($request.Tracks, $request.Stop); Stop = $request.Stop }
+    } @(@{ Tracks = $script:radioTracks; Stop = $script:radioTagStop.Token }) {
+        param($result)
+        if ($null -eq $result -or $result.Stop.IsCancellationRequested -or $null -eq $result.Tracks) { return }
+        $script:radioTracks = $result.Tracks
+        Find-RadioTracks
+    } -Refresh
+}
 function Start-RadioScan([string[]]$Files) {
     if ($script:radioImporting -or ($script:radioScanning -and !$Files)) { return }
+    if ($script:radioTagStop) {
+        $script:radioTagStop.Cancel()
+        $script:radioTagStop.Dispose()
+        $script:radioTagStop = $null
+    }
     $script:radioImporting = [bool]$Files
     $radioAdd.IsEnabled = !$script:radioImporting
     if ($Files) { $radioQuery.Clear() }
@@ -152,6 +173,7 @@ function Start-RadioScan([string[]]$Files) {
         $script:radioTracks = $result.Tracks
         if ($radioQuery.Text) { Find-RadioTracks }
         else { $radioGrid.ItemsSource = $script:radioTracks; Update-RadioStatus }
+        Start-RadioTags
     } -Refresh
 }
 $radioTimer = [Windows.Threading.DispatcherTimer]::new()
