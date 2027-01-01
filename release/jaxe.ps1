@@ -10523,7 +10523,7 @@ function Show-SwitchesGuide {
     $swRows = @(
         ,@('JAXE_LEGACY_AVX', 'auto', 'Automatic AVX compatibility on older CPUs. Set 0 to disable. Disabling it may prevent startup.')
         ,@('JAXE_LEGACY_BMI', 'auto', 'Automatic BMI instruction support on the legacy AVX path. Set 0 to disable it for testing.')
-        ,@('JAXE_NATIVE_RENDER', 'workers-callbacks', 'Native rendering. Set 0 to disable for testing, or workers-callbacks for the default.')
+        ,@('JAXE_NATIVE_RENDER', 'workers-callbacks', 'Native recording. Use full to include extra commands, workers-callbacks for the default or 0 to disable.')
         if ($hw.Gen -eq 'RDNA1') {
             ,@('JAXE_RDNA1_AUTO', '0', 'RX 5000 compatibility and automatic profile. Enabled by default. Restart after changing.')
             ,@('JAXE_RDNA1_PIXEL_GUARD', '0', 'Keep separate texture indices on RX 5000. Use only to diagnose incorrect materials.')

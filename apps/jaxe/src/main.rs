@@ -299,6 +299,11 @@ fn launch_defaults(command: &Command) {
     };
     default("JAXE_SMEM_VEC", "1");
     if play {
+        // The full recorder adds the command table to the normal Play
+        // worker defaults. Keep explicit overrides, including opt-outs.
+        if std::env::var("JAXE_NATIVE_RENDER").is_ok_and(|v| v.trim() == native_render::FULL) {
+            default("JAXE_NATIVE_COMMANDS", "1");
+        }
         // JAXE_NATIVE_BINDINGS inherits the native group. An explicit
         // group opt-out must also turn off bindings unless overridden.
         for key in [

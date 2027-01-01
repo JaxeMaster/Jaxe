@@ -332,7 +332,7 @@ impl Context {
         let selected = self.flush_draw(
             mesh,
             list,
-            || self.call(image, abi::GRAPHICS_BLOCK, abi::FLUSH_BARRIERS),
+            || commands::flush_before_draw(self, image, false),
             || self.call(image, abi::GRAPHICS_BLOCK, abi::ACQUIRE_GRAPHICS),
         );
         if selected.is_none() {
@@ -450,7 +450,7 @@ impl Context {
                 site,
                 matches!(call, Call::Indirect(_, Source::Buffer(..))),
                 || {
-                    self.call(image, abi::ASYNC_BLOCK, abi::FLUSH_ASYNC);
+                    commands::flush_before_draw(self, image, true);
                 },
             )?;
             Binding {
@@ -556,6 +556,8 @@ fn fits(size: usize) -> bool {
             .all(|(at, code)| *at < size && code.len() <= size - *at)
 }
 
+pub(super) const FULL: &str = "full";
+
 fn mode(value: Option<&OsStr>) -> Option<Mode> {
     let Some(value) = value else {
         return Some(Mode::WorkerCallbacks);
@@ -563,7 +565,7 @@ fn mode(value: Option<&OsStr>) -> Option<Mode> {
     match value.to_str()?.trim() {
         "1" => Some(Mode::Direct),
         "workers" => Some(Mode::Workers),
-        "workers-callbacks" => Some(Mode::WorkerCallbacks),
+        "workers-callbacks" | FULL => Some(Mode::WorkerCallbacks),
         _ => None,
     }
 }
@@ -762,6 +764,11 @@ mod tests {
         for (i, &(bad, _)) in abi::SITES.iter().enumerate() {
             assert_eq!(mismatched_entry(&hooks, |at, _| at != bad), Some(i));
         }
+    }
+
+    #[test]
+    fn native_render_full_uses_ordered_workers_and_callbacks() {
+        assert_eq!(mode(Some(OsStr::new(" full "))), Some(Mode::WorkerCallbacks));
     }
 
     #[test]

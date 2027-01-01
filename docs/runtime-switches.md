@@ -412,7 +412,7 @@ References include launcher settings, tools and tests. Check the linked consumer
 | `JAXE_NAME_OBJECTS` | [host.rs](../crates/jaxe-gpu/src/host.rs) |
 | `JAXE_NATIVE_BARRIERS` | [tests.rs](../apps/jaxe/src/native_render/commands/tests.rs), [native_trials.rs](../crates/jaxe-gpu/src/native_trials.rs) |
 | `JAXE_NATIVE_BINDINGS` | [native_trials.rs](../crates/jaxe-gpu/src/native_trials.rs), [jaxe.ps1](../release/jaxe.ps1) |
-| `JAXE_NATIVE_COMMANDS` | [tests.rs](../apps/jaxe/src/native_render/commands/tests.rs), [native_trials.rs](../crates/jaxe-gpu/src/native_trials.rs) |
+| `JAXE_NATIVE_COMMANDS` | [main.rs](../apps/jaxe/src/main.rs), [tests.rs](../apps/jaxe/src/native_render/commands/tests.rs), [native_trials.rs](../crates/jaxe-gpu/src/native_trials.rs) |
 | `JAXE_NATIVE_COMMAND_GROUP` | [commands.rs](../apps/jaxe/src/native_render/commands.rs), [tests.rs](../apps/jaxe/src/native_render/commands/tests.rs) |
 | `JAXE_NATIVE_DRAWS` | [coverage_tests.rs](../apps/jaxe/src/native_render/coverage_tests.rs), [native_trials.rs](../crates/jaxe-gpu/src/native_trials.rs) |
 | `JAXE_NATIVE_DYNAMIC` | [main.rs](../apps/jaxe/src/main.rs), [native_trials.rs](../crates/jaxe-gpu/src/native_trials.rs), [jaxe.ps1](../release/jaxe.ps1) |
@@ -423,7 +423,7 @@ References include launcher settings, tools and tests. Check the linked consumer
 | `JAXE_NATIVE_NR` | [nr.rs](../crates/jaxe-gpu/src/nr.rs), [jaxe.ps1](../release/jaxe.ps1) |
 | `JAXE_NATIVE_OUTPUT` | [settings.rs](../crates/jaxe-hle/src/settings.rs) |
 | `JAXE_NATIVE_RECOVER` | [native_trials.rs](../crates/jaxe-gpu/src/native_trials.rs) |
-| `JAXE_NATIVE_RENDER` | [native_render.rs](../apps/jaxe/src/native_render.rs), [jaxe.ps1](../release/jaxe.ps1) |
+| `JAXE_NATIVE_RENDER` | [main.rs](../apps/jaxe/src/main.rs), [native_render.rs](../apps/jaxe/src/native_render.rs), [tests.rs](../apps/jaxe/src/native_render/commands/tests.rs), [jaxe.ps1](../release/jaxe.ps1) |
 | `JAXE_NATIVE_RETIRE` | [native_trials.rs](../crates/jaxe-gpu/src/native_trials.rs) |
 | `JAXE_NATIVE_ROOTS` | [native_trials.rs](../crates/jaxe-gpu/src/native_trials.rs) |
 | `JAXE_NATIVE_SAVE_LABELS` | [native_labels.rs](../crates/jaxe-hle/src/settings/menu/native_labels.rs) |

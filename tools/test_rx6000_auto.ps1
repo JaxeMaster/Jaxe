@@ -147,6 +147,10 @@ try {
         }
         try {
             # Pasting a copy of Extra must preserve the overrides through Play.
+            $s.Extra = 'JAXE_NATIVE_RENDER=full'
+            Save-Settings $s
+            $next = (Get-Launch $hw (Load-Settings) -ForGame).Env
+            if ($next.JAXE_NATIVE_RENDER -cne 'full') { throw 'Lost native command selection' }
             $s.Extra = 'JAXE_LEGACY_AVX=0;JAXE_LEGACY_BMI=0;JAXE_NATIVE_RENDER=0'
             Save-Settings $s
             $restored = Load-Settings

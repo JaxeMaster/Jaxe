@@ -66,6 +66,10 @@ function Test-GuideControls($body) {
     $box.Text = 'native_render'
     $render = $script:swRowsUi | Where-Object Name -eq JAXE_NATIVE_RENDER
     Select-SwitchRow $render
+    $script:swVal.Text='full'
+    Add-SwitchToExtra
+    if ($render.Active -cne 'full' -or $xt.Text -cne 'JAXE_MY_PRIVATE=a=b;JAXE_NATIVE_RENDER=full') { throw 'Full native recording selection' }
+    Select-SwitchRow $render
     $script:swVal.Text='0'
     Add-SwitchToExtra
     if ($render.Active -ne '0' -or $xt.Text -cne 'JAXE_MY_PRIVATE=a=b;JAXE_NATIVE_RENDER=0') { throw 'Edit after filter' }

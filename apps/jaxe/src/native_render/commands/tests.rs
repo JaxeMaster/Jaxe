@@ -502,8 +502,16 @@ fn clear_filters_null_views_preserves_depth_and_finishes_after_commands() {
 #[ignore = "isolated D3D12 worker with JAXE_NOTED_LISTS and JAXE_NATIVE_BARRIERS enabled"]
 fn native_command_barriers_reach_d3d12_worker_and_drain() {
     use super::super::coverage_tests;
+    use clap::Parser;
+
+    // Run in its own process. Exercise Play's actual defaults before the
+    // worker freezes its options, including explicit command opt-outs.
+    let requested = std::env::var("JAXE_NATIVE_COMMANDS").ok();
+    let full = std::env::var("JAXE_NATIVE_RENDER").is_ok_and(|v| v.trim() == "full");
+    let cli = crate::Cli::try_parse_from(["jaxe", "run", "fixture", "--execute"]).unwrap();
+    crate::launch_defaults(&cli.command);
     let (allocator, list) = coverage_tests::lists();
-    let enabled = std::env::var("JAXE_NATIVE_COMMANDS").is_ok_and(|v| v == "1");
+    let enabled = requested.as_deref().map_or(full, |v| v.trim() == "1");
     assert_eq!(native::commands_requested(), enabled);
     let mut storage = vec![0u64; 0x48000 / 8];
     let ctx = region(&mut storage);
@@ -590,6 +598,26 @@ fn native_command_barriers_reach_d3d12_worker_and_drain() {
         }
         block.set(0xa0, [0u64; 2]);
     }
+    // A masked draw still owns the preceding barriers. The test image has
+    // no patched entry to forward a trip back through the title.
+    let graphics = Context(ctx.0 + abi::GRAPHICS_BLOCK);
+    graphics.set(abi::LIST, list as usize);
+    graphics.set(0xa0, [0x1_0000_0002u64, desc.as_ptr() as u64]);
+    graphics.set(0x1b1a0, 1u32);
+    ctx.set(abi::GRAPHICS_PROGRAM, 0usize);
+    let queued = native::queued();
+    super::super::vertices(ctx.0, 3, 1, 0);
+    assert_eq!(native::queued(), queued);
+    assert_eq!(graphics.get::<u32>(0x1b1a0), u32::from(!copies));
+    graphics.set(0xa0, [0u64; 2]);
+    if copies {
+        let asynchronous = Context(ctx.0 + abi::ASYNC_BLOCK);
+        asynchronous.set(0xa0, [0x1_0000_0002u64, desc.as_ptr() as u64]);
+        asynchronous.set(0x1b1a0, 1u32);
+        flush_before_draw(ctx, Context(0), true);
+        assert_eq!(asynchronous.get::<u32>(0x1b1a0), 0);
+        asynchronous.set(0xa0, [0u64; 2]);
+    }
     desc.fill(0);
     assert_eq!(
         take(),
@@ -607,7 +635,7 @@ fn native_command_barriers_reach_d3d12_worker_and_drain() {
             unsafe { std::mem::transmute(List(object as usize).slot(2)) };
         assert_eq!(release(object.cast()), 0);
     }
-    assert_eq!(native::recorded_buffer_scopes() - start, 2);
+    assert_eq!(native::recorded_buffer_scopes() - start, if copies { 4 } else { 2 });
 }
 
 extern "system" fn uav(_: usize, count: u32, at: *const u64) -> u32 {

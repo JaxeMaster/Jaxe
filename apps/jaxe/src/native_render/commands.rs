@@ -285,6 +285,24 @@ fn record(site: Site) {
     native::command_recorded(site as usize);
 }
 
+// Draws and indirect async dispatches already have the context. When
+// Jaxe owns the flush, go straight to the same recorder as the external
+// entry. A requested group is insufficient until installation succeeds.
+#[inline]
+pub(super) fn flush_before_draw(ctx: Context, image: Context, compute: bool) {
+    let (site, block, entry) = if compute {
+        (Site::FlushAsync, abi::ASYNC_BLOCK, abi::FLUSH_ASYNC)
+    } else {
+        (Site::FlushGraphics, abi::GRAPHICS_BLOCK, abi::FLUSH_BARRIERS)
+    };
+    if INSTALLED.get().is_some_and(|group| group.includes(site)) {
+        record(site);
+        Block::new(ctx.0 + block, compute).flush(false);
+    } else {
+        ctx.call(image, block, entry);
+    }
+}
+
 extern "system" fn flush_graphics(block: usize) {
     record(Site::FlushGraphics);
     Block::new(block, false).flush(false);

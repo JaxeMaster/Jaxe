@@ -13,6 +13,7 @@ Jaxe selects workers with callbacks by default for supported builds on all GPU p
 | 1 | Replace 16 entry points | Immediate D3D12 recording for the entire process, including fallbacks. Disables recorded lists and their parallelism. |
 | workers | Same 16 replacements | Retain Jaxe's existing ordered stream, compact indexed setting and replay workers. Requires recorded lists to be enabled. |
 | workers-callbacks | Same 16 replacements | Preserve worker recording and invoke eligible state callbacks synchronously on the title thread. Requires recorded lists. |
+| full | 16 draw and dispatch entries, plus 28 commands and 4 shared sites | Play requests the command table with ordered workers and callbacks. The same eligibility checks and individual overrides apply. |
 
 Compare `workers` with `workers-callbacks` on the same binary to isolate callback handling. Both retain command replay. Use `0` for the original baseline. The new default is experimental and its performance varies by workload.
 
@@ -35,7 +36,9 @@ The recorder uses the original logical word count for worker handoff. Ordinary m
 
 ### Additional engine commands
 
-Set `JAXE_NATIVE_COMMANDS=1` in the engine environment and restart to try the additional handlers. Unset the switch or set it to `0` and restart to keep the previous worker path. It is independent of `JAXE_NATIVE_TRIALS`. It needs native workers, recorded lists, enhanced barriers, mesh pairing off and the existing heap, video, view and BVH integrations. Direct mode, diagnostics and Tracy skip it. The master switch `JAXE_NATIVE_RENDER=0` disables the native recorder. The ordinary texture readback implementation remains available in either case.
+Set `JAXE_NATIVE_RENDER=full` in Advanced switches and restart to try the combined recorder. Play supplies `JAXE_NATIVE_COMMANDS=1` only when the command switch is absent. An explicit `0` keeps the previous worker path. The default `workers-callbacks` still accepts `JAXE_NATIVE_COMMANDS=1` separately. In both cases draws and indirect async dispatches flush pending barriers directly through Jaxe when it owns those commands. Partial groups without the flush entries retain the engine call. Unsupported draws can still fall back before state is consumed.
+
+The command switch defaults to off outside `full`. It is independent of `JAXE_NATIVE_TRIALS`. It needs native workers, recorded lists, enhanced barriers, mesh pairing off and the existing heap, video, view and BVH integrations. Direct mode, diagnostics and Tracy skip it. The master switch `JAXE_NATIVE_RENDER=0` disables the native recorder. The ordinary texture readback implementation remains available in either case.
 
 The scope follows the [PC renderer inventory](https://git.gtahub.st/skodar/CoinTosser/src/branch/main/docs/PC_RENDER.md). The [general](https://git.gtahub.st/skodar/CoinTosser/src/branch/main/crates/hustler-pc/src/render/hooks.rs) and [ray tracing](https://git.gtahub.st/skodar/CoinTosser/src/branch/main/crates/hustler-pc/src/render/hooks_rays.rs) tables distinguish functions replaced outright from those where the engine also runs. Jaxe checks 28 additional function entries. Four sites already have a Jaxe owner. Readback keeps its existing replacement. Heap writes, decoded planes and retired views use their existing hooks with new handling at the point where they would otherwise call the engine. A required integration failure or a mismatched additional entry stops the requested experiment before gameplay.
 
