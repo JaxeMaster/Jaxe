@@ -113,6 +113,14 @@ $session.Bend.Value = 0
 $session.Turn.Value = 90
 Confirm-Case ($session.View.Camera.Position.X -gt 3 -and $session.Mesh.Content.Children[0].Geometry.Positions[1].X -eq 4) 'Orbit camera and reset pose'
 $session.Turn.Value = 0
+foreach ($orientation in 'arms-front','arms-back') {
+    Set-Fixture $session $orientation
+    $session.Bend.Value = 42
+    $points = $session.Mesh.Content.Children[0].Geometry.Positions
+    $left = if ($orientation -eq 'arms-front') { 1 } else { -1 }
+    Confirm-Case ($session.Model.Name -eq "$orientation.glb" -and $points[0].X*$left -gt 1.6 -and $points[1].X*$left -lt -1.6) "Both forearms bend outward for $orientation"
+}
+Set-Fixture $session 'rig'
 if ($Sample) {
     $script:picked = $Sample
     Invoke-Click $session.Import

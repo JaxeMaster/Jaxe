@@ -56,6 +56,21 @@ def write_model(folder, case):
     doc["textures"] = [{"source": 0}]
     doc["materials"] = [{"pbrMetallicRoughness": {"baseColorTexture": {"index": 0}}}]
     doc["meshes"] = [{"primitives": [{"attributes": attrs, "indices": indices, "material": 0}]}]
+    if case in ("arms-front", "arms-back"):
+        # Both wrists start directly below their elbows. Turning the whole
+        # skeleton around must preserve the direction of the paired bend.
+        side = 1 if case == "arms-front" else -1
+        doc["nodes"] = [{"children": [1, 3, 5]},
+                        {"name": "LeftUpperArm", "translation": [side, 1, 0], "children": [2]},
+                        {"name": "LeftForeArm", "translation": [0, -1, 0]},
+                        {"name": "RightUpperArm", "translation": [-side, 1, 0], "children": [4]},
+                        {"name": "RightForeArm", "translation": [0, -1, 0]},
+                        {"mesh": 0, "skin": 0}]
+        doc["skins"] = [{"joints": [1, 2, 3, 4]}]
+        attrs["POSITION"] = attribute("9f", [0, -1, 0, 0, -1, 0, 0, 1, 0], 5126, "VEC3", 3,
+                                      min=[0, -1, 0], max=[0, 1, 0])
+        attrs["JOINTS_0"] = attribute("12B", [1, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0], 5121, "VEC4", 3)
+        attrs["WEIGHTS_0"] = attribute("12B", [255, 0, 0, 0]*3, 5121, "VEC4", 3, normalized=True)
     if case == "rig":
         times = attribute("2f", [0, 2], 5126, "SCALAR", 2, min=[0], max=[2])
         turn = attribute("8f", [0, 0, 0, 1, 0, 0, 1, 0], 5126, "VEC4", 2)
@@ -87,7 +102,8 @@ def write_model(folder, case):
 
 if __name__ == "__main__":
     directory = Path(sys.argv[1])
-    for kind in ("rig", "static", "external", "cycle", "bounds", "badjoint", "badindex", "sparse", "short"):
+    for kind in ("rig", "arms-front", "arms-back", "static", "external", "cycle", "bounds",
+                 "badjoint", "badindex", "sparse", "short"):
         write_model(directory, kind)
     for kind, models in (("single", ["rig"]), ("multiple", ["static", "rig"]), ("empty", [])):
         with zipfile.ZipFile(directory / (kind + ".zip"), "w", zipfile.ZIP_DEFLATED) as archive:

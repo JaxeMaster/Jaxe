@@ -627,7 +627,10 @@ namespace JaxePreview {
                 world[i] = parents[i]<0 ? m : m*world[parents[i]];
                 if (paired && (i==body["L.lowerarm"] || i==body["R.lowerarm"])) {
                     double angle = i==body["L.lowerarm"] ? degrees : -degrees;
-                    world[i].RotateAt(new Quaternion(new Vector3D(0,0,1),angle),world[i].Transform(new Point3D()));
+                    // FrontAngle also turns the preview camera for rigs that
+                    // face -Z. Use the same axis for a paired forearm bend.
+                    var axis = new Vector3D(Math.Sin(FrontAngle),0,Math.Cos(FrontAngle));
+                    world[i].RotateAt(new Quaternion(axis,angle),world[i].Transform(new Point3D()));
                 }
             }
             return SkinFrame();
