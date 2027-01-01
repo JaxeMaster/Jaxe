@@ -2687,6 +2687,20 @@ mod tests {
         assert_eq!(mods.get_deleting(), "lights");
         press("Cancel").unwrap();
         assert_eq!((rows(), mods.get_deleting().as_str()), ((0, 1), ""));
+        // The confirmation may outlive the row. Check the directory again when applying it.
+        press("Delete").unwrap();
+        let away = tempfile::tempdir().unwrap();
+        let parent = root.join(".jaxe/previous");
+        let saved = away.path().join("saved");
+        std::fs::rename(&parent, &saved).unwrap();
+        std::os::unix::fs::symlink(&saved, &parent).unwrap();
+        mods.invoke_confirm_delete();
+        assert!(!app.app().get_message().is_empty());
+        assert!(saved.join("lights/lights/mod.toml").is_file());
+        std::fs::remove_file(&parent).unwrap();
+        std::fs::rename(&saved, &parent).unwrap();
+        app.fill_mods();
+        settled(&surface);
         press("Delete").unwrap();
         mods.invoke_confirm_delete();
         assert_eq!((rows(), app.app().get_message().as_str()), ((0, 0), ""));

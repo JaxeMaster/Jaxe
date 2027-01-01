@@ -45,6 +45,9 @@ pub fn install(settings: &Settings, root: &Path, reporter: &Reporter) -> Result<
     let zip = folder.path().join("kerosene.zip");
     crate::setup::sdk::look_in(settings);
     crate::setup::sdk::fetch(URL, SHA256, &zip, reporter).map_err(|failure| failure.to_string())?;
+    if !crate::setup::sdk::verified(&zip, SHA256) {
+        return Err("The downloaded Kerosene archive failed verification".into());
+    }
     let done = install_zip(root, &zip)?;
     if done.replaced.is_none() {
         save_enabled_override(root, &done.id, true).map_err(|error| format!("{error:#}"))?;

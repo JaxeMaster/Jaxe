@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 use zip::ZipArchive;
 
 use super::packages::{
-    DiscoveredMod, Manifest, ModStatus, STATE_DIR, StateFile, discover, is_valid_mod_id, legacy_library, load_state,
+    Directory, DiscoveredMod, Manifest, ModStatus, STATE_DIR, StateFile, discover, is_valid_mod_id, legacy_library,
     manifest_table_name, read_manifest, validate_package_library, windows_library,
 };
 
@@ -58,14 +58,16 @@ pub fn install_zip(root: &Path, zip: &Path) -> Result<Installed> {
     let package = find_package(&files)?;
 
     fs::create_dir_all(root).map_err(failed(root.display()))?;
-    let _lock = StateFile::lock(root).map_err(|error| format!("{error:#}"))?;
-    let work = work_folder(root)?;
+    let store = Store::lock(root)?;
+    let root = &store.root.path();
+    let work = store.work_folder()?;
     let staged = work.path().join("new");
     unpack(&mut archive, &files, &package, &staged)?;
     let (manifest, library) = check(&staged)?;
 
     let new = Identity::of(&staged);
-    let id = choose_id(root, &package, &new, &library)?;
+    let id = choose_id(root, &store.previous, &package, &new, &library)?;
+    let backup = store.backup(&id)?;
     let target = root.join(&id);
     let plan = discover(root);
     let current = plan.all.iter().find(|found| found.id == id);
@@ -78,7 +80,7 @@ pub fn install_zip(root: &Path, zip: &Path) -> Result<Installed> {
     }
 
     // A mod removed earlier gets its settings back too.
-    let older = if there { Some(target.clone()) } else { previous_entry(root, &id).filter(|path| path.is_dir()) };
+    let older = if there { Some(target.clone()) } else { backup.as_ref().map(Backup::path).filter(|path| path.is_dir()) };
     let kept = match &older {
         Some(older) => {
             let library = read_package(older).and_then(|(_, library)| library.file_name().map(PathBuf::from));
@@ -97,15 +99,16 @@ pub fn install_zip(root: &Path, zip: &Path) -> Result<Installed> {
     };
     // Before the files are in place, and always written down, so a mod that asks to start on never does by itself.
     // Only the same mod takes over the switch: what is in the folder may not say what it is.
-    switch(root, &id, current.is_some_and(|found| found.enabled && new.same_as(&Identity::of(&target)) == Some(true)))?;
+    let enabled = current.is_some_and(|found| found.enabled && new.same_as(&Identity::of(&target)) == Some(true));
+    switch(&store.state, &id, enabled)?;
     if there && fs::read_dir(&target).is_ok_and(|mut entries| entries.next().is_none()) {
         fs::remove_dir(&target).map_err(failed(target.display()))?;
     } else if there {
-        set_aside(root, &id, &target, work.path())?;
+        store.set_aside(&id, &target, work.path())?;
     }
     if let Err(error) = fs::rename(&staged, &target) {
         if there {
-            put_back(root, &id, &target, work.path());
+            store.put_back(&id, &target, work.path());
         }
         return Err(failed(target.display())(error));
     }
@@ -114,73 +117,78 @@ pub fn install_zip(root: &Path, zip: &Path) -> Result<Installed> {
 
 /// Takes the mod out of the folder and switches it off. [`restore`] brings it back.
 pub fn remove(root: &Path, id: &str) -> Result<()> {
-    let _lock = StateFile::lock(root).map_err(|error| format!("{error:#}"))?;
+    let store = Store::lock(root)?;
+    let root = &store.root.path();
+    let _ = store.backup(id)?;
     let place = place(root, id)?.ok_or("it is no longer in the mods folder")?;
-    let work = work_folder(root)?;
+    let work = store.work_folder()?;
     // First, so that a switch that can't be saved leaves the mod and its previous copy where they are.
-    let before = load_state(root);
-    switch(root, id, false)?;
-    set_aside(root, id, &place, work.path()).inspect_err(|_| {
-        let _ = before.save(root);
+    let before = store.state.load();
+    switch(&store.state, id, false)?;
+    store.set_aside(id, &place, work.path()).inspect_err(|_| {
+        let _ = before.save(&store.state);
     })
 }
 
 /// Puts the previous copy of a mod back. A copy in the folder now becomes the previous one, so doing it again undoes it.
 pub fn restore(root: &Path, id: &str) -> Result<()> {
-    let _lock = StateFile::lock(root).map_err(|error| format!("{error:#}"))?;
+    let store = Store::lock(root)?;
+    let root = &store.root.path();
     // A folder with only a mod's settings is no mod, but is swapped like one.
     let folder = || Some(root.join(id)).filter(|folder| holds_something(folder));
     let place = place(root, id)?.or_else(folder);
-    let old = previous_entry(root, id).ok_or("there is no previous copy")?;
-    let name = old.file_name().ok_or("there is no previous copy")?.to_owned();
-    let work = work_folder(root)?;
+    let backup = store.backup(id)?.ok_or("there is no previous copy")?;
+    let old = backup.path();
+    let work = store.work_folder()?;
     let taken = work.path().join("restored");
     fs::rename(&old, &taken).map_err(failed(old.display()))?;
     if let Some(place) = &place
-        && let Err(error) = set_aside(root, id, place, work.path())
+        && let Err(error) = store.set_aside(id, place, work.path())
     {
         let _ = fs::rename(&taken, &old);
         return Err(error);
     }
-    let target = root.join(&name);
+    let target = root.join(&backup.name);
     if let Err(error) = fs::rename(&taken, &target) {
-        if let (Some(place), Some(newer)) = (&place, previous_entry(root, id)) {
-            let _ = fs::rename(newer, place);
+        if let Some(place) = &place {
+            store.put_back(id, place, work.path());
         }
-        let _ = fs::create_dir_all(previous_folder(root, id)).and_then(|()| fs::rename(&taken, &old));
+        let _ = fs::rename(&taken, &old);
         return Err(failed(target.display())(error));
     }
-    let _ = fs::remove_dir(previous_folder(root, id));
+    let _ = fs::remove_dir(store.previous.path().join(id));
     // What the other copy did at the last start is not this one's: `last_failure` goes by when the file changed.
     let library = if target.is_dir() { read_package(&target).map(|(_, library)| library) } else { Some(target) };
     if let Some(library) = library
-        && let Ok(meta) = library.metadata()
+        && let Ok(file) = OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(library)
+        && let Ok(meta) = file.metadata()
+        && meta.is_file()
     {
-        let _ = fs::set_permissions(&library, meta.permissions());
+        let _ = file.set_permissions(meta.permissions());
     }
     Ok(())
 }
 
 /// Deletes the previous copy of a mod for good.
 pub fn forget_previous(root: &Path, id: &str) -> Result<()> {
-    let _lock = StateFile::lock(root).map_err(|error| format!("{error:#}"))?;
-    if !is_valid_mod_id(id) {
-        return Err(format!("invalid mod id '{id}'"));
-    }
-    let folder = previous_folder(root, id);
-    fs::remove_dir_all(&folder).map_err(failed(folder.display()))
+    let store = Store::lock(root)?;
+    store.backup(id)?.ok_or("there is no previous copy")?;
+    let folder = store.previous.path().join(id);
+    fs::remove_dir_all(&folder).map_err(failed("deleting the previous copy"))
 }
 
-/// The copies [`restore`] can bring back, by mod id.
+/// The copies that can be restored, by mod id. Listing must never create a folder.
 pub fn previous(root: &Path) -> Vec<Previous> {
-    let Ok(entries) = fs::read_dir(root.join(STATE_DIR).join(PREVIOUS)) else {
-        return Vec::new();
-    };
+    let Ok(root) = Directory::open(root) else { return Vec::new() };
+    let Ok(state) = Directory::open(&root.path().join(STATE_DIR)) else { return Vec::new() };
+    let Ok(previous) = Directory::open(&state.path().join(PREVIOUS)) else { return Vec::new() };
+    let Ok(entries) = fs::read_dir(previous.path()) else { return Vec::new() };
     let mut found: Vec<Previous> = entries
         .flatten()
         .filter_map(|entry| {
             let id = entry.file_name().to_str()?.to_owned();
-            let old = previous_entry(root, &id)?;
+            let backup = Backup::open(&previous, &id).ok()??;
+            let old = backup.path();
             let manifest = read_manifest(&old.join(MANIFEST)).ok().and_then(|raw| Manifest::for_install(&raw).ok());
             let manifest = manifest.unwrap_or_default();
             let name = manifest.name.filter(|name| !name.trim().is_empty()).unwrap_or_else(|| id.clone());
@@ -369,12 +377,17 @@ fn library_name(library: &Path) -> String {
 /// The folder the mod goes to. A mod that is already there under another folder name is updated where it is, since many
 /// zips name their folder after the version. Others name it "release", so a folder that another mod has, or had before
 /// it was removed, is never taken: the mod is then named after its library.
-fn choose_id(root: &Path, package: &Path, new: &Identity, library: &Path) -> Result<String> {
+fn choose_id(root: &Path, previous: &Directory, package: &Path, new: &Identity, library: &Path) -> Result<String> {
     let folder = package.file_name().and_then(|name| name.to_str()).filter(|id| is_valid_mod_id(id));
     let plan = discover(root);
     let there: Vec<(&DiscoveredMod, Identity)> = plan.all.iter().map(|found| {
         let path = if found.dir == root { found.library.clone().unwrap_or_else(|| root.join(&found.id)) } else { found.dir.clone() };
-        (found, Identity::of(&path))
+        let identity = if path.symlink_metadata().is_ok_and(|meta| meta.is_symlink()) {
+            Identity::default()
+        } else {
+            Identity::of(&path)
+        };
+        (found, identity)
     }).collect();
     if let Some(id) = folder && there.iter().any(|(found, old)| found.id == id && new.same_as(old) == Some(true)) {
         return Ok(id.to_owned());
@@ -391,7 +404,7 @@ fn choose_id(root: &Path, package: &Path, new: &Identity, library: &Path) -> Res
         if !is_valid_mod_id(id) {
             return Err(format!("invalid mod id '{id}'"));
         }
-        let before = previous_entry(root, id).map(|old| Identity::of(&old));
+        let before = Backup::open(previous, id)?.map(|old| Identity::of(&old.path()));
         let mut others = there.iter().filter(|(found, _)| found.id == id).map(|(_, old)| old).chain(&before);
         if !others.any(|old| new.same_as(old) == Some(false)) {
             return Ok(id.to_owned());
@@ -433,11 +446,6 @@ fn carry(from: &Path, to: &Path, library: Option<&Path>, top: bool) -> io::Resul
     Ok(kept)
 }
 
-fn work_folder(root: &Path) -> Result<tempfile::TempDir> {
-    let folder = root.join(STATE_DIR);
-    tempfile::Builder::new().prefix("install-").tempdir_in(&folder).map_err(failed(folder.display()))
-}
-
 /// Where the mod `id` lies in the mods folder: its package folder, or its loose library.
 fn place(root: &Path, id: &str) -> Result<Option<PathBuf>> {
     if !is_valid_mod_id(id) {
@@ -448,23 +456,70 @@ fn place(root: &Path, id: &str) -> Result<Option<PathBuf>> {
     if matches!(&found.status, ModStatus::Failed(why) if why.starts_with("duplicate mod id")) {
         return Err(format!("{id} is in the mods folder twice, as a folder and as a file. Delete one of them first"));
     }
+    if found.dir != root && found.dir.symlink_metadata().is_ok_and(|meta| meta.is_symlink()) {
+        return Err(format!("cannot move a linked mod: {id}"));
+    }
     if found.dir != root {
         return Ok(Some(found.dir));
     }
     Ok(Some(found.library.unwrap_or_else(|| root.join(format!("{id}.so")))))
 }
 
-fn previous_folder(root: &Path, id: &str) -> PathBuf {
-    root.join(STATE_DIR).join(PREVIOUS).join(id)
+/// The lock, work directory and backup operations must refer to the same state directory.
+struct Store {
+    root: Directory,
+    state: Directory,
+    previous: Directory,
 }
 
-/// The folder or library [`set_aside`] put away for `id`.
-fn previous_entry(root: &Path, id: &str) -> Option<PathBuf> {
-    if !is_valid_mod_id(id) {
-        return None;
+impl Store {
+    fn lock(root: &Path) -> Result<Self> {
+        let root = Directory::open(root).map_err(failed(root.display()))?;
+        let state = StateFile::lock(&root).map_err(|error| format!("{error:#}"))?;
+        let previous = Directory::ensure(&state.path().join(PREVIOUS)).map_err(failed("opening previous copies"))?;
+        Ok(Self { root, state, previous })
     }
-    let mut entries = fs::read_dir(previous_folder(root, id)).ok()?.flatten();
-    entries.next().map(|entry| entry.path())
+
+    fn work_folder(&self) -> Result<tempfile::TempDir> {
+        tempfile::Builder::new().prefix("install-").tempdir_in(self.state.path()).map_err(failed("staging a mod"))
+    }
+
+    fn backup(&self, id: &str) -> Result<Option<Backup>> {
+        Backup::open(&self.previous, id)
+    }
+}
+
+/// A backup contains exactly one package named after the id, or its loose library.
+struct Backup {
+    slot: Directory,
+    name: std::ffi::OsString,
+}
+
+impl Backup {
+    fn open(previous: &Directory, id: &str) -> Result<Option<Self>> {
+        if !is_valid_mod_id(id) {
+            return Err(format!("invalid mod id '{id}'"));
+        }
+        let slot = match Directory::open(&previous.path().join(id)) {
+            Ok(dir) => dir,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(failed("opening the previous copy")(e)),
+        };
+        let mut entries = fs::read_dir(slot.path()).map_err(failed(id))?;
+        let Some(entry) = entries.next().transpose().map_err(failed(id))? else { return Ok(None) };
+        let name = entry.file_name();
+        let kind = entry.file_type().map_err(failed(id))?;
+        let package = name == id && (kind.is_dir() || (kind.is_file() && windows_library(Path::new(&name))));
+        let loose = name == std::ffi::OsStr::new(&format!("{id}.so")) && kind.is_file();
+        if !(package || loose) || entries.next().is_some() {
+            return Err(format!("invalid previous copy of {id}"));
+        }
+        Ok(Some(Self { slot, name }))
+    }
+
+    fn path(&self) -> PathBuf {
+        self.slot.path().join(&self.name)
+    }
 }
 
 fn holds_something(folder: &Path) -> bool {
@@ -472,41 +527,46 @@ fn holds_something(folder: &Path) -> bool {
         && fs::read_dir(folder).is_ok_and(|mut entries| entries.next().is_some())
 }
 
-/// Undoes [`set_aside`], with the older copy it took out.
-fn put_back(root: &Path, id: &str, place: &Path, work: &Path) {
-    let folder = previous_folder(root, id);
-    if let Some(old) = previous_entry(root, id)
-        && fs::rename(old, place).is_ok()
-        && fs::remove_dir(&folder).is_ok()
-    {
-        let _ = fs::rename(work.join("older"), &folder);
-    }
-}
-
-/// Moves the mod at `place` to where [`restore`] finds it. An older copy there goes to `work`, to be deleted with it.
-fn set_aside(root: &Path, id: &str, place: &Path, work: &Path) -> Result<()> {
-    let folder = previous_folder(root, id);
-    let older = work.join("older");
-    let had = folder.exists();
-    if had {
-        fs::rename(&folder, &older).map_err(failed(folder.display()))?;
-    }
-    let name = place.file_name().ok_or("invalid mod folder")?;
-    let moved = fs::create_dir_all(&folder).and_then(|()| fs::rename(place, folder.join(name)));
-    moved.map_err(|error| {
-        let _ = fs::remove_dir(&folder);
-        if had {
-            let _ = fs::rename(&older, &folder);
+impl Store {
+    /// Undo a rotation, including the backup from before it.
+    fn put_back(&self, id: &str, place: &Path, work: &Path) {
+        let folder = self.previous.path().join(id);
+        if let Ok(Some(old)) = self.backup(id)
+            && fs::rename(old.path(), place).is_ok()
+            && fs::remove_dir(&folder).is_ok()
+        {
+            let _ = fs::rename(work.join("older"), &folder);
         }
-        failed(place.display())(error)
-    })
+    }
+
+    /// The caller has already checked the old slot before changing the switch.
+    fn set_aside(&self, id: &str, place: &Path, work: &Path) -> Result<()> {
+        let name = place.file_name().ok_or("invalid mod folder")?;
+        let folder = self.previous.path().join(id);
+        let older = work.join("older");
+        let had = match fs::rename(&folder, &older) {
+            Ok(()) => true,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => false,
+            Err(e) => return Err(failed(id)(e)),
+        };
+        let moved = fs::create_dir(&folder)
+            .and_then(|()| Directory::open(&folder))
+            .and_then(|slot| fs::rename(place, slot.path().join(name)));
+        moved.map_err(|error| {
+            let _ = fs::remove_dir(&folder);
+            if had {
+                let _ = fs::rename(&older, &folder);
+            }
+            failed(id)(error)
+        })
+    }
 }
 
-/// [`super::packages::save_enabled_override`] for a caller that holds the lock.
-fn switch(root: &Path, id: &str, on: bool) -> Result<()> {
-    let mut state = load_state(root);
+/// Change a switch under the same directory lock as the install.
+fn switch(dir: &Directory, id: &str, on: bool) -> Result<()> {
+    let mut state = dir.load();
     state.enabled.insert(id.to_owned(), on);
-    state.save(root).map_err(|error| format!("{error:#}"))
+    state.save(dir).map_err(|error| format!("{error:#}"))
 }
 
 #[cfg(test)]
@@ -893,16 +953,100 @@ mod tests {
     }
 
     #[test]
+    fn linked_backup_directories_leave_the_live_mod_switch_and_backup_unchanged() {
+        for component in [".jaxe", ".jaxe/previous", ".jaxe/previous/lights", ".jaxe/previous/lights/lights"] {
+            let mods = Folder::new();
+            let root = mods.root();
+            mods.lights("lights/", "1.0").unwrap();
+            mods.lights("lights/", "2.0").unwrap();
+            save_enabled_override(&root, "lights", true).unwrap();
+            fs::write(root.join("lights/settings.ini"), "bright").unwrap();
+            let before = contents(&mods);
+            let away = mods.dir.path().join("away");
+            let path = root.join(component);
+            fs::rename(&path, &away).unwrap();
+            symlink(&away, &path).unwrap();
+
+            assert!(previous(&root).is_empty(), "{component}");
+            assert!(mods.lights("lights/", "3.0").is_err(), "{component}");
+            assert!(remove(&root, "lights").is_err(), "{component}");
+            assert!(restore(&root, "lights").is_err(), "{component}");
+            assert!(forget_previous(&root, "lights").is_err(), "{component}");
+            if component == ".jaxe" {
+                assert!(save_enabled_override(&root, "lights", false).is_err());
+            }
+
+            assert_eq!(fs::read_link(&path).unwrap(), away);
+            fs::remove_file(&path).unwrap();
+            fs::rename(&away, &path).unwrap();
+            assert_eq!(contents(&mods), before, "{component}");
+            assert!(switched_on(&root, "lights"));
+            restore(&root, "lights").unwrap();
+            assert_eq!(mods.version().as_deref(), Some("1.0"));
+        }
+    }
+
+    #[test]
+    fn a_renamed_state_directory_does_not_redirect_switch_writes_or_staging() {
+        let mods = Folder::new();
+        let root = mods.root();
+        mods.lights("lights/", "1.0").unwrap();
+        let store = Store::lock(&root).unwrap();
+        let saved = root.join(".saved");
+        let state = root.join(".jaxe");
+        let other = mods.dir.path().join("other");
+        fs::create_dir(&other).unwrap();
+        fs::rename(&state, &saved).unwrap();
+        symlink(&other, &state).unwrap();
+        let work = store.work_folder().unwrap();
+        assert!(saved.join(work.path().file_name().unwrap()).is_dir());
+        switch(&store.state, "lights", true).unwrap();
+        assert_eq!(fs::read_dir(&other).unwrap().count(), 0);
+        drop(work);
+        drop(store);
+        fs::remove_file(&state).unwrap();
+        fs::rename(&saved, &state).unwrap();
+        assert!(switched_on(&root, "lights"));
+    }
+
+    #[test]
+    fn a_renamed_backup_parent_does_not_redirect_a_locked_rotation() {
+        let mods = Folder::new();
+        let root = mods.root();
+        mods.lights("lights/", "1.0").unwrap();
+        mods.lights("lights/", "2.0").unwrap();
+        let before = contents(&mods);
+        let store = Store::lock(&root).unwrap();
+        let work = store.work_folder().unwrap();
+        let saved = root.join(".jaxe/saved");
+        let parent = root.join(".jaxe/previous");
+        let other = mods.dir.path().join("other");
+        fs::create_dir(&other).unwrap();
+        fs::rename(&parent, &saved).unwrap();
+        symlink(&other, &parent).unwrap();
+        store.set_aside("lights", &root.join("lights"), work.path()).unwrap();
+        assert!(saved.join("lights/lights/mod.toml").is_file());
+        assert_eq!(fs::read_dir(&other).unwrap().count(), 0);
+        store.put_back("lights", &root.join("lights"), work.path());
+        drop(work);
+        drop(store);
+        fs::remove_file(&parent).unwrap();
+        fs::rename(&saved, &parent).unwrap();
+        assert_eq!(contents(&mods), before);
+    }
+
+    #[test]
     fn putting_a_mod_back_brings_back_the_copy_before_it_too() {
         let mods = Folder::new();
         let root = mods.root();
         mods.lights("lights/", "1.0").unwrap();
         mods.lights("lights/", "2.0").unwrap();
         let before = contents(&mods);
-        let work = work_folder(&root).unwrap();
-        set_aside(&root, "lights", &root.join("lights"), work.path()).unwrap();
+        let store = Store::lock(&root).unwrap();
+        let work = store.work_folder().unwrap();
+        store.set_aside("lights", &root.join("lights"), work.path()).unwrap();
         assert_eq!(previous(&root)[0].version, "2.0");
-        put_back(&root, "lights", &root.join("lights"), work.path());
+        store.put_back("lights", &root.join("lights"), work.path());
         drop(work);
         assert_eq!(contents(&mods), before);
     }
