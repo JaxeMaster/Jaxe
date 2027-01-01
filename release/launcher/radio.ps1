@@ -36,7 +36,7 @@ Reg-T $radioRefresh.Label 'radio.refresh' 'Rescan'
 # The outer page is a ScrollViewer. A bounded viewport keeps WPF from
 # materializing a DataGridRow for every file in a large collection.
 $radioGrid = [Windows.Markup.XamlReader]::Parse(@"
-<DataGrid xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+<DataGrid xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
     Height="360" RowHeight="29" ColumnHeaderHeight="34" AutoGenerateColumns="False"
     IsReadOnly="True" CanUserAddRows="False" CanUserDeleteRows="False" CanUserSortColumns="False"
     CanUserReorderColumns="False" SelectionMode="Single" HeadersVisibility="Column" GridLinesVisibility="None"
@@ -52,7 +52,7 @@ $radioGrid = [Windows.Markup.XamlReader]::Parse(@"
       <Setter Property="FontWeight" Value="SemiBold"/>
       <Setter Property="Padding" Value="9,0"/>
     </Style>
-    <Style TargetType="TextBlock">
+    <Style x:Key="RadioText" TargetType="TextBlock">
       <Setter Property="Margin" Value="8,0"/>
       <Setter Property="VerticalAlignment" Value="Center"/>
       <Setter Property="TextTrimming" Value="CharacterEllipsis"/>
@@ -60,10 +60,10 @@ $radioGrid = [Windows.Markup.XamlReader]::Parse(@"
     </Style>
   </DataGrid.Resources>
   <DataGrid.Columns>
-    <DataGridTextColumn Header="#" Binding="{Binding Number}" Width="64"/>
-    <DataGridTextColumn Binding="{Binding Title}" Width="3*"/>
-    <DataGridTextColumn Binding="{Binding Folder}" Width="2*"/>
-    <DataGridTextColumn Binding="{Binding Format}" Width="92"/>
+    <DataGridTextColumn ElementStyle="{StaticResource RadioText}" Header="#" Binding="{Binding Number}" Width="64"/>
+    <DataGridTextColumn ElementStyle="{StaticResource RadioText}" Binding="{Binding Title}" Width="3*"/>
+    <DataGridTextColumn ElementStyle="{StaticResource RadioText}" Binding="{Binding Folder}" Width="2*"/>
+    <DataGridTextColumn ElementStyle="{StaticResource RadioText}" Binding="{Binding Format}" Width="92"/>
   </DataGrid.Columns>
 </DataGrid>
 "@)
@@ -73,6 +73,18 @@ Reg-T $radioGrid.Columns[3] 'radio.format' 'Format' '' 'Header'
 $radioStatus = New-Tb '' 13 'MutedBrush' -Wrap
 $radioStatus.Margin = '0,10,0,0'
 [void](Add-Kids $radioLibrary @($radioBar, $radioGrid, $radioStatus))
+
+# Fit the list between the controls and the shortcut hint. Keep a few
+# visible rows even on a small window, where the page itself can scroll.
+function Resize-RadioList {
+    if ($radioPage.Panel.Visibility -ne 'Visible' -or $radioLibrary.Visibility -ne 'Visible' -or !$radioGrid.ActualHeight) { return }
+    $margin = $uiPagesHost.Margin
+    $controls = $radioPage.Panel.ActualHeight - $radioGrid.ActualHeight
+    $height = [math]::Floor($uiScroll.ActualHeight - $controls - $margin.Top - $margin.Bottom)
+    $radioGrid.Height = [math]::Max(150.0, $height)
+}
+$radioPage.Panel.Add_SizeChanged({ Resize-RadioList })
+$uiScroll.Add_SizeChanged({ Resize-RadioList })
 
 $radioStop = [Threading.CancellationTokenSource]::new()
 $script:radioLoaded = $false

@@ -14380,7 +14380,7 @@ function Set-Desc($key) {
 function Test-AutoHideHelp { ([string]$s.AutoHideHelp -eq 'On') }
 function Update-InspectorVisibility {
     $pg = $script:uiPages[$script:uiCurPage]
-    $want = (-not (Test-AutoHideHelp)) -and ($script:searchActive -or ($pg -and $pg.Settings))
+    $want = (-not (Test-AutoHideHelp)) -and ($script:searchActive -or ($pg -and $pg.Settings -and $pg.Key -ne 'Self Radio'))
     $uiInsp.Visibility = $(if ($want) { 'Visible' } else { 'Collapsed' })
     $w = if ($want) { if ($uiBody.ActualWidth -gt 0 -and $uiBody.ActualWidth -lt 980) { 300 } else { 360 } } else { 0 }
     $uiInspCol.Width = ConvertTo-GridLength "$w"

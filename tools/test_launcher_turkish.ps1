@@ -98,7 +98,15 @@ try {
         $radioRefresh.RaiseEvent([Windows.RoutedEventArgs]::new($click))
         Wait-RadioIdle
         Assert-Ui ($radioGrid.Items.Count -eq ($tracks.Count - 1)) 'Rescan missed removal'
-        Assert-Ui ($radioGrid.EnableRowVirtualization -and $radioGrid.Height -gt 0) 'Unbounded playlist'
+        $surface = $script:uiWin.Content
+        foreach ($height in 900,760,1000) {
+            $surface.Measure([Windows.Size]::new(1250,$height))
+            $surface.Arrange([Windows.Rect]::new(0,0,1250,$height))
+            $surface.UpdateLayout()
+            Assert-Ui ($radioGrid.EnableRowVirtualization -and $radioGrid.Height -ge 150) 'Unbounded playlist'
+            Assert-Ui ($radioGrid.ActualWidth -gt 700 -and $uiInsp.Visibility -eq 'Collapsed') 'Narrow playlist'
+            Assert-Ui ($radioGrid.Height -ge $height - 620 -and $radioPage.Panel.ActualHeight -le $uiScroll.ActualHeight) 'List did not fit window'
+        }
     }
     $radioEnv = (Get-Launch $hw $s).Env
     if ($Mode -in 'upgrade','restart') {
