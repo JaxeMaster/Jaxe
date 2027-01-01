@@ -130,6 +130,25 @@ try {
         Start-RadioScan -Files @("$sourceDir\song.mp3")
         Wait-RadioIdle
         Assert-Ui ($radioGrid.Items.Count -eq ($tracks.Count + 1) -and !(Get-ChildItem $radioRoot -Recurse -Filter *.part)) 'Duplicate or unfinished copy'
+        # A dropped Windows shortcut indexes the local album in place.
+        $shell = New-Object -ComObject WScript.Shell
+        $linked = "$fixture\External"
+        [void][IO.Directory]::CreateDirectory("$linked\Disc")
+        [IO.File]::WriteAllText("$linked\Disc\song.flac",'external')
+        foreach ($linkPath in "$sourceDir\Library.lnk","$radioRoot\Same.lnk","$linked\Cycle.lnk","$radioRoot\Broken.lnk") {
+            $link = $shell.CreateShortcut($linkPath)
+            $link.TargetPath = if ($linkPath -like '*Broken.lnk') { "$fixture\missing" } else { $linked }
+            $link.Save()
+        }
+        $data.SetData([Windows.DataFormats]::FileDrop, [string[]]@("$sourceDir\Library.lnk"))
+        Assert-Ui ((Send-FileDrop ([Windows.DragDropEffects]::Copy)) -eq [Windows.DragDropEffects]::Copy) 'Shortcut refused'
+        Wait-RadioIdle
+        Assert-Ui ([IO.File]::Exists("$radioRoot\Library.lnk") -and ![IO.Directory]::Exists("$radioRoot\Library")) 'Shortcut copied tracks'
+        Assert-Ui ($radioGrid.Items.Count -eq ($tracks.Count + 2) -and $radioGrid.Items[$radioGrid.Items.Count-1].Relative -eq 'Library\Disc\song.flac') 'Missing or repeated linked album'
+        [IO.File]::WriteAllText("$linked\second.MP3",'added')
+        Start-RadioScan
+        Wait-RadioIdle
+        Assert-Ui ($radioGrid.Items.Count -eq ($tracks.Count + 3)) 'Linked folder rescan missed changes'
         $surface = $script:uiWin.Content
         foreach ($height in 900,760,1000) {
             $surface.Measure([Windows.Size]::new(1250,$height))

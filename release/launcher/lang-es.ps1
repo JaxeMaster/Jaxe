@@ -561,10 +561,10 @@ sw.JAXE_D3D12_DRED|Datos de cierres: registra detalles de los cierres de la GPU.
 sw.JAXE_PERF_OVERLAY|Panel de rendimiento F1 activado al inicio.
 nav.Self Radio|Self Radio
 page.Self Radio.title|Self Radio
-page.Self Radio.sub|Suelta archivos o carpetas aqu\u00ed para copiarlos en Music.
+page.Self Radio.sub|Suelta archivos o carpetas para copiarlos. Usa un acceso directo a una carpeta para escuchar sin copiar.
 radio.add|A\u00f1adir archivos
 radio.copy|Copiando pistas...
-radio.done|Se a\u00f1adieron {0} pistas. Se omitieron {1}.
+radio.done|Se a\u00f1adieron {0}. Se omitieron {1}.
 sec.Playback|Reproducci\u00f3n
 lbl.LocalRadio|Activar Self Radio
 help.LocalRadio|Reproduce tu m\u00fasica en el modo individual. No requiere VISE. Desactiva otros complementos de radio. Reinicia el juego tras a\u00f1adir archivos.

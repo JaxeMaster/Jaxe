@@ -560,10 +560,10 @@ sw.JAXE_D3D12_DRED|Absturzdaten: zeichnet Details zu GPU-Abst\u00fcrzen auf. Kos
 sw.JAXE_PERF_OVERLAY|F1-Leistungspanel beim Start an.
 nav.Self Radio|Self Radio
 page.Self Radio.title|Self Radio
-page.Self Radio.sub|Dateien oder Ordner hier ablegen, um sie nach Music zu kopieren.
+page.Self Radio.sub|Dateien und Ordner werden kopiert. Ordnerverkn\u00fcpfungen spielen Musik direkt ab.
 radio.add|Dateien hinzuf\u00fcgen
 radio.copy|Titel werden kopiert...
-radio.done|{0} Titel hinzugef\u00fcgt. {1} \u00fcbersprungen.
+radio.done|{0} hinzugef\u00fcgt. {1} \u00fcbersprungen.
 sec.Playback|Wiedergabe
 lbl.LocalRadio|Self Radio aktivieren
 help.LocalRadio|Spielt eigene Titel im Einzelspieler. Kein VISE erforderlich. Andere Radio-Plug-ins deaktivieren. Nach \u00c4nderungen das Spiel neu starten.

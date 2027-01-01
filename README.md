@@ -383,7 +383,7 @@ Close the game and compiler. **Tools → Repair Pipelines** checks the lengths a
 
 ## Self Radio
 
-Open **Self Radio** in the Windows launcher, drop local audio files or album folders onto the page, or click **Add files**. The launcher copies tracks into Music in the background, keeps the originals, skips existing paths and refreshes the playlist. Albums and subfolders all play on one station. Use **Open Music folder** and **Rescan** for manual changes. Search by filename, folder or format with **Ctrl + F**. Filtering only changes the list you see.
+Open **Self Radio** in the Windows launcher, drop local audio files or album folders onto the page, or click **Add files**. The launcher copies tracks into Music in the background, keeps the originals, skips existing paths and refreshes the playlist. To play a local folder **without copying its tracks**, drop a Windows folder shortcut onto the page or put the shortcut directly inside Music and rescan. The player reads the stored folder path only. It skips nested shortcuts, broken links, network folders, drive roots and junctions. Remove the shortcut to unlink the folder. Albums and subfolders all play on one station. Use **Open Music folder** and **Rescan** for manual changes. Search by filename, folder or format with **Ctrl + F**. Filtering only changes the list you see.
 
 Turn on **Enable Self Radio**, disable other radio add-ons and start single-player. In a vehicle, choose the white **SELF RADIO** lettering with a yellow lightning bolt on the radio wheel. Restart the game after adding or removing tracks. Turn the switch off and restart to restore the stock wheel.
 

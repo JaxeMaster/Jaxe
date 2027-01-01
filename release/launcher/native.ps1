@@ -20,6 +20,54 @@ public sealed class RadioTrack {
     public string Relative { get; private set; }
     static readonly string[] formats = { ".mp3", ".flac", ".ogg", ".oga", ".wav", ".m4a", ".aac", ".aiff", ".aif", ".mp2" };
 
+    [ComImport, Guid("00021401-0000-0000-C000-000000000046")]
+    class ShellLink { }
+    [ComImport, Guid("000214F9-0000-0000-C000-000000000046"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    interface IShellLinkW {
+        void GetPath([Out, MarshalAs(UnmanagedType.LPWStr)] System.Text.StringBuilder path, int size, IntPtr data, uint flags);
+        // Unused IShellLinkW slots up to SetPath.
+        void GetIDList(); void SetIDList(); void GetDescription(); void SetDescription();
+        void GetWorkingDirectory(); void SetWorkingDirectory(); void GetArguments(); void SetArguments();
+        void GetHotkey(); void SetHotkey(); void GetShowCmd(); void SetShowCmd();
+        void GetIconLocation(); void SetIconLocation(); void SetRelativePath(); void Resolve();
+        void SetPath([MarshalAs(UnmanagedType.LPWStr)] string path);
+    }
+    static string LinkFolder(string path) {
+        var link = new ShellLink();
+        try {
+            ((System.Runtime.InteropServices.ComTypes.IPersistFile)link).Load(path, 0);
+            var buffer = new System.Text.StringBuilder(32768);
+            // SLGP_RAWPATH reads the stored path without invoking Resolve.
+            ((IShellLinkW)link).GetPath(buffer, buffer.Capacity, IntPtr.Zero, 4);
+            string raw = buffer.ToString();
+            if (raw.Length < 4 || raw[1] != ':' || raw[2] != '\\' ||
+                Array.IndexOf(raw.Split('\\'), "..") >= 0) return null;
+            var drive = new IO.DriveInfo(raw.Substring(0, 3));
+            if (drive.DriveType != IO.DriveType.Fixed && drive.DriveType != IO.DriveType.Removable) return null;
+            var target = new IO.DirectoryInfo(raw);
+            if (target.Parent == null) return null;
+            for (var dir = target; dir != null; dir = dir.Parent) {
+                if (!dir.Exists || (dir.Attributes & IO.FileAttributes.ReparsePoint) != 0) return null;
+            }
+            return target.FullName.TrimEnd('\\');
+        } catch (COMException) { return null; }
+          catch (IO.IOException) { return null; }
+          catch (UnauthorizedAccessException) { return null; }
+          catch (ArgumentException) { return null; }
+          catch (NotSupportedException) { return null; }
+          finally { Marshal.ReleaseComObject(link); }
+    }
+
+    // Recreate only the plain local folder reference, without retaining any
+    // arguments, custom icons or other metadata supplied with a dropped link.
+    static void SaveFolderLink(string path, string target) {
+        var link = new ShellLink();
+        try {
+            ((IShellLinkW)link).SetPath(target);
+            ((System.Runtime.InteropServices.ComTypes.IPersistFile)link).Save(path, false);
+        } finally { Marshal.ReleaseComObject(link); }
+    }
+
     static bool IsAudio(IO.FileSystemInfo item) {
         return Array.IndexOf(formats, item.Extension.ToLowerInvariant()) >= 0;
     }
@@ -62,7 +110,11 @@ public sealed class RadioTrack {
                         continue;
                     }
                     var file = new IO.FileInfo(path);
-                    if (!IsAudio(file)) { skipped++; continue; }
+                    string shortcut = null;
+                    if (file.Extension.Equals(".lnk", StringComparison.OrdinalIgnoreCase)) {
+                        shortcut = LinkFolder(path);
+                        if (shortcut == null) { skipped++; continue; }
+                    } else if (!IsAudio(file)) { skipped++; continue; }
                     string relative = file.FullName.Substring(parent.TrimEnd('\\').Length + 1);
                     string target = IO.Path.GetFullPath(IO.Path.Combine(root, relative));
                     if (!target.StartsWith(root + "\\", StringComparison.OrdinalIgnoreCase)) { skipped++; continue; }
@@ -75,6 +127,14 @@ public sealed class RadioTrack {
                         folder = folder.CreateSubdirectory(parts[i]);
                     }
                     if (IO.File.Exists(target)) { skipped++; continue; }
+                    if (shortcut != null) {
+                        string tempLink = IO.Path.Combine(folder.FullName, Guid.NewGuid().ToString("N") + ".lnk");
+                        SaveFolderLink(tempLink, shortcut);
+                        try { IO.File.Move(tempLink, target); }
+                        catch { IO.File.Delete(tempLink); throw; }
+                        added++;
+                        continue;
+                    }
                     string temp = IO.Path.Combine(folder.FullName, Guid.NewGuid().ToString("N") + ".part");
                     bool created = false;
                     try {
@@ -92,7 +152,8 @@ public sealed class RadioTrack {
                         created = false;
                         added++;
                     } finally { if (created) IO.File.Delete(temp); }
-                } catch (IO.IOException) { skipped++; }
+                } catch (COMException) { skipped++; }
+                  catch (IO.IOException) { skipped++; }
                   catch (UnauthorizedAccessException) { skipped++; }
                   catch (ArgumentException) { skipped++; }
             }
@@ -101,29 +162,47 @@ public sealed class RadioTrack {
     }
 
     public static RadioTrack[] Scan(string root, System.Threading.CancellationToken stop) {
-        var pending = new System.Collections.Generic.Stack<System.IO.DirectoryInfo>();
+        var visited = new System.Collections.Generic.HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var links = new System.Collections.Generic.List<string>();
         var tracks = new System.Collections.Generic.List<RadioTrack>();
-        pending.Push(new System.IO.DirectoryInfo(root));
-        while (pending.Count > 0) {
-            var dir = pending.Pop();
-            try {
-                if (!dir.Exists || (dir.Attributes & System.IO.FileAttributes.ReparsePoint) != 0) continue;
-                foreach (var item in dir.EnumerateFileSystemInfos()) {
-                    stop.ThrowIfCancellationRequested();
-                    if ((item.Attributes & System.IO.FileAttributes.ReparsePoint) != 0) continue;
-                    var child = item as System.IO.DirectoryInfo;
-                    if (child != null) { pending.Push(child); continue; }
-                    if (!IsAudio(item)) continue;
-                    string path = item.FullName.Substring(root.Length + 1);
-                    tracks.Add(new RadioTrack {
-                        Relative = path, Title = System.IO.Path.GetFileNameWithoutExtension(path),
-                        Folder = System.IO.Path.GetDirectoryName(path), Format = item.Extension.Substring(1).ToUpperInvariant()
-                    });
-                }
-            } catch (System.IO.IOException) { continue; }
-              catch (UnauthorizedAccessException) { continue; }
+        var pending = new System.Collections.Generic.Stack<IO.DirectoryInfo>();
+        // Direct files first, followed by top-level links in ordinal order.
+        // Match the player's source and relative path ordering.
+        for (int i = -1; i < links.Count; ++i) {
+            stop.ThrowIfCancellationRequested();
+            string source = i < 0 ? root : LinkFolder(links[i]);
+            if (source == null) continue;
+            string label = i < 0 ? "" : IO.Path.GetFileNameWithoutExtension(links[i]) + "\\";
+            int start = tracks.Count;
+            pending.Push(new IO.DirectoryInfo(source));
+            while (pending.Count > 0) {
+                var dir = pending.Pop();
+                try {
+                    if (!dir.Exists || (dir.Attributes & IO.FileAttributes.ReparsePoint) != 0 ||
+                        !visited.Add(dir.FullName)) continue;
+                    foreach (var item in dir.EnumerateFileSystemInfos()) {
+                        stop.ThrowIfCancellationRequested();
+                        if ((item.Attributes & IO.FileAttributes.ReparsePoint) != 0) continue;
+                        var child = item as IO.DirectoryInfo;
+                        if (child != null) { pending.Push(child); continue; }
+                        if (i < 0 && dir.FullName == root && item.Extension.Equals(".lnk", StringComparison.OrdinalIgnoreCase)) {
+                            links.Add(item.FullName);
+                            continue;
+                        }
+                        if (!IsAudio(item)) continue;
+                        string path = label + item.FullName.Substring(source.Length + 1);
+                        tracks.Add(new RadioTrack {
+                            Relative = path, Title = IO.Path.GetFileNameWithoutExtension(path),
+                            Folder = IO.Path.GetDirectoryName(path), Format = item.Extension.Substring(1).ToUpperInvariant()
+                        });
+                    }
+                } catch (IO.IOException) { continue; }
+                  catch (UnauthorizedAccessException) { continue; }
+            }
+            tracks.Sort(start, tracks.Count - start, System.Collections.Generic.Comparer<RadioTrack>.Create(
+                (a,b) => String.CompareOrdinal(a.Relative, b.Relative)));
+            if (i < 0) links.Sort(StringComparer.Ordinal);
         }
-        tracks.Sort((a,b) => String.CompareOrdinal(a.Relative, b.Relative));
         for (int i = 0; i < tracks.Count; ++i) tracks[i].Number = i + 1;
         return tracks.ToArray();
     }

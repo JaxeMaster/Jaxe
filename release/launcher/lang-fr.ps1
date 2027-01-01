@@ -560,10 +560,10 @@ sw.JAXE_D3D12_DRED|Donn\u00e9es de plantage : enregistre les d\u00e9tails des pl
 sw.JAXE_PERF_OVERLAY|Panneau de performance F1 activ\u00e9 au d\u00e9marrage.
 nav.Self Radio|Self Radio
 page.Self Radio.title|Self Radio
-page.Self Radio.sub|D\u00e9posez des fichiers ou dossiers ici pour les copier dans Music.
+page.Self Radio.sub|D\u00e9posez des fichiers ou dossiers pour les copier, ou un raccourci de dossier pour \u00e9couter sans copier.
 radio.add|Ajouter des fichiers
 radio.copy|Copie des titres...
-radio.done|{0} titres ajout\u00e9s. {1} ignor\u00e9s.
+radio.done|{0} ajouts. {1} \u00e9l\u00e9ments ignor\u00e9s.
 sec.Playback|Lecture
 lbl.LocalRadio|Activer Self Radio
 help.LocalRadio|\u00c9coutez votre musique en solo. VISE est facultatif. D\u00e9sactivez les autres extensions radio. Relancez le jeu apr\u00e8s tout ajout.

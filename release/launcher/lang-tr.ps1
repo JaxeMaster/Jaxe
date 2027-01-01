@@ -579,10 +579,10 @@ sw.JAXE_D3D12_DRED|\u00c7\u00f6kme verisi: GPU \u00e7\u00f6kme ayr\u0131nt\u0131
 sw.JAXE_PERF_OVERLAY|Ba\u015flang\u0131\u00e7ta F1 performans paneli a\u00e7\u0131k.
 nav.Self Radio|Self Radio
 page.Self Radio.title|Self Radio
-page.Self Radio.sub|Music klas\u00f6r\u00fcne kopyalamak i\u00e7in dosya veya klas\u00f6rleri buraya b\u0131rak\u0131n.
+page.Self Radio.sub|Kopyalamak i\u00e7in dosya veya klas\u00f6r b\u0131rak\u0131n. Kopyalamadan \u00e7almak i\u00e7in klas\u00f6r k\u0131sayolu b\u0131rak\u0131n.
 radio.add|Dosya ekle
 radio.copy|Par\u00e7alar kopyalan\u0131yor...
-radio.done|{0} par\u00e7a eklendi. {1} atland\u0131.
+radio.done|{0} eklendi. {1} atland\u0131.
 sec.Playback|\u00c7alma
 lbl.LocalRadio|Self Radio etkinle\u015ftir
 help.LocalRadio|Tek oyunculu modda kendi m\u00fczi\u011fini dinle. VISE gerekmez. Di\u011fer radyo eklentilerini kapat. Par\u00e7a ekleyince oyunu yeniden ba\u015flat.

@@ -35,44 +35,122 @@ fn ordinary(meta: &std::fs::Metadata) -> bool {
     meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT == 0
 }
 
-// Scan once on the playback worker. Match the launcher's ordinal path order,
-// skipping junctions and links at every depth, including the root.
-fn tracks(root: &Path) -> Vec<PathBuf> {
-    use std::os::windows::ffi::OsStrExt;
-    let mut pending = vec![root.to_owned()];
-    let mut result = Vec::new();
-    while let Some(dir) = pending.pop() {
-        if !dir
-            .symlink_metadata()
-            .is_ok_and(|m| ordinary(&m) && m.is_dir())
-        {
-            continue;
-        }
-        let Ok(entries) = std::fs::read_dir(dir) else {
-            continue;
-        };
-        for entry in entries.flatten() {
-            if STOP.load(Ordering::Relaxed) {
-                return Vec::new();
-            }
-            let Ok(meta) = entry.metadata() else { continue };
-            if !ordinary(&meta) {
-                continue;
-            }
-            let path = entry.path();
-            if meta.is_dir() {
-                pending.push(path);
-            } else if meta.is_file()
-                && path
-                    .extension()
-                    .is_some_and(|ext| FORMATS.iter().any(|e| ext.eq_ignore_ascii_case(e)))
-            {
-                result.push(path);
-            }
+// Read the stored path only. Never ask the shell to search for a missing
+// target, show UI or run the shortcut. Each link is read on the scan worker.
+fn shortcut_folder(path: &Path) -> Option<PathBuf> {
+    use std::ffi::OsString;
+    use std::os::windows::ffi::{OsStrExt, OsStringExt};
+    use windows::Win32::System::Com::{
+        CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx,
+        CoUninitialize, IPersistFile, STGM_READ,
+    };
+    use windows::Win32::UI::Shell::{IShellLinkW, SLGP_RAWPATH, ShellLink};
+    use windows::core::{Interface, PCWSTR};
+    use windows_sys::Win32::Storage::FileSystem::GetDriveTypeW;
+
+    struct Com;
+    impl Drop for Com {
+        fn drop(&mut self) {
+            // SAFETY: constructed only after successful initialization here.
+            unsafe { CoUninitialize() };
         }
     }
-    result.sort_unstable_by(|a, b| a.as_os_str().encode_wide().cmp(b.as_os_str().encode_wide()));
-    result
+
+    let file: Vec<_> = path.as_os_str().encode_wide().chain([0]).collect();
+    let mut raw = vec![0u16; 32768];
+    // SAFETY: all COM objects stay on this thread and drop before Com. Paths
+    // are NUL-terminated, and GetPath receives the complete output buffer.
+    unsafe {
+        CoInitializeEx(None, COINIT_MULTITHREADED).ok().ok()?;
+        let _com = Com;
+        let link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER).ok()?;
+        let persist: IPersistFile = link.cast().ok()?;
+        persist.Load(PCWSTR(file.as_ptr()), STGM_READ).ok()?;
+        link.GetPath(&mut raw, std::ptr::null_mut(), SLGP_RAWPATH.0 as u32)
+            .ok()?;
+    }
+    let raw = &raw[..raw.iter().position(|&v| v == 0)?];
+    let [letter, 58, 92, _, ..] = raw else {
+        return None;
+    };
+    if !u8::try_from(*letter).ok()?.is_ascii_alphabetic() {
+        return None;
+    }
+    let drive = [*letter, 58, 92, 0];
+    // SAFETY: drive is a NUL-terminated drive root. Fixed or removable only.
+    if !matches!(unsafe { GetDriveTypeW(drive.as_ptr()) }, 2 | 3) {
+        return None;
+    }
+    let target = PathBuf::from(OsString::from_wide(raw));
+    if target
+        .components()
+        .any(|c| matches!(c, std::path::Component::ParentDir))
+        || target.parent().is_none()
+        || !target.ancestors().all(|dir| {
+            dir.symlink_metadata()
+                .is_ok_and(|m| ordinary(&m) && m.is_dir())
+        })
+    {
+        return None;
+    }
+    Some(target)
+}
+
+// Music first, then its folder shortcuts by ordinal name. Within each
+// source keep ordinal relative order, including for overlapping albums.
+fn tracks(root: &Path) -> Vec<PathBuf> {
+    use std::os::windows::ffi::OsStrExt;
+    let mut paths = Vec::new();
+    let mut visited = std::collections::HashSet::new();
+    let mut links = Vec::new();
+    let mut next = Some(root.to_owned());
+    while let Some(source) = next {
+        let primary = source == root;
+        let start = paths.len();
+        let mut pending = vec![source];
+        while let Some(dir) = pending.pop() {
+            if !dir
+                .symlink_metadata()
+                .is_ok_and(|m| ordinary(&m) && m.is_dir())
+                || !visited.insert(dir.to_string_lossy().to_lowercase())
+            {
+                continue;
+            }
+            let Ok(entries) = std::fs::read_dir(&dir) else {
+                continue;
+            };
+            for entry in entries.flatten() {
+                if STOP.load(Ordering::Relaxed) {
+                    return Vec::new();
+                }
+                let Ok(meta) = entry.metadata() else { continue };
+                if !ordinary(&meta) {
+                    continue;
+                }
+                let path = entry.path();
+                if meta.is_dir() {
+                    pending.push(path);
+                } else if meta.is_file()
+                    && let Some(ext) = path.extension()
+                {
+                    if FORMATS.iter().any(|e| ext.eq_ignore_ascii_case(e)) {
+                        paths.push(path);
+                    } else if dir == root && ext.eq_ignore_ascii_case("lnk") {
+                        links.push(path);
+                    }
+                }
+            }
+        }
+        paths[start..]
+            .sort_unstable_by(|a, b| a.as_os_str().encode_wide().cmp(b.as_os_str().encode_wide()));
+        if primary {
+            links.sort_unstable_by(|a, b| {
+                b.as_os_str().encode_wide().cmp(a.as_os_str().encode_wide())
+            });
+        }
+        next = std::iter::from_fn(|| links.pop()).find_map(|file| shortcut_folder(&file));
+    }
+    paths
 }
 
 fn display(value: &str, limit: usize) -> String {

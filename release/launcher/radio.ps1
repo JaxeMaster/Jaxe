@@ -1,4 +1,4 @@
-$radioPage = New-UiPage 'Self Radio' 'Drop audio files or folders here to copy them into Music.' 'E8D6' $true
+$radioPage = New-UiPage 'Self Radio' 'Drop files or folders to copy them. Drop a folder shortcut to play in place.' 'E8D6' $true
 $radioSection = New-UiSection $radioPage 'Playback'
 Add-Choice $radioSection 'Enable Self Radio' 'LocalRadio' @('Off', 'On')
 $radioRoot = Join-Path $Root 'Music'
@@ -145,7 +145,7 @@ function Start-RadioScan([string[]]$Files) {
         $radioAdd.IsEnabled = $true
         $radioRefresh.IsEnabled = $true
         if ($result.Counts) {
-            Show-Toast ((TL 'radio.done' 'Added {0} tracks. Skipped {1}.') -f $result.Counts[0], $result.Counts[1])
+            Show-Toast ((TL 'radio.done' 'Added {0}. Skipped {1}.') -f $result.Counts[0], $result.Counts[1])
         }
         $script:radioLoaded = $null -ne $result
         if (!$script:radioLoaded) { Update-RadioStatus; return }

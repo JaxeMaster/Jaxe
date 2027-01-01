@@ -81,3 +81,16 @@ fn retuning_and_stalled_game_silence_the_player() {
     assert!(lease.selected(now + Duration::from_secs(1), 5));
     assert!(!lease.selected(now + Duration::from_secs(1), 6));
 }
+
+#[test]
+#[ignore = "set RADIO_TEST_MUSIC to a prepared shortcut library"]
+fn folder_shortcuts_supply_the_expected_playlist_without_duplicate_tracks() {
+    let dir = PathBuf::from(std::env::var_os("RADIO_TEST_MUSIC").unwrap());
+    let expected: usize = std::env::var("RADIO_TEST_COUNT").unwrap().parse().unwrap();
+    let paths = tracks(&dir);
+    assert_eq!(paths.len(), expected);
+    assert_eq!(
+        paths.iter().collect::<std::collections::HashSet<_>>().len(),
+        expected
+    );
+}
