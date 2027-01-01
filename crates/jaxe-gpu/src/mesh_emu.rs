@@ -243,7 +243,10 @@ fn wide_mesh_respects_pressure_and_restores_the_original_retry_sequence() {
 }
 
 impl Scratch {
-    fn new(h: &Host) -> Result<Option<Self>, ()> {
+    fn new(
+        h: &Host,
+        mut allocate: impl FnMut(u64) -> Option<ID3D12Resource>,
+    ) -> Result<Option<Self>, ()> {
         // A native RDNA3 host runs only the reported program this way. It takes the
         // exact multi-pass form, which never cuts a draw's groups.
         let native = budget(8192, false);
@@ -266,16 +269,14 @@ impl Scratch {
                 && wide_allowed(*b, crate::cardmem::auto::level(),
                     crate::cardmem::figures().map(|f| f.target().saturating_sub(f.used)))
         });
-        let (output, bytes) = allocate_output(stock, larger, |n| {
-            h.uav_buffer(Pool::Bind, u64::from(n))
-        }).ok_or(())?;
+        let (output, bytes) = allocate_output(stock, larger, |n| allocate(u64::from(n))).ok_or(())?;
         // At most two full 64K maps after rounding up to a whole final pass.
         let size = if rdna.is_some() {
             RX_INDIRECT_BYTES
         } else {
             (ARG_BYTES + u64::from(MAX_GROUPS) * 4) * u64::from(requested)
         };
-        let indirect = h.uav_buffer(Pool::Bind, size).ok_or(())?;
+        let indirect = allocate(size).ok_or(())?;
         let Some(mut scratch) = Self::with_buffers(&h.device, output, indirect) else {
             return Ok(None);
         };
@@ -389,7 +390,7 @@ impl Scratch {
         static SCRATCH: RetryCell<Scratch> = RetryCell::new();
         SCRATCH.get(Instant::now, || {
             let Some(h) = host() else { return Err(()) };
-            match Self::new(h) {
+            match Self::new(h, |size| h.uav_buffer(Pool::Bind, size)) {
                 // SAFETY: the live Host owns this device.
                 Err(()) if unsafe { h.device.GetDeviceRemovedReason() }.is_err() => Ok(None),
                 result => result,
@@ -419,6 +420,63 @@ fn rx_passes(cap: u32) -> u32 {
 // another complete mesh pass or depend on the pair observation mode.
 fn fits_index_passes(output: u32, indices: u32) -> bool {
     indices >= 4 && output >= 4 && rx_passes(output.min(indices)) == rx_passes(output)
+}
+
+#[cfg(test)]
+pub(crate) fn check_scratch_recovery(draw: fn(&Scratch)) {
+    let h = host().unwrap();
+    // Try both the original two-chunk layout and the current 4 GiB profile.
+    jaxe_shader::emit::set_legacy_gpu(true, false, true, false);
+    for legacy in [false, true] {
+        if legacy {
+            set_legacy(4096);
+        }
+        let indirect = if legacy { RX_INDIRECT_BYTES } else { 32832 };
+        let large = 64 << 20;
+        let small = 32 << 20;
+        for failures in [&[large, small][..], &[indirect], &[large], &[]] {
+            let cache = RetryCell::new();
+            let start = Instant::now();
+            let attempt = |ms, fail: &[u64]| {
+                let mut sizes = Vec::new();
+                let result = cache.get(
+                    || start + Duration::from_millis(ms),
+                    || Scratch::new(h, |size| {
+                        sizes.push(size);
+                        if fail.contains(&size) { None } else { h.uav_buffer(Pool::Bind, size) }
+                    }),
+                );
+                (result, sizes)
+            };
+            let (first, sizes) = attempt(0, failures);
+            let scratch = if failures == [large] || failures.is_empty() {
+                let expected = if failures.is_empty() {
+                    vec![large, indirect]
+                } else {
+                    vec![large, small, indirect]
+                };
+                assert_eq!(sizes, expected);
+                first.unwrap()
+            } else {
+                assert!(first.is_none());
+                assert_eq!(sizes, [large, if failures == [indirect] { indirect } else { small }]);
+                for ms in [1, 500, 999] {
+                    let (result, sizes) = attempt(ms, &[]);
+                    assert!(result.is_none() && sizes.is_empty());
+                }
+                let (again, retried) = attempt(1000, failures);
+                assert!(again.is_none());
+                assert_eq!(retried, sizes);
+                assert!(attempt(1999, &[]).1.is_empty());
+                let (recovered, sizes) = attempt(2000, &[]);
+                assert_eq!(sizes, [large, indirect]);
+                recovered.unwrap()
+            };
+            let (cached, sizes) = attempt(3000, failures);
+            assert!(sizes.is_empty() && std::ptr::eq(scratch, cached.unwrap()));
+            draw(scratch);
+        }
+    }
 }
 
 #[test]
