@@ -22,7 +22,7 @@ pub fn saved(settings: &Settings) -> PathBuf {
     settings.paths.deps.join("downloads")
 }
 
-pub(super) fn look_in(settings: &Settings) {
+pub(crate) fn look_in(settings: &Settings) {
     let packaged = std::env::current_exe()
         .ok()
         .and_then(|exe| Some(exe.parent()?.parent()?.join("share/jaxe/downloads")));

@@ -1872,6 +1872,18 @@ component PickModal inherits Dialog {
     }
 }
 
+// Asks before a removed mod is deleted for good.
+component DeleteModModal inherits Dialog {
+    title: Mods.deleting-title;
+    close => { Mods.cancel-delete(); }
+    BodyText { text: Mods.deleting-detail; }
+    HorizontalLayout {
+        spacing: Ink.space-2; alignment: end;
+        Action { label: "Cancel"; kind: ActionKind.secondary; activate => { Mods.cancel-delete(); } }
+        Action { label: "Delete"; kind: ActionKind.danger; activate => { Mods.confirm-delete(); } }
+    }
+}
+
 // Asks before anything is removed: what goes, and the exact commands Remove runs.
 component CleanupModal inherits Dialog {
     title: App.cleanup-title; wide: 780px;
@@ -2464,6 +2476,9 @@ export component AppWindow inherits Window {
         width: parent.width; height: parent.height;
     }
     if App.cleanup-open: CleanupModal {
+        width: parent.width; height: parent.height;
+    }
+    if Mods.deleting != "": DeleteModModal {
         width: parent.width; height: parent.height;
     }
     // A key ends it too, and so does a click on any control, as a control takes the focus from here. It has no

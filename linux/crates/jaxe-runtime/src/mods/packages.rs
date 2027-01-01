@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, HashSet};
 use std::ffi::OsStr;
 use std::fs::{self, OpenOptions};
 use std::io::{Read, Write};
+use std::os::fd::AsRawFd;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -12,7 +13,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 
-const STATE_DIR: &str = ".jaxe";
+pub(super) const STATE_DIR: &str = ".jaxe";
 const STATE_FILE: &str = "state.toml";
 const WINDOWS_ONLY: &str = "made for Windows; Jaxe on Linux needs the mod's Linux version (.so)";
 
@@ -137,9 +138,9 @@ fn abi_refusal(abi: &str) -> Option<String> {
 }
 
 #[derive(Default, Serialize, Deserialize)]
-struct StateFile {
+pub(super) struct StateFile {
     #[serde(default)]
-    enabled: BTreeMap<String, bool>,
+    pub(super) enabled: BTreeMap<String, bool>,
 }
 
 /// Returns whether `mod_id` is safe to use as a single path segment under `.jaxe/`.
@@ -283,10 +284,12 @@ fn scan(root: &Path, entries: &[fs::DirEntry], state: &StateFile) -> PackagePlan
 /// Persists an enabled/disabled override for `mod_id` into `<root>/.jaxe/state.toml` atomically.
 pub fn save_enabled_override(root: &Path, mod_id: &str, enabled: bool) -> Result<()> {
     ensure!(is_valid_mod_id(mod_id), "invalid mod id '{mod_id}'");
-    let _lock = StateFile::lock(root)?;
-    let mut state = load_state(root);
+    fs::create_dir_all(root)?;
+    let root = Directory::open(root)?;
+    let state_dir = StateFile::lock(&root)?;
+    let mut state = state_dir.load();
     state.enabled.insert(mod_id.to_owned(), enabled);
-    state.save(root)
+    state.save(&state_dir)
 }
 
 /// Whether `<root>/.jaxe/state.toml` switches `mod_id` on, whether or not the mod is in `<root>`.
@@ -294,18 +297,45 @@ pub fn switched_on(root: &Path, mod_id: &str) -> bool {
     load_state(root).enabled.get(mod_id).copied().unwrap_or(false)
 }
 
-impl StateFile {
-    fn lock(root: &Path) -> Result<fs::File> {
-        let dir = root.join(STATE_DIR);
-        fs::create_dir_all(&dir)?;
-        let lock = fs::File::open(dir)?;
-        lock.lock()?;
-        Ok(lock)
+/// Pin a single directory component. Resolve its children through the open descriptor, even
+/// if the original name is replaced. Keep the handle alive for as long as its path is used.
+pub(super) struct Directory(fs::File);
+
+impl Directory {
+    pub(super) fn open(path: &Path) -> std::io::Result<Self> {
+        OpenOptions::new().read(true)
+            .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
+            .open(path).map(Self)
     }
 
-    fn save(&self, root: &Path) -> Result<()> {
+    pub(super) fn ensure(path: &Path) -> std::io::Result<Self> {
+        match fs::create_dir(path) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(e) => return Err(e),
+        }
+        Self::open(path)
+    }
+
+    pub(super) fn path(&self) -> PathBuf {
+        PathBuf::from(format!("/proc/self/fd/{}", self.0.as_raw_fd()))
+    }
+
+    pub(super) fn load(&self) -> StateFile {
+        read_state(&self.path().join(STATE_FILE))
+    }
+}
+
+impl StateFile {
+    pub(super) fn lock(root: &Directory) -> Result<Directory> {
+        let dir = Directory::ensure(&root.path().join(STATE_DIR)).context("opening the mod state directory")?;
+        dir.0.lock()?;
+        Ok(dir)
+    }
+
+    pub(super) fn save(&self, dir: &Directory) -> Result<()> {
         let text = toml::to_string_pretty(self).context("serializing .jaxe/state.toml")?;
-        write_file_atomic(&state_file_path(root), text.as_bytes())
+        write_file_atomic(&dir.path().join(STATE_FILE), text.as_bytes())
     }
 }
 
@@ -327,7 +357,7 @@ pub struct ModFile {
 }
 
 /// The non-blank `name` of a parsed `mod.toml`, whether or not the rest of it is valid.
-fn manifest_table_name(table: &toml::Table) -> Option<String> {
+pub(super) fn manifest_table_name(table: &toml::Table) -> Option<String> {
     Some(table.get("name")?.as_str()?.to_owned()).filter(|name| !name.trim().is_empty())
 }
 
@@ -376,7 +406,7 @@ pub fn inventory(root: &Path) -> Result<Vec<ModFile>> {
     Ok(files.chain(extras).collect())
 }
 
-fn windows_library(path: &Path) -> bool {
+pub(super) fn windows_library(path: &Path) -> bool {
     path.extension()
         .and_then(OsStr::to_str)
         .is_some_and(|ext| ext.eq_ignore_ascii_case("asi") || ext.eq_ignore_ascii_case("dll"))
@@ -436,13 +466,12 @@ pub(crate) fn mod_log_path(root: &Path, mod_id: &str) -> Result<PathBuf> {
     Ok(logs_dir.join(format!("{mod_id}.log")))
 }
 
-fn state_file_path(root: &Path) -> PathBuf {
-    root.join(STATE_DIR).join(STATE_FILE)
+fn load_state(root: &Path) -> StateFile {
+    Directory::open(&root.join(STATE_DIR)).map(|dir| dir.load()).unwrap_or_default()
 }
 
-fn load_state(root: &Path) -> StateFile {
-    let path = state_file_path(root);
-    let raw = match fs::read_to_string(&path) {
+fn read_state(path: &Path) -> StateFile {
+    let raw = match read_regular_file(path, STATE_FILE) {
         Ok(text) => text,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => return StateFile::default(),
         Err(why) => {
@@ -500,18 +529,22 @@ impl DiscoveredMod {
     }
 }
 
-fn legacy_library(dir: &Path) -> Option<PathBuf> {
+pub(super) fn legacy_library(dir: &Path) -> Option<PathBuf> {
     fs::read_dir(dir).ok()?.flatten().filter(|entry| {
         entry.file_name().to_str().is_some_and(|s| !s.starts_with('.') && s.ends_with(".so"))
             && entry.file_type().is_ok_and(|kind| kind.is_file())
     }).map(|entry| entry.path()).min()
 }
 
-fn read_manifest(path: &Path) -> std::io::Result<String> {
+pub(super) fn read_manifest(path: &Path) -> std::io::Result<String> {
+    read_regular_file(path, "mod.toml")
+}
+
+fn read_regular_file(path: &Path, name: &str) -> std::io::Result<String> {
     let mut file = OpenOptions::new().read(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(path)?;
     if !file.metadata()?.is_file() {
-        return Err(std::io::Error::other("mod.toml must be a regular file"));
+        return Err(std::io::Error::other(format!("{name} must be a regular file")));
     }
     let mut raw = String::new();
     file.read_to_string(&mut raw)?;
@@ -562,7 +595,7 @@ fn discover_entry(root: &Path, path: &Path, kind: fs::FileType, id: &str, state:
     }
 }
 
-fn validate_package_library(dir: &Path, library: &str) -> std::result::Result<PathBuf, String> {
+pub(super) fn validate_package_library(dir: &Path, library: &str) -> std::result::Result<PathBuf, String> {
     if library.is_empty() {
         return Err("library field in mod.toml must not be empty".to_owned());
     }

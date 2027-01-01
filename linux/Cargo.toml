@@ -70,6 +70,8 @@ fast-bcpack = "=0.2.0"
 # The splash logo; text and raster images off, it is paths only.
 resvg = { version = "0.49", default-features = false }
 walkdir = "2.5.1"
+# Mods installed from a zip: reading, and stored or deflated entries only.
+zip = { version = "9.10.1", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 # Native Linux memory, threads and files (jaxe-win32, the no-wine track).
 libc = "0.2.191"
 # Reading .eh_frame to walk our own frames in a stack dump (#1196 `N25a`): read only.

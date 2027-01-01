@@ -6,8 +6,8 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 
 use object::read::ReadCache;
-use object::read::elf::ElfFile64;
-use object::{LittleEndian, Object, ObjectSymbol, SymbolKind};
+use object::read::elf::{ElfFile64, FileHeader, ProgramHeader};
+use object::{LittleEndian, Object, ObjectSymbol, SymbolKind, elf};
 
 use super::events::HOST;
 
@@ -75,6 +75,56 @@ pub(super) fn refusal(path: &Path) -> Option<String> {
         }
         Ok(_) => None,
     }
+}
+
+/// Why this host could not load the library at `path` as a mod, as far as the file tells: it is cut
+/// short, made for another processor, or has no entry. Stricter than [`refusal`], for a file that
+/// is about to take the place of a working one. What it needs of the system is not looked at.
+pub(super) fn unusable(path: &Path) -> Option<String> {
+    if let Some(why) = refusal(path) {
+        return Some(why);
+    }
+    let file = match OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)
+    {
+        Ok(file) => file,
+        Err(error) => return Some(format!("cannot be read: {error}")),
+    };
+    let length = file.metadata().map_or(0, |meta| meta.len());
+    let data = ReadCache::new(file);
+    let Ok(library) = ElfFile64::<LittleEndian, _>::parse(&data) else {
+        return Some("is damaged, cut short or not a 64-bit library".to_owned());
+    };
+    let (header, end) = (library.elf_header(), LittleEndian);
+    if header.e_machine(end) != elf::EM_X86_64 || header.e_type(end) != elf::ET_DYN {
+        return Some("is not a library for x86-64 Linux".to_owned());
+    }
+    let mut dynamic = false;
+    for segment in library.elf_program_headers() {
+        let (offset, size) = segment.file_range(end);
+        if offset.checked_add(size).is_none_or(|last| last > length) {
+            return Some("is cut short".to_owned());
+        }
+        dynamic |= segment.p_type(end) == elf::PT_DYNAMIC;
+    }
+    // The loader looks for this host's own entry by name alone, so assembly without a type counts.
+    let own = |name: &str| name.strip_prefix(HOST).is_some_and(|entry| ENTRIES.contains(&entry));
+    let untyped = || {
+        library.dynamic_symbols().any(|symbol| {
+            symbol.is_definition() && symbol.kind() == SymbolKind::Unknown && symbol.name().is_ok_and(own)
+        })
+    };
+    // Without section headers, which the loader does not need, only the name itself is left to find.
+    let bare = || {
+        header.e_shoff(end) == 0
+            && std::fs::read(path).is_ok_and(|bytes| {
+                ENTRIES.iter().any(|entry| memchr::memmem::find(&bytes, format!("\0{HOST}{entry}\0").as_bytes()).is_some())
+            })
+    };
+    let entry = matches!(host(&functions(path)), Ok(Some(_))) || untyped() || bare();
+    (!dynamic || !entry).then(|| format!("has no mod entry ({HOST}{}), so Jaxe cannot load it", ENTRIES[0]))
 }
 
 #[cfg(test)]
