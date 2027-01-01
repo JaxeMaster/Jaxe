@@ -429,7 +429,7 @@ sw.manual|Opci\u00f3n manual de Extra.
 sw.JAXE_LEGACY_AVX|Compatibilidad AVX autom\u00e1tica en CPU antiguas. Desactivarla con 0 puede impedir el inicio.
 sw.JAXE_LEGACY_BMI|Compatibilidad BMI autom\u00e1tica en modo AVX antiguo. Usa 0 para desactivarla durante las pruebas.
 sw.JAXE_BORG_TRACE|Diagn\u00f3stico de manchas verdes en Radeon. Registra posiciones y colores. Desactivado por defecto. Puede reducir los FPS.
-sw.JAXE_NATIVE_RENDER|Renderizado nativo. Usa 0 para desactivarlo en pruebas o workers-callbacks para el valor predeterminado. Usa full para grabar tambi\xe9n los comandos adicionales.
+sw.JAXE_NATIVE_RENDER|La grabaci\xf3n nativa completa (full) se activa autom\xe1ticamente en sistemas compatibles. Usa workers-callbacks para el modo anterior o 0 para desactivarla.
 sw.title|Variables - referencia JAXE_
 sw.note|Las variables avanzadas son pares CLAVE=valor separados por ';' (solo nombres JAXE_), aplicados al final sobre todo lo dem\u00e1s. Stock = lo que fija el launcher con cada opci\u00f3n en su valor predeterminado; Active = lo que fijar\u00e1 el pr\u00f3ximo inicio con tus opciones (un valor distinto se muestra en el color de acento). Elige una fila, edita el valor y pulsa Insertar variable.
 sw.colName|Nombre

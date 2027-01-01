@@ -10495,7 +10495,7 @@ function Show-SwitchesGuide {
     # instead of '(not set)': Anti-Lag 2 off showed '(not set)' and offered 1 to add.
     # Switches whose default depends on the card or the game's settings stay '(not set)'.
     $script:swFallback = @{
-        JAXE_LEGACY_AVX = 'auto'; JAXE_LEGACY_BMI = 'auto'; JAXE_NATIVE_RENDER = 'workers-callbacks'
+        JAXE_LEGACY_AVX = 'auto'; JAXE_LEGACY_BMI = 'auto'; JAXE_NATIVE_RENDER = 'full'
         JAXE_NATIVE_TRIALS = '1'; JAXE_NATIVE_BINDINGS = '1'; JAXE_NATIVE_SLOTS = '1'
         JAXE_NATIVE_DYNAMIC = '1'; JAXE_NATIVE_FIXED = '1'; JAXE_PIECES_QUEUE = '1'
         JAXE_BATCH_SIGNALS = '1'; JAXE_FED_HEAP_HIGH = '1'; JAXE_SMEM_VEC = '1'
@@ -10523,7 +10523,7 @@ function Show-SwitchesGuide {
     $swRows = @(
         ,@('JAXE_LEGACY_AVX', 'auto', 'Automatic AVX compatibility on older CPUs. Set 0 to disable. Disabling it may prevent startup.')
         ,@('JAXE_LEGACY_BMI', 'auto', 'Automatic BMI instruction support on the legacy AVX path. Set 0 to disable it for testing.')
-        ,@('JAXE_NATIVE_RENDER', 'workers-callbacks', 'Native recording. Use full to include extra commands, workers-callbacks for the default or 0 to disable.')
+        ,@('JAXE_NATIVE_RENDER', 'full', 'Full native recording starts automatically on compatible systems. Use workers-callbacks for the previous recorder or 0 to disable.')
         if ($hw.Gen -eq 'RDNA1') {
             ,@('JAXE_RDNA1_AUTO', '0', 'RX 5000 compatibility and automatic profile. Enabled by default. Restart after changing.')
             ,@('JAXE_RDNA1_PIXEL_GUARD', '0', 'Keep separate texture indices on RX 5000. Use only to diagnose incorrect materials.')

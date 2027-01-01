@@ -412,7 +412,7 @@ References include launcher settings, tools and tests. Check the linked consumer
 | `JAXE_NAME_OBJECTS` | [host.rs](../crates/jaxe-gpu/src/host.rs) |
 | `JAXE_NATIVE_BARRIERS` | [tests.rs](../apps/jaxe/src/native_render/commands/tests.rs), [native_trials.rs](../crates/jaxe-gpu/src/native_trials.rs) |
 | `JAXE_NATIVE_BINDINGS` | [native_trials.rs](../crates/jaxe-gpu/src/native_trials.rs), [jaxe.ps1](../release/jaxe.ps1) |
-| `JAXE_NATIVE_COMMANDS` | [main.rs](../apps/jaxe/src/main.rs), [tests.rs](../apps/jaxe/src/native_render/commands/tests.rs), [native_trials.rs](../crates/jaxe-gpu/src/native_trials.rs) |
+| `JAXE_NATIVE_COMMANDS` | [main.rs](../apps/jaxe/src/main.rs), [commands.rs](../apps/jaxe/src/native_render/commands.rs), [tests.rs](../apps/jaxe/src/native_render/commands/tests.rs), [native_trials.rs](../crates/jaxe-gpu/src/native_trials.rs) |
 | `JAXE_NATIVE_COMMAND_GROUP` | [commands.rs](../apps/jaxe/src/native_render/commands.rs), [tests.rs](../apps/jaxe/src/native_render/commands/tests.rs) |
 | `JAXE_NATIVE_DRAWS` | [coverage_tests.rs](../apps/jaxe/src/native_render/coverage_tests.rs), [native_trials.rs](../crates/jaxe-gpu/src/native_trials.rs) |
 | `JAXE_NATIVE_DYNAMIC` | [main.rs](../apps/jaxe/src/main.rs), [native_trials.rs](../crates/jaxe-gpu/src/native_trials.rs), [jaxe.ps1](../release/jaxe.ps1) |

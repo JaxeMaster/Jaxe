@@ -244,6 +244,15 @@ fn command_install_failure_never_changes_the_view_return_target() {
 }
 
 #[test]
+fn automatic_commands_require_both_integrations_and_matching_entries() {
+    assert_eq!(preflight(true, true, || true).unwrap(), Some(Group::All));
+    assert_eq!(preflight(true, false, || unreachable!()).unwrap(), None);
+    assert_eq!(preflight(true, true, || false).unwrap(), None);
+    assert!(preflight(false, false, || unreachable!()).is_err());
+    assert!(preflight(false, true, || false).is_err());
+}
+
+#[test]
 fn command_table_rejects_each_mismatch_before_installation() {
     use std::collections::BTreeSet;
     assert!(!valid(0xa943ac7, |_, _| true));
@@ -507,11 +516,15 @@ fn native_command_barriers_reach_d3d12_worker_and_drain() {
     // Run in its own process. Exercise Play's actual defaults before the
     // worker freezes its options, including explicit command opt-outs.
     let requested = std::env::var("JAXE_NATIVE_COMMANDS").ok();
-    let full = std::env::var("JAXE_NATIVE_RENDER").is_ok_and(|v| v.trim() == "full");
+    let render = std::env::var("JAXE_NATIVE_RENDER").ok();
+    let full = render.as_deref().is_none_or(|v| v.trim() == "full");
     let cli = crate::Cli::try_parse_from(["jaxe", "run", "fixture", "--execute"]).unwrap();
     crate::launch_defaults(&cli.command);
     let (allocator, list) = coverage_tests::lists();
-    let enabled = requested.as_deref().map_or(full, |v| v.trim() == "1");
+    let expected = requested.as_deref().or(full.then_some("auto"));
+    assert_eq!(std::env::var("JAXE_NATIVE_COMMANDS").ok().as_deref(), expected);
+    let automatic = expected.is_some_and(|v| v.trim() == "auto");
+    let enabled = automatic || expected.is_some_and(|v| v.trim() == "1");
     assert_eq!(native::commands_requested(), enabled);
     let mut storage = vec![0u64; 0x48000 / 8];
     let ctx = region(&mut storage);
@@ -519,7 +532,7 @@ fn native_command_barriers_reach_d3d12_worker_and_drain() {
     let mut routes = [0; 32];
     let mut release_target = 0;
     if enabled {
-        let group = Group::requested().unwrap();
+        let group = preflight(automatic, true, || true).unwrap().unwrap();
         group.apply(
             |site, _, _, handler| {
                 routes[site as usize] = handler;
@@ -529,7 +542,11 @@ fn native_command_barriers_reach_d3d12_worker_and_drain() {
         ).unwrap();
         INSTALLED.set(group).unwrap();
     }
-    let choice = std::env::var("JAXE_NATIVE_COMMAND_GROUP").unwrap_or_else(|_| "all".into());
+    let choice = if automatic {
+        "all".into()
+    } else {
+        std::env::var("JAXE_NATIVE_COMMAND_GROUP").unwrap_or_else(|_| "all".into())
+    };
     let copies = enabled && matches!(choice.as_str(), "all" | "transfers" | "copies");
     let publication = enabled && matches!(choice.as_str(), "all" | "transfers" | "publication");
     let work = enabled && matches!(choice.as_str(), "all" | "work");

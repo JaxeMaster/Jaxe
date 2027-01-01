@@ -556,7 +556,11 @@ fn fits(size: usize) -> bool {
             .all(|(at, code)| *at < size && code.len() <= size - *at)
 }
 
-pub(super) const FULL: &str = "full";
+const FULL: &str = "full";
+
+pub(super) fn full_by_default(value: Option<&OsStr>) -> bool {
+    value.is_none_or(|v| v.to_str().is_some_and(|s| s.trim() == FULL))
+}
 
 fn mode(value: Option<&OsStr>) -> Option<Mode> {
     let Some(value) = value else {
@@ -767,8 +771,14 @@ mod tests {
     }
 
     #[test]
-    fn native_render_full_uses_ordered_workers_and_callbacks() {
-        assert_eq!(mode(Some(OsStr::new(" full "))), Some(Mode::WorkerCallbacks));
+    fn default_and_full_enable_commands_without_overriding_explicit_legacy_modes() {
+        for value in [None, Some(OsStr::new(" full "))] {
+            assert!(full_by_default(value));
+            assert_eq!(mode(value), Some(Mode::WorkerCallbacks));
+        }
+        for value in ["workers-callbacks", "workers", "1", "0", "off", "", "invalid"] {
+            assert!(!full_by_default(Some(OsStr::new(value))));
+        }
     }
 
     #[test]
