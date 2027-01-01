@@ -542,19 +542,20 @@ void main(uint3 gid : SV_GroupID, uint3 gtid : SV_GroupThreadID)
     float invBnW   = 1.0f / (1.0f + wR + wL + wD + wU);
     float3 bnAvg   = (bnC + wR * bnR + wL * bnL + wD * bnD + wU * bnU) * invBnW;
     float bnLenAvg = (length(bnC) + wR * length(bnR) + wL * length(bnL) + wD * length(bnD) + wU * length(bnU)) * invBnW;
-    float3 bentVec = normalize(bnAvg) * bnLenAvg;
-    float  bentLen = length(bentVec);
+    // The average length is the visibility. The directions can cancel even
+    // when the individual samples have nonzero length.
+    float bentLen = saturate(bnLenAvg);
 
     float4 cbMain224 = asfloat(cbMain.Load4(min(cbMainBase + 224u, RAW_MAX_OFFSET)));
     float3 shDir   = N;
     float  aoFinal = bentLen;
-    float  coneCos = -1.0f;
+    float  coneCos = 0.0f; // Open hemisphere, continuous with aoBlend == 1.
     if (bentLen < 1.0f)
     {
         float camScale = asfloat(cbCam.Load(min(cbCamBase + 84u, RAW_MAX_OFFSET))); // +80 .y
         float distT    = saturate(0.0500000007f * camScale * cam68.y * invLinearZ);
         float pExp     = lerp(cbMain224.x, select(isFoliage, cbMain224.y, bentPowDefault), distT);
-        aoFinal        = exp2(pExp * log2(bentLen));
+        aoFinal        = bentLen > 0.0f ? exp2(pExp * log2(bentLen)) : 0.0f;
 
         float aoWeight = asfloat(cbMain.Load(min(cbMainBase + 220u, RAW_MAX_OFFSET))); // +208 .w
         if (hasTrans)
@@ -564,10 +565,12 @@ void main(uint3 gid : SV_GroupID, uint3 gtid : SV_GroupThreadID)
         }
         float aoBlend = mad(aoWeight, aoFinal - 1.0f, 1.0f);
         coneCos       = saturate(1.0f - aoBlend);
-        if (aoBlend > 0.0f)
+        if (aoBlend > 0.0f && aoFinal > 0.0f && dot(bnAvg, bnAvg) > 0.0f)
         {
-            float3 bentUnit = bentVec / aoFinal;
-            shDir = normalize(lerp(bentUnit, N, aoBlend));
+            // Scale both terms before normalization to avoid dividing by a tiny AO.
+            float3 blended = lerp(normalize(bnAvg) * bentLen, N * aoFinal, aoBlend);
+            if (dot(blended, blended) > 0.0f)
+                shDir = normalize(blended);
         }
     }
 
@@ -860,7 +863,7 @@ void main(uint3 gid : SV_GroupID, uint3 gtid : SV_GroupThreadID)
                     ? asfloat(cbMain.Load2(min(cbMainBase + 240u, RAW_MAX_OFFSET)))
                     : cbMain224.zw;
                 float aoExp   = max(specAo.x, specAo.y * (th * th));
-                float aoScale = exp2(log2(saturate(bentDotN)) * aoExp);
+                float aoScale = aoExp == 0.0f ? 1.0f : exp2(log2(bentDotN) * aoExp);
                 outSpec1Tex[pix] = float4(specRGB * aoScale, 0.0f);
             }
             else

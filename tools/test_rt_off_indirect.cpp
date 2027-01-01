@@ -1,6 +1,7 @@
 // Run both real FinalGather kernels against controlled inputs. Requires D3D12
 // SM 6.6 and Wave32. Pass the original fast-cs file and its matched companion.
 // Optionally pass the matching rt-off-world variant as a third file.
+// For the standalone fast-cs contract, pass fast.dxil --fast.
 // For a gather optimization, pass base.dxil variant.dxil --same instead.
 // cl /nologo /std:c++17 /EHsc tools/test_rt_off_indirect.cpp d3d12.lib dxgi.lib
 #include <array>
@@ -34,9 +35,10 @@ void check(HRESULT hr) {
 }
 enum Case { Missing, InvalidDepth, Empty, Bright, NoSky, BlackSky, Shaded, Distant,
     HalfExposure, SkyPixel, HotSky, Packed, DisabledSpec, Shifted, Indoor, JustBelow, JustAbove, Closed,
-    Directional, DirectionalBelow, InvalidSky, IndoorWall, NoLayersOdd, Count };
+    Directional, DirectionalBelow, InvalidSky, IndoorWall, NoLayersOdd, OccludedWhite, PartialWhite, Count };
 int main(int argc, char **argv) {
     if (argc != 3 && argc != 4) return 2;
+    const bool fast = argc == 3 && !strcmp(argv[2], "--fast");
     const bool same = argc == 4 && !strcmp(argv[3], "--same");
     ComPtr<IDXGIFactory6> dxgi;
     check(CreateDXGIFactory1(IID_PPV_ARGS(&dxgi)));
@@ -82,7 +84,7 @@ int main(int argc, char **argv) {
     U serial = 0;
     Samples out[3][Count]{};
     std::vector<Plane> baseline(same ? Count * 6 : 0);
-    for (U version = 0; version < (same ? 2u : U(argc - 1)); ++version) {
+    for (U version = 0; version < (fast ? 1u : same ? 2u : U(argc - 1)); ++version) {
         std::ifstream stream(argv[version + 1], std::ios::binary);
         std::vector<char> code((std::istreambuf_iterator<char>(stream)), {});
         if (code.empty()) return 2;
@@ -179,7 +181,8 @@ int main(int argc, char **argv) {
             gi[1860/4] = f(c == NoSky ? 0.f : 1.f);
             gi[1868/4] = gi[1952/4] = f(1);
             env[1276/4] = env[1280/4] = env[1284/4] = env[1756/4] = f(1);
-            bool lit = c == Bright || c == JustBelow || c == JustAbove;
+            bool lit = c == Bright || c == JustBelow || c == JustAbove || c == OccludedWhite || c == PartialWhite;
+            if (c == OccludedWhite || c == PartialWhite) main[220/4] = f(1);
             if (lit) {
                 sh[0] = 0x3c003c00; sh[1] = 0x3c00;
             }
@@ -225,7 +228,8 @@ int main(int argc, char **argv) {
             texture(0, 2944, {sky, sky * (2.f/3), sky / 3});
             // Exact unit length, rounding just below and quantization just above.
             texture(0, 3200, {c == JustAbove ? .51f : .5f, .5f,
-                c == Closed ? .5f : c == Shaded ? .55f : (c == JustBelow || c == DirectionalBelow) ? .9999f : 1.f});
+                (c == Closed || c == OccludedWhite) ? .5f : c == PartialWhite ? .75f :
+                c == Shaded ? .55f : (c == JustBelow || c == DirectionalBelow) ? .9999f : 1.f});
             texture(0, 2528, {1, .5f, .25f});
             texture(0, 1856, {0, word(1)});
             for (U i : {1664, 1792, 2240, 2496, 3008, 3040, 3424, 3616}) texture(0, i, {});
@@ -283,6 +287,21 @@ int main(int argc, char **argv) {
     auto expect = [&](bool ok, const char *why) {
         if (!ok) { fprintf(stderr, "FAILED %s\n", why); ++failures; }
     };
+    if (fast) {
+        float white = a[JustBelow][3].r;
+        expect(std::abs(white - .282095f) < .00001f, "near-open white probe");
+        for (U i : {Bright, JustAbove})
+            expect(std::abs(a[i][3].r - white) < .00001f, "open white probe");
+        expect(a[DirectionalBelow][3].r > .05f &&
+            std::abs(a[Directional][3].r - a[DirectionalBelow][3].r) < .00001f, "open directional probe");
+        auto closed = a[Closed][3];
+        expect(closed.r == 0 && closed.g == 0 && closed.b == 0, "finite zero visibility");
+        expect(a[OccludedWhite][3].r == 0, "closed white probe");
+        expect(std::abs(a[PartialWhite][3].r - .75f * white) < .00001f, "partial visibility");
+        expect(a[Bright][1].r > 0 && a[Bright][2].r > 0, "valid reflections");
+        printf("%d failures\n", failures);
+        return failures != 0;
+    }
     if (same) {
         expect(a[Bright][2].r > 0 && a[JustBelow][2].r > 0, "reflection sample exercised");
         expect(a[JustBelow][2].r < a[Bright][2].r, "fractional LOD sampled second mip");
