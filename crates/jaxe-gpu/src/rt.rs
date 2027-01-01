@@ -5519,17 +5519,25 @@ fn hazard_seen(h: Hazard) {
 /// share that [`hazard`] does not see). Costs GPU time where the title builds many structures in
 /// a call.
 fn build_barriers() -> bool {
-    static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| {
-        let on =
-            std::env::var("JAXE_RT_BUILD_BARRIERS").is_ok_and(|v| !matches!(v.trim(), "" | "0"));
+    static ON: OnceLock<Option<bool>> = OnceLock::new();
+    ON.get_or_init(|| {
+        let value = std::env::var("JAXE_RT_BUILD_BARRIERS").ok()?;
+        let on = !matches!(value.trim(), "" | "0");
         if on {
             tracing::info!(
                 "JAXE_RT_BUILD_BARRIERS: a barrier between every two structure builds of a call"
             );
         }
-        on
-    })
+        Some(on)
+    }).unwrap_or_else(crate::host::intel::serial_rt)
+}
+
+#[test]
+#[ignore = "isolated non-Intel D3D12 process without a build barrier override"]
+fn intel_automatic_rt_order_can_be_selected_after_early_statistics() {
+    assert!(!build_barriers());
+    crate::host::intel::simulate(0xe20b, false, true, true);
+    assert!(build_barriers());
 }
 
 /// The barriers put between builds of one call, by [`Hazard`], since the start.

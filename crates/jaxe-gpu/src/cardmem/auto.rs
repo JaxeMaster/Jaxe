@@ -27,6 +27,15 @@ pub(super) fn profile(bytes: u64, discrete: bool) -> u8 {
     (bytes.saturating_add(256 * MIB) >> 30).clamp(1, u64::from(u8::MAX)) as u8
 }
 
+pub(crate) fn requested() -> bool {
+    !std::env::var("JAXE_MEMORY_AUTO").is_ok_and(|v| {
+        matches!(
+            v.trim().to_ascii_lowercase().as_str(),
+            "0" | "off" | "false"
+        )
+    })
+}
+
 pub(crate) fn init(bytes: u64, discrete: bool) {
     // Explicit smoke tests change only the policy, never hardware features.
     let policy_bytes = std::env::var("JAXE_TEST_VRAM_GB")
@@ -34,16 +43,7 @@ pub(crate) fn init(bytes: u64, discrete: bool) {
         .and_then(|v| v.trim().parse::<u8>().ok())
         .filter(|&n| n != 0)
         .map_or(bytes, |n| u64::from(n) << 30);
-    let size = if std::env::var("JAXE_MEMORY_AUTO").is_ok_and(|v| {
-        matches!(
-            v.trim().to_ascii_lowercase().as_str(),
-            "0" | "off" | "false"
-        )
-    }) {
-        0
-    } else {
-        profile(policy_bytes, discrete)
-    };
+    let size = if requested() { profile(policy_bytes, discrete) } else { 0 };
     SIZE.store(size, Relaxed);
     tracing::info!(
         size, bytes, policy_bytes, discrete, adaptive = enabled(),

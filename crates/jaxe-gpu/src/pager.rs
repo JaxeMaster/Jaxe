@@ -310,9 +310,13 @@ fn lower_budget() {
     // SAFETY: the title's pool budget, eight bytes in its mapped image.
     let own = unsafe { (t.budget as *const u64).read_volatile() };
     let mut asked = ASKED.load(Relaxed) & !0xFFFF;
-    let physical = crate::cardmem::auto::pool_capacity(
-        crate::host::host().map_or(0, |h| h.adapter_memory()),
-    );
+    let host = crate::host::host();
+    let shared = crate::host::intel::shared_memory();
+    // A UMA carve-out is neither a physical VRAM cap nor a VRAM profile.
+    // Zero lets the existing worker adjust categories on the live budget.
+    let physical = if shared { 0 } else {
+        crate::cardmem::auto::pool_capacity(host.map_or(0, |h| h.adapter_memory()))
+    };
     // Preserve native detail on roomy cards until pressure actually occurs.
     // The worker still uses the console floor when shrinking and recovering.
     if asked == 0 && auto::on() && own != 0 {
@@ -325,7 +329,15 @@ fn lower_budget() {
             auto::floor(native)
         };
         let process = crate::cardmem::figures().map_or(0, |f| f.budget);
-        let cap = if crate::legacy_gpu::stream() && std::env::var_os("JAXE_STREAM_FLOOR_MB").is_none() {
+        let cap = if shared {
+            let Some(cap) = shared_cap(process) else {
+                tracing::warn!("Intel UMA has no usable DXGI budget, leaving the title pool unchanged");
+                return;
+            };
+            tracing::info!(budget_mb = process >> 20, cap_mb = cap >> 20,
+                "Intel UMA streaming category limit");
+            cap
+        } else if crate::legacy_gpu::stream() && std::env::var_os("JAXE_STREAM_FLOOR_MB").is_none() {
             legacy_start_cap(physical, process)
         } else {
             small_card_cap(physical, process)
@@ -335,7 +347,7 @@ fn lower_budget() {
                 card_mb = physical >> 20,
                 from_mb = asked >> 20,
                 to_mb = cap >> 20,
-                "streamed memory: applying the small-card starting limit"
+                "streamed memory: applying the starting limit"
             );
             asked = cap;
         }
@@ -410,7 +422,7 @@ fn keep_total() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| {
         let on = std::env::var("JAXE_STREAM_KEEP_TOTAL").map_or_else(
-            |_| crate::legacy_gpu::stream() && auto::on(),
+            |_| (crate::legacy_gpu::stream() || crate::host::intel::shared_memory()) && auto::on(),
             |v| matches!(v.trim(), "1" | "on" | "true"),
         );
         if on {
@@ -456,6 +468,34 @@ fn legacy_streaming_reserves_mesh_room_and_allows_recovery() {
     }
     assert_eq!(legacy_start_cap(8 << 30, 3 << 30), 1536 << 20);
     assert_eq!(legacy_start_cap(16 << 30, 0), u64::MAX);
+}
+
+// Use the process budget even on UMA devices advertising just 128 MiB of
+// dedicated memory. A missing measurement must never shrink the pool to zero.
+fn shared_cap(process: u64) -> Option<u64> {
+    let aligned = (process / 3) & !0xFFFF;
+    (aligned != 0).then_some(aligned)
+}
+
+// A GPU allocation on UMA also consumes system memory. Keep room for the
+// rest of the process and let pending uploads and FG consume their usual reserve.
+fn shared_target(target: u64, used: u64, headroom: Option<(u64, u64)>) -> u64 {
+    let Some((ram, commit)) = headroom else { return target.min(used) };
+    target.min(used.saturating_add(ram.min(commit)).saturating_sub(1 << 30))
+}
+
+#[test]
+fn intel_uma_uses_process_budget_and_checks_ram_and_commit_separately() {
+    let gib = 1u64 << 30;
+    assert_eq!(small_card_cap(128 << 20, 6 * gib), (128 << 20) / 3 & !0xffff);
+    assert_eq!(shared_cap(6 * gib), Some(2 * gib));
+    assert_eq!(shared_cap(0), None);
+    assert_eq!(shared_cap(65535), None);
+    assert_eq!(shared_target(6 * gib, 2 * gib, None), 2 * gib);
+    for free in [(gib, 8 * gib), (8 * gib, gib)] {
+        assert_eq!(shared_target(6 * gib, 2 * gib, Some(free)), 2 * gib);
+    }
+    assert_eq!(shared_target(6 * gib, 2 * gib, Some((8 * gib, 9 * gib))), 6 * gib);
 }
 
 fn is_small_card(physical: u64) -> bool {
@@ -626,7 +666,9 @@ mod auto {
 
     pub(super) fn on() -> bool {
         ASKED.load(Relaxed) == 0 && std::env::var("JAXE_STREAM_AUTO")
-            .map_or_else(|_| crate::cardmem::auto::enabled(), |v| matches!(v.trim(), "1" | "on"))
+            .map_or_else(|_| crate::cardmem::auto::enabled()
+                || (crate::host::intel::shared_memory() && crate::cardmem::auto::requested()),
+                |v| matches!(v.trim(), "1" | "on"))
     }
 
     /// The normal floor: `JAXE_STREAM_FLOOR_MB` (the launcher's: 3600 for Series X, where 2000 left ground
@@ -635,7 +677,7 @@ mod auto {
         std::env::var("JAXE_STREAM_FLOOR_MB")
             .ok()
             .and_then(|v| v.trim().parse::<u64>().ok())
-            .or_else(|| crate::cardmem::auto::enabled().then(|| match crate::console::current() {
+            .or_else(|| (crate::cardmem::auto::enabled() || crate::host::intel::shared_memory()).then(|| match crate::console::current() {
                 crate::console::Console::SeriesS => 2000,
                 crate::console::Console::SeriesX => 3600,
             }))
@@ -750,11 +792,20 @@ mod auto {
                     continue;
                 };
                 let now = LOWERED.load(Relaxed);
-                let target = if crate::cardmem::auto::enabled() {
+                let shared = crate::host::intel::shared_memory();
+                let target = if shared {
+                    shared_target(f.target(), f.used, crate::host::memory_headroom())
+                        .saturating_sub(crate::cardmem::auto::fg_reserve())
+                } else if crate::cardmem::auto::enabled() {
                     f.target().saturating_sub(crate::cardmem::auto::fg_reserve())
                 } else {
                     f.target()
                 };
+                // Recheck the live UMA budget before any growth. A vanished
+                // budget freezes the worker, including its consecutive-growth count.
+                let ceiling = if shared {
+                    ceiling.min(shared_cap(f.budget).unwrap_or(now)).max(floor)
+                } else { ceiling };
                 let candidate = if target == 0 || in_pause() {
                     pressure = Pressure::default();
                     now
@@ -796,7 +847,7 @@ mod auto {
                     from_mb = now >> 20,
                     to_mb = to >> 20,
                     card_used_mb = f.used >> 20,
-                    card_target_mb = f.target() >> 20,
+                    card_target_mb = target >> 20,
                     "streamed memory: pool budget moved with the card's memory (JAXE_STREAM_AUTO)"
                 );
             }
@@ -2396,6 +2447,30 @@ mod tests {
         unarm_lend();
         crate::cardmem::set_room(Some(4096 * MIB));
         serial
+    }
+
+    #[test]
+    #[ignore = "isolated non-Intel D3D12 host with 6 GiB or more available and no stream overrides"]
+    fn intel_shared_pool_scales_world_keeps_ui_and_respects_manual_budget() {
+        let own = 3977 * MIB;
+        let _serial = title_of_statics(1024 * MIB, own);
+        T_CATEGORIES[0].store(1029 * MIB, Relaxed);
+        T_CATEGORIES[5].store(16 * MIB, Relaxed);
+        crate::host::intel::simulate(0x64a0, true, true, true);
+        crate::cardmem::auto::init(128 * MIB, false);
+        crate::cardmem::ask(Some(6144 * MIB));
+        assert!(!crate::cardmem::auto::enabled());
+        ASKED.store(1400 * MIB, Relaxed);
+        assert!(!auto::on());
+        ASKED.store(0, Relaxed);
+        assert!(auto::on());
+        assert_eq!(crate::cardmem::figures().unwrap().budget, 6144 * MIB);
+        lower_budget();
+        let start = auto::floor(own).min(2048 * MIB);
+        assert_eq!(LOWERED.load(Relaxed), start);
+        assert_eq!(T_BUDGET.load(Relaxed), own);
+        assert_eq!(T_CATEGORIES[0].load(Relaxed), scaled(1029 * MIB, start, own));
+        assert_eq!(T_CATEGORIES[5].load(Relaxed), 16 * MIB);
     }
 
     #[test]

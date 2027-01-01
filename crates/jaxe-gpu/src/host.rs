@@ -1538,6 +1538,10 @@ pub(crate) fn long_ago(moment: u64, ms: u64, frames: u64) -> bool {
 }
 
 pub(crate) fn discrete_device(device: &ID3D12Device) -> bool {
+    unified_memory(device) == Some(false)
+}
+
+fn unified_memory(device: &ID3D12Device) -> Option<bool> {
     let mut arch = D3D12_FEATURE_DATA_ARCHITECTURE1::default();
     // SAFETY: node zero, with the corresponding feature structure and its exact size.
     unsafe {
@@ -1546,7 +1550,7 @@ pub(crate) fn discrete_device(device: &ID3D12Device) -> bool {
             (&raw mut arch).cast(),
             size_of_val(&arch) as u32,
         )
-    }.is_ok() && !arch.UMA.as_bool()
+    }.ok().map(|_| arch.UMA.as_bool())
 }
 
 #[test]
@@ -3461,14 +3465,16 @@ fn create() -> windows::core::Result<Host> {
         }
         #[cfg(feature = "aftermath")]
         crate::aftermath::initialize(&device);
-        // The runtime's background work (the driver compiling shaders again
-        // on the "D3D Background Thread"s, for minutes after pipelines were
-        // made or loaded) is left as it is: while those threads ran, the
-        // same shot took 1,000-1,200 ms a frame, and 830-950 ms from the
-        // moment they stopped (one run), but whether
-        // the card is slower with the shaders it then keeps is not known.
-        // `JAXE_D3D12_BACKGROUND=0` turns that work off (A/B switch).
-        if std::env::var("JAXE_D3D12_BACKGROUND").is_ok_and(|v| v.trim() == "0") {
+        let adapter = CreateDXGIFactory2::<IDXGIFactory4>(DXGI_CREATE_FACTORY_FLAGS(0))
+            .and_then(|factory| factory.EnumAdapterByLuid::<IDXGIAdapter3>(device.GetAdapterLuid()))
+            .ok();
+        let desc = adapter.as_ref().and_then(|a| a.GetDesc1().ok());
+        let uma = unified_memory(&device);
+        if !legacy && compat.is_none() && let Some(d) = &desc && d.VendorId == 0x8086 {
+            intel::init(&device, d, uma);
+        }
+        // Keep explicit background work settings on every device.
+        if intel::background_off(std::env::var("JAXE_D3D12_BACKGROUND").ok().as_deref()) {
             let done = device.cast::<ID3D12Device6>().and_then(|d6| {
                 d6.SetBackgroundProcessingMode(
                     D3D12_BACKGROUND_PROCESSING_MODE_DISABLE_BACKGROUND_WORK,
@@ -3477,7 +3483,7 @@ fn create() -> windows::core::Result<Host> {
                     None,
                 )
             });
-            tracing::info!(ok = done.is_ok(), "host device: driver background work off (JAXE_D3D12_BACKGROUND=0)");
+            tracing::info!(ok = done.is_ok(), "host device: driver background work off");
         }
         // `JAXE_D3D_BG_IDLE=1` keeps that work, at idle priority.
         crate::bgidle::start();
@@ -3563,15 +3569,9 @@ fn create() -> windows::core::Result<Host> {
         let tiles_fence: ID3D12Fence = device.CreateFence(0, D3D12_FENCE_FLAG_NONE)?;
         let event = CreateEventW(None, false, false, None)?;
         let rtv_size = device.GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_RTV);
-        let adapter = CreateDXGIFactory2::<IDXGIFactory4>(DXGI_CREATE_FACTORY_FLAGS(0))
-            .and_then(|factory| factory.EnumAdapterByLuid::<IDXGIAdapter3>(device.GetAdapterLuid()))
-            .ok();
         // AMD (VendorId 0x1002): the AMD-only translation workarounds (BVH builder
         // atomic UAV fences, `jaxe_shader::emit::bvh_fences_enabled`); NVIDIA unaffected.
-        let is_amd = adapter
-            .as_ref()
-            .and_then(|a| a.GetDesc1().ok())
-            .is_some_and(|d| d.VendorId == 0x1002);
+        let is_amd = desc.as_ref().is_some_and(|d| d.VendorId == 0x1002);
         jaxe_shader::emit::set_host_amd(is_amd);
         let sun_tile_pack = is_amd
             && !matches!(
@@ -3636,7 +3636,6 @@ fn create() -> windows::core::Result<Host> {
                 || options[1] == 0
         };
         jaxe_shader::emit::set_host_rdna2(rdna2);
-        let desc = adapter.as_ref().and_then(|a| a.GetDesc1().ok());
         let (vendor, device_id) = desc.as_ref().map_or((0, 0), |d| (d.VendorId, d.DeviceId));
         let trials = jaxe_shader::emit::rdna4::configure(vendor, device_id, on_wine());
         if trials != 0 {
@@ -3645,7 +3644,7 @@ fn create() -> windows::core::Result<Host> {
         crate::rt::adapter(vendor, device_id);
         crate::shader_replace::set_ray_binning_adapter(vendor, device_id);
         let bytes = desc.as_ref().map_or(0, |d| d.DedicatedVideoMemory as u64);
-        let discrete = discrete_device(&device);
+        let discrete = uma == Some(false);
         crate::cardmem::auto::init(bytes, discrete);
         let rx_name = desc.map(|d| String::from_utf16_lossy(&d.Description)).unwrap_or_default();
         let nv4 = crate::legacy_gpu::mode() == crate::legacy_gpu::Mode::Experimental
@@ -3894,6 +3893,7 @@ fn polaris_smoke_requires_an_explicit_drive_and_respects_opt_out() {
     assert!(!force_polaris_drive(Some("1"), Some("1"), Some("off")));
 }
 
+pub(crate) mod intel;
 mod rdna1;
 #[cfg(test)]
 pub(crate) use rdna1::simulate as simulate_legacy_gpu;
