@@ -2567,15 +2567,16 @@ impl RadioCar {
                     *self = Self::default();
                     return Silent;
                 }
-                if car.is_some() || self.lost_at.is_some() {
+                if car.is_some() {
+                    // The station disappears about 700 ms before the seat clears.
+                    // Keep the existing stream through this part of the animation.
+                    // A sustained radio-off in the same seat still stops it.
                     let lost = *self.lost_at.get_or_insert(now);
-                    if now.duration_since(lost) > std::time::Duration::from_secs(3) {
-                        *self = Self::default();
-                        return Silent;
+                    if now.duration_since(lost) < std::time::Duration::from_millis(1200) {
+                        return Cabin;
                     }
-                    if car.is_some() {
-                        return Silent;
-                    }
+                    *self = Self::default();
+                    return Silent;
                 }
                 self.lost_at = None;
                 // Don't assume that the vehicle pool uses the ped pool's
@@ -3378,7 +3379,9 @@ mod tests {
             let later = now + Duration::from_secs(1);
             let mut radio = RadioCar::default();
             assert!(matches!(radio.location(base, Local, now), Cabin));
-            assert!(matches!(radio.location(base, NoStation, now), Silent));
+            for ms in [0, 488, 689, 729] {
+                assert!(matches!(radio.location(base, NoStation, now + Duration::from_millis(ms)), Cabin));
+            }
             write_u32(&mut comp47_pool, c47_off + 0x10, 0);
             write_u32(&mut ped_storage, ped_idx * 0x100 + 0x70, 30f32.to_bits());
             write_u32(&mut ped_storage, ped_idx * 0x100 + 0x40, 1f32.to_bits());
@@ -3397,8 +3400,8 @@ mod tests {
             assert!(matches!(radio.location(base, Stock, later), Silent));
             assert!(radio.last.is_none());
             assert!(matches!(radio.location(base, Local, later), Cabin));
-            assert!(matches!(radio.location(base, NoStation, later), Silent));
-            assert!(matches!(radio.location(base, NoStation, later + Duration::from_secs(4)), Silent));
+            assert!(matches!(radio.location(base, NoStation, later), Cabin));
+            assert!(matches!(radio.location(base, NoStation, later + Duration::from_millis(1200)), Silent));
             assert!(radio.last.is_none());
 
             // 2b. Wire `CVehicleModelInfo`: ground/water/rail types keep `Driver`; Plane(1)/Heli(5)/Blimp(6) -> `AircraftPilot`.

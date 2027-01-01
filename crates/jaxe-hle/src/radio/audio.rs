@@ -207,23 +207,29 @@ impl Song {
 struct Exterior {
     filtered: f32,
     pan: f32,
+    cabin_gain: f32,
+    transition: f32,
 }
 
 impl Exterior {
-    fn process(&mut self, pcm: &mut [f32], rate: u32, pan: f32) {
+    fn process(&mut self, pcm: &mut [f32], rate: u32, pan: f32, gain: f32) {
         let low_pass = 1. - (-std::f32::consts::TAU * 2800. / rate as f32).exp();
         let follow = 1. - (-100. / rate as f32).exp();
         for pair in pcm.chunks_exact_mut(2) {
             let mono = (pair[0] + pair[1]) * 0.5;
             self.filtered += low_pass * (mono - self.filtered);
             self.pan += follow * (pan - self.pan);
-            pair[0] = self.filtered * (1. - 0.8 * self.pan.max(0.));
-            pair[1] = self.filtered * (1. + 0.8 * self.pan.min(0.));
+            let wet = gain * (1. - self.transition) * self.filtered;
+            let dry = self.cabin_gain * self.transition;
+            pair[0] = pair[0] * dry + wet * (1. - 0.8 * self.pan.max(0.));
+            pair[1] = pair[1] * dry + wet * (1. + 0.8 * self.pan.min(0.));
+            self.transition = (self.transition - 1. / (0.05 * rate as f32)).max(0.);
         }
     }
 }
 
 struct Output {
+    caption: wheel::Caption,
     exterior: Exterior,
     client: IAudioClient,
     render: IAudioRenderClient,
@@ -270,6 +276,7 @@ impl Output {
             let render = client.GetService()?;
             let size = client.GetBufferSize()?;
             Ok(Self {
+                caption: wheel::Caption::default(),
                 exterior: Exterior::default(),
                 client,
                 render,
@@ -295,15 +302,20 @@ impl Output {
             if free == 0 {
                 return Ok(true);
             }
-            let count = song.fill(&mut self.buffer[..free as usize * 2], gain);
+            let input_gain = if outside.is_some() { 1. } else { gain };
+            let count = song.fill(&mut self.buffer[..free as usize * 2], input_gain);
             if count == 0 {
                 return Ok(queued != 0);
             }
             if let Some(pan) = outside {
                 self.exterior
-                    .process(&mut self.buffer[..count * 2], song.rate, pan);
+                    .process(&mut self.buffer[..count * 2], song.rate, pan, gain);
             } else {
-                self.exterior = Exterior::default();
+                self.exterior = Exterior {
+                    cabin_gain: gain,
+                    transition: 1.,
+                    ..Default::default()
+                };
             }
             let out = self.render.GetBuffer(count as u32)?;
             std::ptr::copy_nonoverlapping(self.buffer.as_ptr().cast::<u8>(), out, count * 8);
@@ -312,7 +324,7 @@ impl Output {
                 self.client.Start()?;
                 tracing::info!(rate = song.rate, "local radio: audio started");
                 self.started = true;
-                wheel::now_playing(Some((&song.artist, &song.title)));
+                self.caption.start(&song.artist, &song.title);
             }
             Ok(true)
         }
@@ -521,6 +533,7 @@ fn play(tracks: &[PathBuf], mut gain: u8) {
         }
         if let Some(stream) = &mut player.output {
             let pan = (level != CABIN).then(|| (lease.signal >> 8) as i8 as f32 / 127.);
+            stream.caption.update(now, level == CABIN, &song.artist, &song.title);
             match stream.pump(song, amplitude, pan) {
                 Ok(true) => {}
                 Ok(false) => {
@@ -633,11 +646,28 @@ mod tests {
     }
 
     #[test]
+    fn exit_crossfades_across_packets_without_muting_or_restarting() {
+        let mut outside = Exterior {
+            cabin_gain: 1.,
+            transition: 1.,
+            ..Default::default()
+        };
+        let mut frames = [0.5; 9600];
+        for packet in frames.chunks_mut(256) {
+            outside.process(packet, 48000, 0., 0.5);
+        }
+        assert_eq!(frames[0], 0.5);
+        assert!(frames.iter().all(|&sample| sample > 0.24));
+        assert!((frames[9599] - 0.25).abs() < 0.001);
+        assert!(frames.windows(2).all(|p| (p[1] - p[0]).abs() < 0.001));
+    }
+
+    #[test]
     fn walking_around_the_car_moves_the_audible_source_between_channels() {
         let mut outside = Exterior::default();
         for pan in [1., -1., 0.] {
             let mut pcm = [0.5; 9600];
-            outside.process(&mut pcm, 48000, pan);
+            outside.process(&mut pcm, 48000, pan, 1.);
             let [left, right] = [pcm[9598], pcm[9599]];
             if pan > 0. {
                 assert!(right > 0.49 && left < 0.11);
@@ -651,7 +681,7 @@ mod tests {
         for (i, pair) in highs.chunks_exact_mut(2).enumerate() {
             pair.fill(if i % 2 == 0 { 0.5 } else { -0.5 });
         }
-        outside.process(&mut highs, 48000, 0.);
+        outside.process(&mut highs, 48000, 0., 1.);
         assert!(highs[9599].abs() < 0.1);
     }
 

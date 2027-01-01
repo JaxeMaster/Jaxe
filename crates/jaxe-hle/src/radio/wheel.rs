@@ -6,6 +6,7 @@ use crate::mousehook::RadioTuning;
 use jaxe_game::hooks::Radio;
 use std::collections::HashMap;
 use std::ffi::CString;
+use std::time::{Duration, Instant};
 use std::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock};
 
@@ -69,7 +70,10 @@ impl Titles {
             return 0;
         }
         let key = FIRST_LINE + self.lines.len() as u32;
-        self.lines.push((bytes.as_ptr() as usize, OnceLock::new()));
+        // Keep a unique key so the wheel refreshes on skip. Reserve the
+        // line when its font would replace the glyphs with question marks.
+        let ptr = if needs_fallback(value) { c" ".as_ptr() } else { bytes.as_ptr() };
+        self.lines.push((ptr as usize, OnceLock::new()));
         self.keys.insert(bytes, key);
         key
     }
@@ -88,14 +92,65 @@ impl Titles {
     }
 }
 
-pub(super) fn now_playing(track: Option<(&str, &str)>) {
+fn needs_fallback(text: &str) -> bool {
+    text.chars().any(|c| jaxe_core::i18n::char_width(c) == 2 || matches!(c, '\u{ff61}'..='\u{ff9f}'))
+}
+
+// Only the audio worker owns this. Wheel queries publish an atomic request,
+// never a font operation or a pointer to a title entity.
+#[derive(Default)]
+pub(super) struct Caption {
+    keys: u64,
+    seen: Option<Instant>,
+    visible: Option<jaxe_gpu::overlay::radio::Caption>,
+}
+
+impl Caption {
+    pub(super) fn start(&mut self, artist: &str, title: &str) {
+        let keys = now_playing(Some((artist, title)));
+        if needs_fallback(title) || needs_fallback(artist) {
+            self.keys = keys;
+        }
+    }
+
+    pub(super) fn update(&mut self, now: Instant, cabin: bool, artist: &str, title: &str) {
+        if self.keys == 0 {
+            return;
+        }
+        let Some(game) = GAME.get() else { return };
+        let request = game.label.request.swap(0, Ordering::AcqRel);
+        if !cabin || game.label.playing.load(Ordering::Acquire) != self.keys {
+            self.seen = None;
+        } else if request == self.keys {
+            self.seen = Some(now);
+        }
+        // The menu re-queries the song approximately every 125 ms.
+        if self.seen.is_some_and(|at| now.duration_since(at) < Duration::from_millis(220)) {
+            if self.visible.is_none() {
+                let fallback = |s| if needs_fallback(s) { s } else { "" };
+                self.visible = Some(jaxe_gpu::overlay::radio::Caption::show(
+                    fallback(title),
+                    fallback(artist),
+                ));
+                tracing::info!("local radio: wheel font fallback");
+            }
+        } else {
+            self.visible = None;
+        }
+    }
+}
+
+pub(super) fn now_playing(track: Option<(&str, &str)>) -> u64 {
     if let Some(game) = GAME.get() {
         let keys = track.map_or(0, |(artist, title)| {
             let mut labels = game.label.titles.lock().unwrap_or_else(|e| e.into_inner());
             u64::from(labels.intern(title)) | (u64::from(labels.intern(artist)) << 32)
         });
+        game.label.request.store(0, Ordering::Release);
         game.label.playing.store(keys, Ordering::Release);
+        return keys;
     }
+    0
 }
 
 struct Label {
@@ -103,6 +158,7 @@ struct Label {
     text: OnceLock<Text>,
     titles: Mutex<Titles>,
     playing: AtomicU64,
+    request: AtomicU64,
     object: AtomicUsize,
 }
 
@@ -195,6 +251,7 @@ pub(super) unsafe fn install(layout: Radio, base: usize, size: usize) -> bool {
         text: OnceLock::new(),
         titles: Mutex::default(),
         playing: AtomicU64::new(0),
+        request: AtomicU64::new(0),
         object: AtomicUsize::new(0),
     };
     if label.id == 0 {
@@ -306,7 +363,9 @@ fn song_key(entity: usize, slot: &AtomicUsize, shift: u32) -> u32 {
         if station != game.label.id {
             return answer;
         }
-        let key = (game.label.playing.load(Ordering::Acquire) >> shift) as u32;
+        let keys = game.label.playing.load(Ordering::Acquire);
+        let key = (keys >> shift) as u32;
+        game.label.request.store(keys, Ordering::Release);
         static REPORTED: AtomicU32 = AtomicU32::new(0);
         let flag = if shift == 0 { 1 } else { 2 };
         if key != 0
@@ -567,6 +626,7 @@ mod tests {
             text: OnceLock::new(),
             titles: Mutex::default(),
             playing: AtomicU64::new(0),
+            request: AtomicU64::new(0),
             object: AtomicUsize::new(0),
         };
         let game = Game {
@@ -661,18 +721,40 @@ mod tests {
                 CStr::from_ptr(label.string as *const _).to_str().unwrap()
             };
             assert_eq!(song_title(1), 0);
-            now_playing(Some(("東京 서울", "聽見風")));
+            let mut display = Caption::default();
+            let now = Instant::now();
+            let (artist, title) = ("東京 서울", "聽見風");
+            display.start(artist, title);
+            display.update(now, true, artist, title);
+            assert!(display.visible.is_none());
             assert_eq!(caption(entries[1].label), STATION);
             let first_key = song_title(1);
             let first_title = caption(first_key);
-            assert_eq!(first_title, "聽見風");
-            assert_eq!(caption(song_artist(1)), "東京 서울");
+            assert_eq!(first_title, " ");
+            assert_eq!(caption(song_artist(1)), " ");
+            display.update(now, true, artist, title);
+            assert!(display.visible.is_some());
+            display.update(now + Duration::from_millis(150), true, artist, title);
+            assert!(display.visible.is_some());
+            display.update(now + Duration::from_millis(221), true, artist, title);
+            assert!(display.visible.is_none());
+            song_title(1);
+            display.update(now, false, artist, title);
+            assert!(display.visible.is_none());
             assert_eq!((song_title(2), song_artist(2)), (11, 11));
+            let mut mixed = Caption::default();
+            mixed.start("English artist", "あいう");
+            assert_eq!(caption(song_artist(1)), "English artist");
+            assert_eq!(caption(song_title(1)), " ");
+            mixed.update(now, true, "English artist", "あいう");
+            assert!(mixed.visible.is_some());
             now_playing(Some(("", "Other song")));
+            mixed.update(now, true, "English artist", "あいう");
+            assert!(mixed.visible.is_none());
             assert_ne!(first_key, song_title(1));
             assert_eq!(caption(song_title(1)), "Other song");
             assert_eq!(song_artist(1), 0);
-            assert_eq!(first_title, "聽見風");
+            assert_eq!(first_title, " ");
             assert_eq!(caption(first_key), first_title);
             assert_eq!(lookup(0, 11), dictionary(0, 11));
             now_playing(None);
