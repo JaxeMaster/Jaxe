@@ -3,6 +3,7 @@
 //! what a hook learns goes to the graphics side.
 
 pub(crate) mod entry_types;
+mod compaction;
 mod free_blocks;
 mod packed_vectors;
 mod relocation;
@@ -660,6 +661,7 @@ extern "system" fn slot_ensuring(owner: u64, size: u64, slot: u64) -> u64 {
 /// allocator's lock (`jaxe_game::hooks::RangeAllocator`), in the image at
 /// `base`, if it is a build we have it for. Call before the title runs.
 pub fn range_allocator(blake3_hex: &str, base: usize) {
+    compaction::install(blake3_hex, base);
     free_blocks::install(blake3_hex, base);
     packed_vectors::install(blake3_hex, base);
     relocation::install(blake3_hex, base);
