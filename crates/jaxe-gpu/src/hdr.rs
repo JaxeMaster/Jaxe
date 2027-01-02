@@ -265,6 +265,33 @@ pub struct Follow {
     presents: u32,
     state: Option<(bool, Display)>,
     said_restart: bool,
+    retries: u8,
+}
+
+// Each retry can drain queued presents. Stop after three attempts on
+// a persistently unsupported chain, and rearm after a successful activation.
+fn retry_hdr(attempts: &mut u8, requested: bool, active: bool) -> bool {
+    if !requested || active {
+        *attempts = 0;
+        return false;
+    }
+    if *attempts >= 3 {
+        return false;
+    }
+    *attempts += 1;
+    true
+}
+
+#[test]
+fn hdr_activation_retries_are_bounded_and_rearm_on_success() {
+    let mut attempts = 0;
+    assert!(!retry_hdr(&mut attempts, false, false));
+    for _ in 0..3 {
+        assert!(retry_hdr(&mut attempts, true, false));
+    }
+    assert!(!retry_hdr(&mut attempts, true, false));
+    assert!(!retry_hdr(&mut attempts, true, true));
+    assert!(retry_hdr(&mut attempts, true, false));
 }
 
 impl Follow {
@@ -275,6 +302,7 @@ impl Follow {
             presents: 0,
             state: None,
             said_restart: false,
+            retries: 0,
         }
     }
 
@@ -284,7 +312,7 @@ impl Follow {
     }
 
     /// Looks at the display `hwnd` is on on the first present and every
-    /// `FOLLOW_EVERY`th after. Returns the new state when it differs.
+    /// `FOLLOW_EVERY`th after. Also returns a pending HDR activation retry.
     pub fn check(&mut self, hwnd: HWND) -> Option<(bool, Display)> {
         let due = self.presents % FOLLOW_EVERY == 0;
         // (FOLLOW_EVERY divides 2^32, so the count keeps its rhythm when it wraps.)
@@ -299,7 +327,12 @@ impl Follow {
         // at every check, and making a factory and walking every output on the present thread each time was a
         // regular frame-time spike (HDR on, 07.1). The title takes HDR at its start anyway.
         if self.monitor == Some(monitor) {
-            return None;
+            // A transient SetColorSpace1 failure need not coincide with a
+            // monitor change. Use the existing presentation boundary to
+            // retry without rebuilding the factory or enumerating outputs.
+            let (hdr10, display) = self.state?;
+            return retry_hdr(&mut self.retries, hdr10 && title_hdr(), hdr_active())
+                .then_some((true, display));
         }
         // SAFETY: plain queries of our own objects; plain factory creation.
         if self
@@ -312,6 +345,7 @@ impl Follow {
         let factory = self.factory.as_ref()?;
         let desc = output_for_monitor(factory, monitor)?;
         self.monitor = Some(monitor);
+        self.retries = 0;
         let hdr10 = desc.ColorSpace == DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020;
         let shown = luminances(&desc);
         if !title_hdr() && hdr10 && !self.said_restart {
