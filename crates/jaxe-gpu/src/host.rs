@@ -6832,6 +6832,23 @@ fn flagged_pieces(flags: &[(usize, u32, bool)]) -> std::collections::HashSet<(us
 /// all at once ran the slots out before.
 const LATE_MOST: usize = 256;
 
+// A single indivisible order larger than the budget must still make
+// progress. Admit it only on an empty line. The post-submit wait still
+// applies before any subsequent submission can enter.
+fn fits_late_budget(flying: usize, incoming: usize) -> bool {
+    flying == 0 || incoming <= LATE_MOST.saturating_sub(flying)
+}
+
+#[test]
+fn queued_lists_leave_room_for_the_entire_next_order() {
+    assert!(!fits_late_budget(255, 20));
+    assert!(fits_late_budget(236, 20));
+    assert!(!fits_late_budget(1, LATE_MOST + 1));
+    assert!(fits_late_budget(0, LATE_MOST + 1));
+    assert!(!fits_late_budget(1, usize::MAX));
+    assert!(fits_late_budget(255, 1));
+}
+
 /// Per host copy, the ranges a submission's shaders may write, as declared
 /// (address, end).
 type Declared = (std::sync::Arc<crate::shadow::Shadow>, Vec<(usize, usize)>);
@@ -8770,12 +8787,23 @@ fn late_blocked(runs: &[&HostList]) -> Option<usize> {
         written.clear();
         by_copy.clear();
         {
-            let line = line();
-            if line.written.is_empty() {
+            // The caller serializes submission. Only the relay can
+            // reduce the count while this order is being prepared.
+            // Reuse the range snapshot lock on the ordinary path.
+            let mut active = line();
+            if !fits_late_budget(active.lists, runs.len()) {
+                drop(active);
+                let pause = crate::list::noted::stall_scope();
+                relay_wait(WHY_MOST, |q| fits_late_budget(q.lists, runs.len()));
+                drop(pause);
+                // Copy-back can have changed the dependency ranges.
+                active = line();
+            }
+            if active.written.is_empty() {
                 return None;
             }
-            written.extend_from_slice(&line.written);
-            by_copy.extend_from_slice(&line.by_copy);
+            written.extend_from_slice(&active.written);
+            by_copy.extend_from_slice(&active.by_copy);
         }
         blocked_by(written, by_copy, runs, true)
     })
