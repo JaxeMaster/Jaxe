@@ -57,7 +57,7 @@ struct FenceDesc {
 /// fence's value has reached the one asked for when the difference's bit 55
 /// is clear.
 fn fence_reached(observed: u64, expected: u64) -> bool {
-    observed.wrapping_sub(expected) & 0x0080_0000_0000_0000 == 0
+    jaxe_gpu::fence::title_reached(observed, expected)
 }
 
 /// In place of the title's wait for a fence: the fence's value is read
@@ -121,7 +121,16 @@ extern "system" fn fence_wait_detour(
             return;
         }
     }
+    // An address wake alone can race a second signal that rewinds the
+    // fence. Keep completion for this wait while still polling direct writes.
+    // SAFETY: the live interface and its address were read above.
+    let watch = unsafe { jaxe_gpu::fence::watch_title_wait(obj, addr, expected) };
+    let signalled = || watch.as_ref().is_some_and(|w| w.reached());
     loop {
+        if signalled() {
+            WAKE_HITS.fetch_add(1, Ordering::Relaxed);
+            return;
+        }
         // SAFETY: `addr` is an aligned live fence qword and `observed` is a local u64.
         let woken = unsafe {
             jaxe_hle::wait_on_address(addr as *const c_void, (&raw const observed).cast(), 8, 1)
@@ -130,7 +139,7 @@ extern "system" fn fence_wait_detour(
         if observed == u64::MAX {
             return fallback();
         }
-        if fence_reached(observed, expected) {
+        if fence_reached(observed, expected) || signalled() {
             let hit = if woken { &WAKE_HITS } else { &TIMEOUT_HITS };
             let hits = hit.fetch_add(1, Ordering::Relaxed) + 1;
             if hits == 1 || (hits >= 64 && hits.is_power_of_two()) || hits.is_multiple_of(4096) {

@@ -35,6 +35,7 @@ struct Fence {
 enum Completion {
     Event(usize),
     Blocking(Arc<OnceLock<()>>),
+    Address(Arc<OnceLock<()>>),
 }
 
 fn fence<'a>(this: This) -> &'a Fence {
@@ -231,6 +232,69 @@ extern "system" fn set_event_on_completion(this: This, value: u64, event: *mut c
     crate::copystat::fence_asked(event as usize);
     S_OK
 }
+/// The title compares bit 55 of the difference, including at wraparound.
+pub fn title_reached(observed: u64, expected: u64) -> bool {
+    observed.wrapping_sub(expected) & 0x0080_0000_0000_0000 == 0
+}
+
+/// A single slow address wait. A rewind must not erase a signal already
+/// delivered to this caller, or make a later wait inherit that completion.
+pub struct TitleWait {
+    owner: FenceRef,
+    reached: Arc<OnceLock<()>>,
+}
+
+impl TitleWait {
+    pub fn reached(&self) -> bool {
+        self.reached.get().is_some()
+    }
+}
+
+impl Drop for TitleWait {
+    fn drop(&mut self) {
+        if self.reached() {
+            return;
+        }
+        // A direct memory write or a fallback can end the wait without set.
+        let f = fence(self.owner.as_this());
+        let mut waiters = f.waiters.lock().unwrap_or_else(|e| e.into_inner());
+        waiters.retain(|(_, w)| !matches!(w, Completion::Address(a) if Arc::ptr_eq(a, &self.reached)));
+    }
+}
+
+/// Register only a Jaxe fence whose address matches the monitored word.
+///
+/// # Safety
+/// The caller holds a live fence interface with a readable function table
+/// pointer. A Jaxe table identifies an object created by this module.
+pub unsafe fn watch_title_wait(
+    obj: *const c_void,
+    address: u64,
+    expected: u64,
+) -> Option<TitleWait> {
+    // SAFETY: read only the common table pointer before checking ownership.
+    if obj.is_null() || unsafe { obj.cast::<*const *const ()>().read() } != FUNCTIONS.0.as_ptr() {
+        return None;
+    }
+    let this: This = obj.cast();
+    if gpu_address(this) != address {
+        return None;
+    }
+    let f = fence(this);
+    let mut waiters = f.waiters.lock().unwrap_or_else(|e| e.into_inner());
+    let wait = TitleWait {
+        owner: FenceRef::retain(this),
+        reached: Arc::new(OnceLock::new()),
+    };
+    let current = f.value.load(Ordering::Acquire);
+    if current != u64::MAX && title_reached(current, expected) {
+        let _ = wait.reached.set(());
+    } else {
+        waiters.push((expected, Completion::Address(Arc::clone(&wait.reached))));
+    }
+    Some(wait)
+}
+
 /// Moves the fence to `value` and sets the events that waited for it.
 pub(crate) fn set(this: This, value: u64) {
     let fence = fence(this);
@@ -241,7 +305,11 @@ pub(crate) fn set(this: This, value: u64) {
     wake_address((&raw const fence.value) as *const c_void);
     crate::framewaits::reached(this as usize, value);
     waiters.retain(|(wanted, completion)| {
-        if *wanted > value {
+        let ready = match completion {
+            Completion::Address(_) => value != u64::MAX && title_reached(value, *wanted),
+            _ => *wanted <= value,
+        };
+        if !ready {
             return true;
         }
         match completion {
@@ -250,7 +318,7 @@ pub(crate) fn set(this: This, value: u64) {
                 #[cfg(feature = "diagnostics")]
                 crate::copystat::fence_set(*event);
             }
-            Completion::Blocking(reached) => {
+            Completion::Blocking(reached) | Completion::Address(reached) => {
                 let _ = reached.set(());
             }
         }
@@ -316,6 +384,25 @@ mod tests {
         fn drop(&mut self) {
             release(self.0);
         }
+    }
+
+    #[test]
+    fn address_wait_keeps_a_signal_across_rewind_for_registered_waiters_only() {
+        let f = TestFence::new(1);
+        let addr = gpu_address(f.ptr());
+        // SAFETY: the test owns this live fence throughout.
+        let watch = || unsafe { watch_title_wait(f.ptr().cast(), addr, 4).unwrap() };
+        let first = watch();
+        set(f.ptr(), 3);
+        assert!(!first.reached());
+        set(f.ptr(), 4);
+        set(f.ptr(), 1);
+        assert!(first.reached());
+        let second = watch();
+        assert!(!second.reached());
+        drop(second);
+        assert!(fence(f.ptr()).waiters.lock().unwrap().is_empty());
+        assert!(title_reached(0, (1 << 56) - 1));
     }
 
     #[test]
