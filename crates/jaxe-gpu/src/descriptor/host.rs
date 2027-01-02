@@ -456,6 +456,35 @@ pub(crate) static DEVICE_WRITES: [std::sync::atomic::AtomicU64; 2] =
 /// computed sampler index to.
 const SAMPLERS: u32 = 2048;
 
+// Publish the occupied bit before releasing the slot lock. Otherwise
+// a late store from the previous writer can overwrite the next owner's
+// state and a later batch may retire the wrong resource.
+fn swap_held<T>(
+    slot: &Mutex<Option<T>>,
+    occupied: &std::sync::atomic::AtomicBool,
+    value: Option<T>,
+) -> Option<T> {
+    let mut guard = slot.lock().unwrap_or_else(|e| e.into_inner());
+    let previous = std::mem::replace(&mut *guard, value);
+    occupied.store(guard.is_some(), std::sync::atomic::Ordering::Release);
+    previous
+}
+
+#[test]
+fn slot_ownership_tracks_replace_release_and_reuse() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let slot = Mutex::new(None);
+    let flag = AtomicBool::new(false);
+    assert_eq!(swap_held(&slot, &flag, Some(1)), None);
+    assert!(flag.load(Ordering::Acquire));
+    assert_eq!(swap_held(&slot, &flag, Some(2)), Some(1));
+    assert_eq!(swap_held(&slot, &flag, None), Some(2));
+    assert!(!flag.load(Ordering::Acquire));
+    assert_eq!(swap_held(&slot, &flag, Some(3)), None);
+    assert!(flag.load(Ordering::Acquire));
+    assert_eq!(*slot.lock().unwrap(), Some(3));
+}
+
 impl HostHeap {
     pub(crate) fn new(sampler: bool, count: u32) -> Option<Self> {
         let host = host()?;
@@ -1668,16 +1697,10 @@ impl HostHeap {
                 released_slots += guard.release(at, n, |slot| {
                     let idx = self.dynamic_base as usize + slot;
                     if idx < self.kept.len()
-                        && self.kept_flag[idx].load(std::sync::atomic::Ordering::Relaxed)
+                        && self.kept_flag[idx].load(std::sync::atomic::Ordering::Acquire)
+                        && let Some(o) = swap_held(&self.kept[idx], &self.kept_flag[idx], None)
                     {
-                        if let Some(o) = self.kept[idx]
-                            .lock()
-                            .unwrap_or_else(|e| e.into_inner())
-                            .take()
-                        {
-                            old.push(o);
-                        }
-                        self.kept_flag[idx].store(false, std::sync::atomic::Ordering::Relaxed);
+                        old.push(o);
                     }
                 });
             }
@@ -1688,9 +1711,9 @@ impl HostHeap {
                     .store(u32::MAX, std::sync::atomic::Ordering::Relaxed);
             }
         }
-        for o in old {
-            crate::host::retire(o);
-        }
+        // All slots came from the same locked batch. Retire their
+        // resources against a single submission snapshot after unlock.
+        crate::host::retire_vec(old);
     }
 
     /// Why slot `index` reads nothing although made from a placed texture
@@ -1803,12 +1826,7 @@ impl HostHeap {
         if let Some(samples) = &self.samples {
             samples.unbind(index);
         }
-        let has = resource.is_some();
-        let old = std::mem::replace(
-            &mut *slot.lock().unwrap_or_else(|e| e.into_inner()),
-            resource,
-        );
-        self.kept_flag[index as usize].store(has, std::sync::atomic::Ordering::Relaxed);
+        let old = swap_held(slot, &self.kept_flag[index as usize], resource);
         old.and_then(crate::host::retire_or_return)
     }
 
@@ -1833,7 +1851,7 @@ impl HostHeap {
                 samples.unbind(index);
             }
             let old = kept.replace(resource.clone());
-            self.kept_flag[index as usize].store(true, std::sync::atomic::Ordering::Relaxed);
+            self.kept_flag[index as usize].store(true, std::sync::atomic::Ordering::Release);
             drop(kept);
             // As in `keep`.
             if let Some(old) = old {
