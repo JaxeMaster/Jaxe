@@ -3182,8 +3182,11 @@ fn settings_fixture(name: &str, pro_detail: bool, test: impl FnOnce(&std::path::
                 cmd.env_remove(k);
             }
         }
-        if name == "hooks::travel_tree_settings_preserve_explicit_picks" && !pro_detail {
-            cmd.env("JAXE_DRIVING_TRIALS", "0");
+        if name == "hooks::travel_tree_settings_preserve_explicit_picks" {
+            cmd.env("JAXE_TREE_VISIBILITY", "1");
+            if !pro_detail {
+                cmd.env("JAXE_DRIVING_TRIALS", "0");
+            }
         }
         let output = cmd
             .args(["--exact", name])
@@ -3278,7 +3281,7 @@ fn travel_tree_settings_preserve_explicit_picks() {
                 (true, 1.0),
             ] {
                 let text = if manual {
-                    "[untested]\ntree_quality = low\nimposter_quality = ultra\nlod_scale = 0.5\n"
+                    "[untested]\ntree_quality = low\nimposter_quality = ultra\nlod_scale = 0.5\nsmall_cull_threshold = 2\n"
                 } else {
                     "[untested]\n"
                 };
@@ -3287,10 +3290,13 @@ fn travel_tree_settings_preserve_explicit_picks() {
                 let mut block = [0u8; jaxe_game::settings::BLOCK_SIZE];
                 block[0x524..0x528].copy_from_slice(&original.to_le_bytes());
                 block[0x5c8] = 1;
+                block[0x55c..0x560].copy_from_slice(&1.0f32.to_le_bytes());
                 for _ in 0..2 {
                     // SAFETY: the whole writable fixture block.
                     unsafe { jaxe_hle::settings::applying(block.as_mut_ptr()) };
                     let distance = f32::from_le_bytes(block[0x524..0x528].try_into().unwrap());
+                    let threshold = f32::from_le_bytes(block[0x55c..0x560].try_into().unwrap());
+                    assert_eq!(threshold, if manual { 2.0 } else if enabled { 0.0 } else { 1.0 });
                     let actual = (block[0x5c8], block[0x5d0], distance);
                     let auto_distance = enabled && matches!(original, 1.0 | 1.5);
                     let expected = if manual {
