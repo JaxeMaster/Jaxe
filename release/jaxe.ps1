@@ -5703,7 +5703,10 @@ function Complete-PlayRecovery($plan, [string]$text, $code) {
     if (!$plan -or $plan.Retry -or $null -eq $code) { return }
     # The terminal host error must carry DXGI_ERROR_DEVICE_HUNG. Check
     # before the world marker can promote a failed session to known good.
-    if ($plan.GpuRetry -and $code -ne 0 -and $text -match '(?im)^(?:jaxe: host GPU failure:|[0-9T:.-]+Z +ERROR jaxe_gpu::host: [^\r\n]{0,512}?device removed:)[^\r\n;]{0,512}?\b0x887A0006\b') {
+    # The host adds the removal reason after DRED and list notes. A busy
+    # transition can put it far beyond byte 512 on the same error line.
+    if ($plan.GpuRetry -and $code -ne 0 -and
+        $text -match '(?im)^(?:jaxe: host GPU failure:(?:[^\r\n]*?; device removed:)?|[0-9T:.-]+Z +ERROR jaxe_gpu::host: [^\r\n]*?device removed:)[^\r\n;]{0,512}?\b0x887A0006\b') {
         Save-PlayRecovery $plan $plan.Picks ([DateTimeOffset]::UtcNow.ToUnixTimeSeconds())
         return
     }
