@@ -56,6 +56,7 @@ shadow.reset|Testar as sombras solares RT do perfil no lugar do valor manual. Re
 shadow.sun|PS5 Pro com sombras solares RT baixas.
 shadow.both|PS5 Pro com sombras solares m\u00e9dias e sombras solares RT baixas.
 shadow.moving|Testar sem sombras RT de objetos em movimento. Eles podem perder as sombras.
+msg.legacyModel|Este driver n\u00e3o oferece suporte ao Shader Model 6.6 para emula\u00e7\u00e3o de malhas. Atualize o driver de v\u00eddeo ou selecione uma GPU compat\u00edvel e reinicie o Jaxe.
 msg.enhancedBarriers|O Jaxe requer barreiras avan\u00e7adas do Direct3D 12. Atualize o driver de v\u00eddeo ou selecione uma GPU compat\u00edvel e reinicie o Jaxe.
 nav.Play|Jogar
 nav.Graphics|Gr\u00e1ficos

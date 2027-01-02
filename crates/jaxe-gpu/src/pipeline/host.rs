@@ -2992,3 +2992,51 @@ fn eligible_cached_pixel_shader_validates_and_builds_a_graphics_pipeline() {
     }
     panic!("no eligible pixel shader");
 }
+
+#[test]
+#[ignore = "isolated D3D12 process with shader and pipeline records"]
+fn replay_rx570_first_refused_pair() {
+    use super::created;
+    jaxe_core::logging::init();
+    crate::shader_replace::open().unwrap();
+    let h = host().unwrap();
+    if std::env::var_os("JAXE_TEST_POLARIS").is_some() {
+        crate::barriers::legacy::enable(&h.device);
+        jaxe_shader::emit::set_polaris();
+        jaxe_shader::emit::set_host_native_16bit(false);
+        jaxe_shader::emit::set_host_rdna(false);
+        jaxe_shader::emit::set_host_rdna2(false);
+    }
+    let path = std::path::PathBuf::from(std::env::var_os("JAXE_TEST_SHADER_CACHE").unwrap());
+    let data = std::fs::read(&path).unwrap();
+    let mut shaders = created::ListedShaders::new(&data);
+    let catalog = std::fs::read(path.with_file_name("created-pipelines.bin")).unwrap();
+    let (records, _) = created::parse(&catalog);
+    let pair = [
+        shaders.resolve("vertex", "dfafaf385b2f94e8").unwrap(),
+        shaders.resolve("pixel", "06295fb1d1aefb78").unwrap(),
+    ];
+    let mut seen = 0;
+    let mut failed = 0;
+    for r in records.iter().filter(|r| {
+        r.shaders.len() == 2
+            && pair.iter().all(|s| {
+                r.shaders
+                    .iter()
+                    .any(|(stage, hash)| *stage == s.stage && *hash == s.hash)
+            })
+    }) {
+        let g = r.graphics().unwrap();
+        let p = HostPipeline::new(&pair, Some(&g), false);
+        seen += 1;
+        if p.is_none() {
+            failed += 1;
+        }
+    }
+    eprintln!(
+        "polaris={} checked={seen} failed={failed}",
+        jaxe_shader::emit::polaris()
+    );
+    assert!(seen > 0);
+    assert_eq!(failed, 0);
+}

@@ -56,6 +56,7 @@ shadow.reset|RT-Sonnenschatten des Profils anstelle des manuellen Werts testen. 
 shadow.sun|PS5 Pro mit niedrigen RT-Sonnenschatten.
 shadow.both|PS5 Pro mit mittleren Sonnenschatten und niedrigen RT-Sonnenschatten.
 shadow.moving|RT-Schatten bewegter Objekte deaktivieren. Ihre Schatten k\u00f6nnen verschwinden.
+msg.legacyModel|Diesem Treiber fehlt Shader Model 6.6 f\u00fcr die Mesh-Emulation. Aktualisiere den Grafiktreiber oder w\u00e4hle eine kompatible GPU aus und starte Jaxe neu.
 msg.enhancedBarriers|Jaxe ben\u00f6tigt erweiterte Barrieren f\u00fcr Direct3D 12. Aktualisiere den Grafiktreiber oder w\u00e4hle eine kompatible GPU aus und starte Jaxe neu.
 nav.Play|Spielen
 nav.Graphics|Grafik

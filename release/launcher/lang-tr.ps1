@@ -56,6 +56,7 @@ shadow.reset|Elle se\u00e7ilen de\u011fer yerine profilin RT g\u00fcne\u015f g\u
 shadow.sun|D\u00fc\u015f\u00fck RT g\u00fcne\u015f g\u00f6lgeleri ile PS5 Pro.
 shadow.both|Orta g\u00fcne\u015f g\u00f6lgeleri ve d\u00fc\u015f\u00fck RT g\u00fcne\u015f g\u00f6lgeleri ile PS5 Pro.
 shadow.moving|Hareketli nesnelerin RT g\u00f6lgelerini kapatarak dene. G\u00f6lgeleri kaybolabilir.
+msg.legacyModel|Bu s\u00fcr\u00fcc\u00fc, \u00f6rg\u00fc \u00f6yk\u00fcnmesi i\u00e7in gereken Shader Model 6.6 deste\u011fini sunmuyor. Grafik s\u00fcr\u00fcc\u00fcs\u00fcn\u00fc g\u00fcncelleyin veya uyumlu bir GPU se\u00e7in ve Jaxe\u2019i yeniden ba\u015flat\u0131n.
 msg.enhancedBarriers|Jaxe, Direct3D 12 geli\u015fmi\u015f bariyer deste\u011fi gerektirir. Ekran kart\u0131 s\u00fcr\u00fcc\u00fcs\u00fcn\u00fc g\u00fcncelleyin veya uyumlu bir GPU se\u00e7in ve Jaxe'\u0131 yeniden ba\u015flat\u0131n.
 nav.Play|Oyna
 nav.Graphics|Grafik

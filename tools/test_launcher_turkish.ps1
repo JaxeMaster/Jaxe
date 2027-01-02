@@ -251,7 +251,7 @@ try {
         Initialize-LauncherLanguage $language
         foreach ($k in 'lbl.FastSimulation','help.FastSimulation','opt.Work batches','opt.Background updates','opt.Combined',
             'help.NativeFsrExact','help.Fp8Exact','help.KeroseneChannel','pkg.menuWarning','pkg.menuForce','tool.Restore managed Kerosene',
-            'msg.rx6000SeriesS') {
+            'msg.legacyModel', 'msg.rx6000SeriesS') {
             Assert-Ui ($language -eq 'English' -or $script:i18n[$language][$k]) "Missing $k in $language"
         }
         $guide = $script:i18n[$language]['help.Window']
