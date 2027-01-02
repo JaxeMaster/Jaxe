@@ -147,9 +147,7 @@ fn push(this: This, payload: &[u64], logical: usize) {
     // SAFETY: sole recording thread. Only the detached chunk reaches a worker.
     let open = unsafe { &mut *s.open.get() };
     if open.capacity() == 0 {
-        *open = lock(&SPARE)
-            .pop()
-            .unwrap_or_else(|| Vec::with_capacity(CHUNK + 256));
+        *open = recording_buffer();
     }
     append_packet(s, open, payload, logical);
     if full(s, open.len()) {
