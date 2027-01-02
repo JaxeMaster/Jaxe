@@ -521,6 +521,31 @@ pub(crate) fn submissions() -> (u64, u64) {
 /// allocator it records from (`crate::allocators`).
 type Small = (crate::allocators::Lease, ID3D12GraphicsCommandList);
 
+// Keep the default combined list. A smaller recording budget can avoid
+// exhausting command storage in Close on large texture streaming bursts.
+fn texture_list_limit() -> usize {
+    static LIMIT: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    *LIMIT.get_or_init(|| {
+        if std::env::var("JAXE_TEXTURE_SMALL_LISTS").is_ok_and(|v| v.trim() == "1") {
+            256
+        } else {
+            usize::MAX
+        }
+    })
+}
+
+fn texture_boundary(index: usize, limit: usize) -> bool {
+    index >= limit && index.is_multiple_of(limit)
+}
+
+#[test]
+fn texture_lists_split_only_before_the_next_operation() {
+    let boundaries = |n, limit| (0..n).filter(|&i| texture_boundary(i, limit)).collect::<Vec<_>>();
+    assert!(boundaries(256, 256).is_empty());
+    assert_eq!(boundaries(513, 256), [256, 512]);
+    assert!(boundaries(513, usize::MAX).is_empty());
+}
+
 /// The graphics queue's lists of the layer's sends ([`Host::small_list`]:
 /// readback objects' bytes up to their copies, [`Host::small_send`]; the
 /// texture events' uploads; title lists' waits
@@ -11404,27 +11429,40 @@ impl Host {
                 // A fresh COPY batch that can wait for its first reader has
                 // no graphics work. Allocate and instrument a list only when
                 // a mip operation, graphics copy or transition needs it.
-                let graphics = std::cell::OnceCell::<Small>::new();
-                let graphics_list = || {
-                    &graphics
-                        .get_or_init(|| {
-                            let Some((lease, list)) = self.small_list() else {
-                                fail(format_args!("no host list for the texture sends"));
-                            };
-                            crate::cardzones::layer(
-                                &list,
-                                true,
-                                if has_mips && has_drain_uploads {
-                                    "layer: mip handles & texture uploads"
-                                } else if has_mips {
-                                    "layer: mip handles' copies"
-                                } else {
-                                    "layer: texture uploads"
-                                },
-                            );
-                            (lease, list)
+                let limit = texture_list_limit();
+                let mut graphics = std::cell::OnceCell::<Small>::new();
+                let mut prefix = Vec::<Option<ID3D12CommandList>>::new();
+                let mut held_chunks = Vec::<Small>::new();
+                let open = || {
+                    let Some((lease, list)) = self.small_list() else {
+                        fail(format_args!("no host list for the texture sends"));
+                    };
+                    crate::cardzones::layer(
+                        &list,
+                        true,
+                        if has_mips && has_drain_uploads {
+                            "layer: mip handles & texture uploads"
+                        } else if has_mips {
+                            "layer: mip handles' copies"
+                        } else {
+                            "layer: texture uploads"
+                        },
+                    );
+                    (lease, list)
+                };
+                let close = |list: &ID3D12GraphicsCommandList| {
+                    crate::cardzones::layer_close(list);
+                    let command = crate::submitzones::host(|| {
+                        // SAFETY: this is the current open list and its lease
+                        // remains live through the entire numbered submission.
+                        if let Err(e) = unsafe { list.Close() } {
+                            fail(format_args!("the texture sends could not be executed (Close, {e})"));
+                        }
+                        list.cast::<ID3D12CommandList>().unwrap_or_else(|e| {
+                            fail(format_args!("the texture sends could not be executed (command interface, {e})"))
                         })
-                        .1
+                    });
+                    Some(command)
                 };
 
                 // Record mip handle copies/uploads first.
@@ -11440,9 +11478,10 @@ impl Host {
                 let mut mips_rec_us = 0u64;
                 let mut mips_exec_us = 0u64;
                 if has_mips {
-                    let list = graphics_list();
+                    let _ = graphics.get_or_init(&open);
                     MIPS_STATS[0].fetch_add(sc.ops.len() as u64, Ordering::Relaxed);
-                    let mut find = |seen: &mut Vec<Seen>,
+                    let mut find = |list: &ID3D12GraphicsCommandList,
+                                    seen: &mut Vec<Seen>,
                                     seen_idx: &mut FastMap<usize, usize>,
                                     hosted: &std::sync::Arc<Hosted>|
                      -> Option<usize> {
@@ -11576,10 +11615,30 @@ impl Host {
                     }
                     let mut batch_gen: u32 = 1;
                     for (op_idx, op) in sc.ops.iter().enumerate() {
+                        if texture_boundary(op_idx, limit) {
+                            let previous = graphics.take().unwrap();
+                            // SAFETY: flush outstanding transitions and copies
+                            // before recording the next batch on a fresh list.
+                            unsafe {
+                                flush_mips_batch(
+                                    &previous.1,
+                                    &sc.ops,
+                                    &sc.seen,
+                                    &mut sc.barriers,
+                                    &mut sc.batch_ops,
+                                    &mut mips_barriers,
+                                    &mut mips_rec_us,
+                                );
+                            }
+                            prefix.push(close(&previous.1));
+                            held_chunks.push(previous);
+                            batch_gen = batch_gen.wrapping_add(1).max(1);
+                        }
+                        let list = &graphics.get_or_init(&open).1;
                         match op {
                             Op::Upload { into, buffer, .. } => {
                                 sc.buffers.push(buffer.clone());
-                                let Some(i) = find(&mut sc.seen, &mut sc.seen_idx, into) else {
+                                let Some(i) = find(list, &mut sc.seen, &mut sc.seen_idx, into) else {
                                     continue;
                                 };
                                 if sc.seen[i].batch_gen == batch_gen
@@ -11610,8 +11669,8 @@ impl Host {
                             }
                             Op::Copy { from, into, .. } => {
                                 let (Some(f), Some(i)) = (
-                                    find(&mut sc.seen, &mut sc.seen_idx, from),
-                                    find(&mut sc.seen, &mut sc.seen_idx, into),
+                                    find(list, &mut sc.seen, &mut sc.seen_idx, from),
+                                    find(list, &mut sc.seen, &mut sc.seen_idx, into),
                                 ) else {
                                     continue;
                                 };
@@ -11655,11 +11714,12 @@ impl Host {
                                 sc.batch_ops.push((op_idx, f, i));
                             }
                             Op::Shows { handle, hosted } => {
-                                let _ = find(&mut sc.seen, &mut sc.seen_idx, hosted);
+                                let _ = find(list, &mut sc.seen, &mut sc.seen_idx, hosted);
                                 sc.shows.push((*handle, hosted.clone()));
                             }
                         }
                     }
+                    let list = &graphics.get_or_init(&open).1;
                     // SAFETY: list's last submission finished; live textures & upload buffers.
                     unsafe {
                         flush_mips_batch(
@@ -11755,7 +11815,11 @@ impl Host {
                     let drain_rec = unsafe {
                         (|| -> windows::core::Result<()> {
                             if !sc.to_copy.is_empty() {
-                                graphics_list().ResourceBarrier(&sc.to_copy);
+                                graphics.get_or_init(&open).1.ResourceBarrier(&sc.to_copy);
+                            }
+                            let mut on_graphics = if has_mips { sc.ops.len() % limit } else { 0 };
+                            if has_mips && !sc.ops.is_empty() && on_graphics == 0 {
+                                on_graphics = limit;
                             }
                             for upload in &d.uploads {
                                 let Some((buffer, copies)) = upload.copies() else {
@@ -11770,7 +11834,14 @@ impl Host {
                                 {
                                     stream.list(self, copies.len())
                                 } else {
-                                    graphics_list()
+                                    if on_graphics == limit {
+                                        let previous = graphics.take().unwrap();
+                                        prefix.push(close(&previous.1));
+                                        held_chunks.push(previous);
+                                        on_graphics = 0;
+                                    }
+                                    on_graphics += 1;
+                                    &graphics.get_or_init(&open).1
                                 };
                                 for (subresource, footprint) in copies {
                                     let to = D3D12_TEXTURE_COPY_LOCATION {
@@ -11803,7 +11874,7 @@ impl Host {
                                 }
                             }
                             if !parked && !sc.to_read.is_empty() {
-                                graphics_list().ResourceBarrier(&sc.to_read);
+                                graphics.get_or_init(&open).1.ResourceBarrier(&sc.to_read);
                             }
                             Ok(())
                         })()
@@ -11815,23 +11886,23 @@ impl Host {
                     }
                 }
 
-                // Close and submit the combined list once.
-                if let Some((lease, list)) = graphics.into_inner() {
+                // Submit all chunks together so transitions, queue waits and
+                // implicit state decay keep the same boundaries as one list.
+                if let Some(last) = graphics.into_inner() {
                     let t_exec = std::time::Instant::now();
-                    let sent = unsafe {
-                        crate::cardzones::layer_close(&list);
-                        crate::submitzones::host(|| -> windows::core::Result<()> {
-                            list.Close()?;
-                            self.layer_execute(&[Some(list.cast()?)]);
-                            Ok(())
-                        })
-                    };
-                    if let Err(e) = sent {
-                        fail(format_args!(
-                            "the texture sends could not be executed ({e})"
-                        ));
+                    let command = close(&last.1);
+                    crate::submitzones::host(|| {
+                        if prefix.is_empty() {
+                            self.layer_execute(&[command]);
+                        } else {
+                            prefix.push(command);
+                            self.layer_execute(&prefix);
+                        }
+                    });
+                    for small in held_chunks {
+                        keep_small(number, small, Vec::new());
                     }
-                    keep_small(number, (lease, list), Vec::new());
+                    keep_small(number, last, Vec::new());
                     #[cfg(feature = "bench")]
                     crate::producer_trace::since("texture_execute", t_exec, 0);
                     mips_exec_us += t_exec.elapsed().as_micros() as u64;
