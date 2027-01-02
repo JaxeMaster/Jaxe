@@ -56,6 +56,7 @@ shadow.reset|Tester les ombres solaires RT du profil \u00e0 la place du choix ma
 shadow.sun|PS5 Pro avec ombres solaires RT basses.
 shadow.both|PS5 Pro avec ombres solaires moyennes et ombres solaires RT basses.
 shadow.moving|Tester sans ombres RT des objets mobiles. Ils peuvent perdre leurs ombres.
+msg.legacyModel|Ce pilote ne prend pas en charge Shader Model 6.6 pour l\u2019\u00e9mulation de maillages. Mettez \u00e0 jour le pilote graphique ou choisissez un GPU compatible, puis red\u00e9marrez Jaxe.
 msg.enhancedBarriers|Jaxe n\u00e9cessite les barri\u00e8res am\u00e9lior\u00e9es de Direct3D 12. Mettez \u00e0 jour le pilote graphique ou s\u00e9lectionnez un GPU compatible, puis relancez Jaxe.
 nav.Play|Jouer
 nav.Graphics|Graphismes

@@ -3362,6 +3362,7 @@ fn initialize_host<T>(
                     "Jaxe requires D3D12 enhanced barriers (0x887A0004).".into()
                 }
                 0x887a_0004 if e.message() == SOFTWARE_ONLY => SOFTWARE_ONLY.into(),
+                0x887a_0004 if e.message() == LEGACY_MODEL_REQUIRED => LEGACY_MODEL_REQUIRED.into(),
                 _ => format!("Jaxe could not initialize Direct3D 12 (0x{code:08X})."),
             }
         })
@@ -3920,6 +3921,72 @@ fn renderer_route(result: &windows::core::Result<bool>, fallback: bool) -> Route
     }
 }
 
+const LEGACY_MODEL_REQUIRED: &str = "Jaxe requires Shader Model 6.6 for legacy mesh emulation.";
+
+fn legacy_shader_model(device: &ID3D12Device) -> windows::core::Result<D3D_SHADER_MODEL> {
+    let mut model = D3D12_FEATURE_DATA_SHADER_MODEL {
+        HighestShaderModel: D3D_SHADER_MODEL_6_6,
+    };
+    // SAFETY: the feature query writes the matching structure of the supplied size.
+    unsafe {
+        device.CheckFeatureSupport(
+            D3D12_FEATURE_SHADER_MODEL,
+            (&raw mut model).cast(),
+            size_of_val(&model) as u32,
+        )?;
+    }
+    Ok(model.HighestShaderModel)
+}
+
+// Legacy barriers alone cannot make the cs_6_6 and vs_6_6 mesh pair usable.
+// Check before reserving the fallback so a later compatible adapter can win.
+fn legacy_candidate(
+    route: Route,
+    query: impl FnOnce() -> windows::core::Result<D3D_SHADER_MODEL>,
+) -> windows::core::Result<bool> {
+    if route != Route::Fallback {
+        return Ok(false);
+    }
+    let model = query()?;
+    if model.0 < D3D_SHADER_MODEL_6_6.0 {
+        tracing::warn!(
+            model = model.0,
+            "legacy mesh emulation requires Shader Model 6.6"
+        );
+        return Err(windows::core::Error::new(
+            DXGI_ERROR_UNSUPPORTED,
+            LEGACY_MODEL_REQUIRED,
+        ));
+    }
+    Ok(true)
+}
+
+#[test]
+fn polaris_legacy_needs_shader_model_66() {
+    let absent = check_barrier_support(Ok(false)).map(|_| false);
+    let route = adapter_route(0x1002, "AMD Radeon RX 570 Series", &absent, true);
+    let slot = OnceLock::new();
+    let result = initialize_host(&slot, || {
+        legacy_candidate(route, || Ok(D3D_SHADER_MODEL_6_5))
+    });
+    assert_eq!(result, Err(LEGACY_MODEL_REQUIRED));
+    assert_eq!(
+        initialize_host(&slot, || panic!("retried device creation")),
+        result
+    );
+    assert!(legacy_candidate(route, || Ok(D3D_SHADER_MODEL_6_6)).unwrap());
+    for other in [Route::Native(true), Route::Reject] {
+        assert!(!legacy_candidate(other, || panic!("unexpected probe")).unwrap());
+    }
+    let failure = windows::core::Error::new(DXGI_ERROR_UNSUPPORTED, "probe failed");
+    let slot = OnceLock::new();
+    let result = initialize_host(&slot, || legacy_candidate(route, || Err(failure)));
+    assert_eq!(
+        result,
+        Err("Jaxe could not initialize Direct3D 12 (0x887A0004).")
+    );
+}
+
 fn legacy_list_available(device: &ID3D12Device) -> bool {
     crate::allocators::closed_list(crate::allocators::DIRECT, device)
         .and_then(|list| list.cast::<ID3D12GraphicsCommandList7>())
@@ -4080,7 +4147,15 @@ unsafe fn select_host_device() -> windows::core::Result<(ID3D12Device, bool, boo
                             vram_mb, "host device: selected high-performance adapter");
                         return Ok((dev, bias, false, profile));
                     }
-                    if route == Route::Fallback
+                    let legacy = match legacy_candidate(route, || legacy_shader_model(&dev)) {
+                        Ok(legacy) => legacy,
+                        Err(e) => {
+                            tracing::info!(adapter = %name, error = %e, "host device: skipping legacy adapter");
+                            last_err = Some(e);
+                            continue;
+                        }
+                    };
+                    if legacy
                         && fallback.is_none()
                         && desc.as_ref().is_some_and(|d| {
                             let luid = unsafe { dev.GetAdapterLuid() };
@@ -4134,7 +4209,11 @@ unsafe fn select_host_device() -> windows::core::Result<(ID3D12Device, bool, boo
         let name = String::from_utf16_lossy(&desc.Description);
         let name = name.trim_end_matches(char::from(0));
         profile = rdna1::probe(&device, &desc, name);
-        if renderer_route(&result, profile.is_some_and(rdna1::Profile::mesh) || (allow_legacy && polaris(desc.VendorId, name))) == Route::Fallback
+        let route = renderer_route(
+            &result,
+            profile.is_some_and(rdna1::Profile::mesh) || (allow_legacy && polaris(desc.VendorId, name)),
+        );
+        if legacy_candidate(route, || legacy_shader_model(&device))?
             && legacy_list_available(&device)
         {
             return Ok((device, false, true, profile));

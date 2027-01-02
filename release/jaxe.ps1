@@ -8373,6 +8373,8 @@ function Get-LaunchDiagnosis([string]$tail, [string]$commitPrefix = '', [ref]$re
         if ($reportSummary) { $reportSummary.Value = 'Windows memory commit limit reached at startup (Windows error 1455)' }
     } elseif ($tail -match '(?im)^Error: Jaxe requires D3D12 enhanced barriers \(0x887A0004\)\.\s*$') {
         $diagnosis = TL 'msg.enhancedBarriers' 'Jaxe requires Direct3D 12 enhanced barriers. Update your graphics driver or select a compatible GPU, then restart Jaxe.'
+    } elseif ($tail -match '(?im)^Error: Jaxe requires Shader Model 6\.6 for legacy mesh emulation\.\s*$') {
+        $diagnosis = TL 'msg.legacyModel' 'This driver lacks Shader Model 6.6 for mesh emulation. Update the graphics driver or select a compatible GPU, then restart Jaxe.'
     } elseif ($tail -match 'no compatible hardware adapter selected; D3D12 returned a software adapter') {
         $diagnosis = TL 'msg.softwareAdapter' 'Windows selected a software renderer. Check that your hardware GPU is enabled and its display driver is installed, then restart Jaxe.'
     } elseif ($tail -match '(?im)^Error: (?:no replacement shaders:|the replacement shaders'' folder [^\r\n]* cannot be read:)') {

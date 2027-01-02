@@ -130,6 +130,7 @@ try {
     $unsupported = "Error: no table of the pieces' functions for this build (pieces): streamed buffers cannot be bound"
     $barriers = 'Error: Jaxe requires D3D12 enhanced barriers (0x887A0004).'
     foreach ($other in 'Error: Jaxe could not initialize Direct3D 12 (0x887A0004).',
+                       'host device: skipping adapter without Shader Model 6.6',
                        'host device: skipping adapter without enhanced barriers',
                        'Error: Jaxe requires D3D12 enhanced barriers (0x887A0005).') {
         if (Get-LaunchDiagnosis $other) { throw "Incorrect barrier diagnosis for $other" }
@@ -153,6 +154,7 @@ try {
         @{ Log=$pe32; Match='64-bit.*game' },
         @{ Log=$full; Match='cache.*112' },
         @{ Log="${write}: Disk full (os error 112)"; Match='cache.*112' },
+        @{ Log='Error: Jaxe requires Shader Model 6.6 for legacy mesh emulation.'; Match='Shader Model 6\.6.*driver' },
         @{ Log=$barriers; Match='enhanced barriers.*driver' },
         @{ Log=$denied; Match='images.*error 5' },
         @{ Log='Error: Jaxe could not initialize Direct3D 12 (0x887E0003).'; Match='bin\\D3D12' },

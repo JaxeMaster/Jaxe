@@ -56,6 +56,7 @@ shadow.reset|Probar las sombras solares RT del perfil en vez del valor manual. R
 shadow.sun|PS5 Pro con sombras solares RT bajas.
 shadow.both|PS5 Pro con sombras solares medias y sombras solares RT bajas.
 shadow.moving|Probar sin sombras RT de objetos en movimiento. Pueden perder sus sombras.
+msg.legacyModel|Este controlador no admite Shader Model 6.6 para la emulaci\u00f3n de mallas. Actualiza el controlador gr\u00e1fico o elige una GPU compatible y reinicia Jaxe.
 msg.enhancedBarriers|Jaxe requiere barreras mejoradas de Direct3D 12. Actualiza el controlador gr\u00e1fico o selecciona una GPU compatible y reinicia Jaxe.
 nav.Play|Jugar
 nav.Graphics|Gr\u00e1ficos
