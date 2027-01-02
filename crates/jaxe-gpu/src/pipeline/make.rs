@@ -2970,7 +2970,7 @@ fn workers() -> bool {
                         use windows::Win32::System::Threading::*;
                         let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
                     }
-                    let mut phase = crate::frame_lab::Worker::new();
+                    let mut phase = crate::frame_lab::Worker::new(worker);
                     loop {
                         phase.set(0);
                         let asked = Instant::now();
