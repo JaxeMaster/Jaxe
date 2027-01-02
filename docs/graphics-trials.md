@@ -137,4 +137,6 @@ All four optimizations below default on when eligible. Set an individual switch 
 
 ## Texture command list memory
 
+If closing a combined graphics list runs out of memory, Jaxe automatically tries once more with 64 operations per list and a different allocator. It skips this retry when work has already gone to the copy queue or a tiled texture may need a one-time clear. Persistent memory exhaustion can still end Play.
+
 If Play reports a texture submission error with `0x8007000E`, try `JAXE_TEXTURE_SMALL_LISTS=1` in Advanced switches and restart. This starts a new graphics command list every 256 mip operations or graphics uploads. Each operation can include multiple subresources. The lists still submit together. This may help if one list ran out of command storage, but additional allocators may increase total memory use. Remove the switch and restart to restore combined recording.
