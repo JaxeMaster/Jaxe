@@ -1,0 +1,187 @@
+/* The game's keys on the Controls page */
+.keys-head,
+.keys-tools {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--s10) var(--s16);
+}
+
+.keys-about {
+  margin: var(--s12) 0 var(--s14);
+  color: var(--muted);
+  font-size: var(--f13);
+  line-height: var(--l19);
+}
+
+.keys-about + .note {
+  margin-bottom: var(--s14);
+}
+
+.keys-notes {
+  display: grid;
+  gap: var(--s12);
+  margin-bottom: var(--s14);
+}
+
+.keys-notes .action-row {
+  margin-top: var(--s10);
+}
+
+.keys-bad {
+  margin: var(--s6) 0;
+  padding-left: var(--s18);
+  font-family: var(--mono);
+  overflow-wrap: anywhere;
+}
+
+.keys-tools > .text {
+  width: 280px;
+  max-width: 100%;
+}
+
+.keys-count {
+  min-height: var(--l18);
+  margin: var(--s6) 0;
+  color: var(--muted);
+  font-size: var(--f12-5);
+}
+
+.keys-row > .row-control {
+  max-width: 380px;
+  align-items: center;
+  gap: var(--s4);
+}
+
+.keys-list {
+  display: flex;
+  min-width: 0;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: var(--s6);
+}
+
+.keys-none {
+  align-self: center;
+  color: var(--muted);
+  font-size: var(--f12-5);
+}
+
+.key {
+  display: inline-flex;
+  max-width: 100%;
+  border: var(--line-width) solid var(--control-line);
+  border-radius: var(--r2);
+  background: var(--surface3);
+}
+
+.key-name,
+.key-remove {
+  display: inline-flex;
+  min-height: calc(var(--control) - 6px);
+  align-items: center;
+  border-radius: var(--r2);
+}
+
+.key-name {
+  min-width: 0;
+  gap: var(--s6);
+  padding: 0 var(--s4) 0 var(--s12);
+  font-size: var(--f12-5);
+  font-weight: var(--strong);
+}
+
+.key-name > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.key-remove {
+  justify-content: center;
+  padding: 0 var(--s8);
+  color: var(--muted);
+}
+
+.key-name:hover:enabled {
+  color: var(--accent);
+}
+
+.key-remove:hover:enabled {
+  color: var(--bad);
+}
+
+.key > :disabled {
+  opacity: var(--disabled);
+}
+
+.key.shared .icon:first-child {
+  color: var(--warn);
+}
+
+.key.shared .key-remove .icon {
+  color: inherit;
+}
+
+.keys-shared {
+  margin-top: var(--s4);
+  color: var(--warn);
+  font-size: var(--f12-5);
+}
+
+/* The question for a key */
+.press {
+  display: grid;
+  gap: var(--s14);
+  overflow: hidden auto;
+  padding: var(--s4);
+}
+
+.press-box {
+  display: grid;
+  min-height: 132px;
+  place-content: center;
+  justify-items: center;
+  padding: var(--s16);
+  border: 2px dashed var(--line2);
+  border-radius: var(--r3);
+  background: var(--surface);
+  color: var(--muted);
+  cursor: pointer;
+  font-size: var(--f14);
+  gap: var(--s10);
+  text-align: center;
+  user-select: none;
+}
+
+.press-box:focus {
+  border-color: var(--accent);
+  color: var(--text);
+}
+
+.press-answer:empty {
+  display: none;
+}
+
+.press-answer > .action-row {
+  margin-top: var(--s10);
+}
+
+.press-list {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--s8) var(--s14);
+  font-weight: var(--strong);
+}
+
+.press-list > .combo-box {
+  width: 230px;
+}
+
+.press-how {
+  color: var(--muted);
+  font-size: var(--f12-5);
+  line-height: var(--l18);
+}

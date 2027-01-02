@@ -120,6 +120,7 @@ Some of these projects run separately or install on request. Their authors maint
 | Thanks to | Project or contribution |
 | --- | --- |
 | [boink821-ux](https://github.com/boink821-ux/VCnetwork/issues/8#issuecomment-8295369831) and [Sacrilege7](https://github.com/boink821-ux/VCnetwork/issues/8#issuecomment-8297242430) | Identified and confirmed the conflict between VC Network and the phone web renderer. |
+| [saka](https://github.com/sak0a) | The [Tauri launcher](https://github.com/JaxeMaster/Jaxe/pull/662), including the settings interface, controls and launcher tests. |
 | letilav0 and ACDevkit | [VISE](https://github.com/letilav0/VISE) and [Kerosene](https://github.com/ACDevkit/Kerosene), including the versions Jaxe patches for compatibility. |
 | traidy2222 and the FasterMP contributors | [sixm, now FasterMP](https://github.com/JaxeMaster/Jaxe/releases/tag/v2026.12.18.3), and its multiplayer server browser. |
 | modpapi, [0x000NULL](https://github.com/0x000NULL/vicehook) and the Menyoo team | ScriptHook VI’s NativeDB via ViceHook for [co-op](crates/jaxe-coop/data/addresses.tsv), ViceHook’s [native calls](crates/jaxe-coop/src/game.rs) and Menyoo’s [benchmark plugin interface](tools/jaxe-bench-plugin/src/lib.rs). |

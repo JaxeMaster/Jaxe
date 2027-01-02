@@ -1,0 +1,180 @@
+.saves-profiles {
+  overflow: auto;
+}
+
+/* Room for the focus rings at the edge of what scrolls. */
+.saves-profiles,
+.saves-sources {
+  margin: 0 calc(var(--s4) * -1);
+  padding: 0 var(--s4) var(--s4);
+}
+
+.saves-profiles .note {
+  margin-bottom: var(--s16);
+}
+
+.saves-profiles fieldset {
+  min-width: 0;
+  margin: 0 0 var(--s20);
+  padding: 0;
+  border: 0;
+}
+
+.saves-profiles :is(legend, fieldset ~ label) {
+  display: block;
+  margin-bottom: var(--s8);
+  padding: 0;
+  color: var(--muted);
+  font-size: var(--f13);
+}
+
+.saves-choices {
+  max-height: 232px;
+  overflow: hidden auto;
+  border-radius: var(--r2);
+  background: var(--surface);
+}
+
+.saves-profile {
+  position: relative; /* Holds the hidden input, so that focus scrolls the list and not the dialog. */
+  display: flex;
+  min-height: calc(var(--control) + var(--s8));
+  align-items: center;
+  gap: var(--s12);
+  padding: 0 var(--s16);
+  border-radius: var(--r2);
+  cursor: pointer;
+}
+
+.saves-profile:hover {
+  background: var(--hover);
+}
+
+.saves-profile:has(:checked) {
+  background: var(--accent-soft);
+  font-weight: var(--strong);
+}
+
+.saves-profile input {
+  position: absolute;
+  opacity: 0;
+}
+
+.saves-mark {
+  width: 16px;
+  height: 16px;
+  flex: none;
+  border: 1px solid var(--line2);
+  border-radius: 50%;
+  background: var(--surface2);
+}
+
+:checked + .saves-mark {
+  border: 5px solid var(--solid, var(--accent));
+  background: var(--solidfg, var(--accentfg));
+}
+
+.saves-profile:has(:focus-visible) {
+  outline: var(--focus-width) solid var(--focus);
+  outline-offset: -2px;
+}
+
+.saves-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.saves-new {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s10);
+}
+
+.saves-new .text {
+  flex: 1 1 240px;
+}
+
+.saves-sources {
+  display: flex;
+  min-height: 0;
+  flex: 1;
+  flex-direction: column;
+  gap: var(--s10);
+  overflow: hidden auto;
+}
+
+.saves-source {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  gap: var(--s4);
+  padding: var(--s14) var(--s18);
+  color: var(--text);
+  cursor: pointer;
+  text-align: left;
+}
+
+.saves-source:hover {
+  background: var(--card-fill-hover);
+}
+
+.saves-source:focus-visible {
+  outline-offset: -2px;
+}
+
+.saves-head {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 2px var(--s16);
+  font-size: var(--f14);
+}
+
+.saves-date {
+  color: var(--muted);
+  font-size: var(--f12-5);
+  font-variant-numeric: tabular-nums;
+}
+
+.saves-slots {
+  font-size: var(--f13);
+  overflow-wrap: anywhere;
+}
+
+.saves-story {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s4);
+  margin: 2px 0;
+  font-size: var(--f13);
+}
+
+.saves-save {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0 var(--s16);
+}
+
+.saves-title {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.saves-title .chip {
+  margin-left: var(--s8);
+}
+
+.saves-about {
+  color: var(--muted);
+  font-size: var(--f12-5);
+  font-variant-numeric: tabular-nums;
+}
+
+.saves-path {
+  color: var(--faint);
+  font-size: var(--f12);
+  overflow-wrap: anywhere;
+}

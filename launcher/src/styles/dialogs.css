@@ -1,0 +1,313 @@
+.dialog {
+  width: var(--width);
+  max-width: calc(100% - 32px);
+  height: var(--height, fit-content);
+  max-height: calc(100% - 32px);
+  flex-direction: column;
+  padding: 0;
+  overflow: hidden;
+  border: var(--line-width) solid var(--line2);
+  border-radius: var(--r3);
+  background: var(--dialog);
+  box-shadow: var(--shadow-dialog);
+  color: var(--text);
+}
+
+.dialog[open] {
+  display: flex;
+}
+
+.dialog::backdrop {
+  background: var(--veil);
+}
+
+.dialog-head {
+  display: flex;
+  height: 54px;
+  flex: none;
+  justify-content: space-between;
+}
+
+.dialog-head h2 {
+  align-self: center;
+  margin-left: var(--s24);
+  overflow: hidden;
+  font: var(--heading-weight) var(--h15) var(--display);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.dialog-body {
+  display: flex;
+  min-height: 0;
+  flex: 1;
+  flex-direction: column;
+  margin: var(--s4) var(--s24) 0;
+  container: dialog / inline-size;
+}
+
+.dialog-foot {
+  display: flex;
+  flex: none;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: var(--s10);
+  padding: var(--s20) var(--s24) calc(22px * var(--space));
+}
+
+.dialog-foot .button {
+  min-width: 104px;
+}
+
+.question {
+  display: flex;
+  gap: var(--s18);
+  overflow: auto;
+}
+
+.question-icon {
+  display: grid;
+  width: 40px;
+  height: 40px;
+  flex: none;
+  place-items: center;
+  border-radius: var(--r2);
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.question.warning .question-icon {
+  background: var(--warn-soft);
+  color: var(--warn);
+}
+
+.question.error .question-icon {
+  background: var(--bad-soft);
+  color: var(--bad);
+}
+
+.question p + p {
+  margin-top: var(--s8);
+}
+
+.question p {
+  padding-top: 2px;
+  font-size: var(--f14);
+  line-height: var(--l21);
+}
+
+/* A long text to read, such as what a start uses */
+.listing {
+  min-height: 0;
+  flex: 1;
+  padding: var(--s14) var(--s16);
+  border: 0;
+  border-radius: var(--r2);
+  background: var(--surface);
+  color: var(--text);
+  font: var(--f12-5) / var(--l19) var(--mono);
+  resize: none;
+}
+
+/* Keys */
+.guide {
+  overflow: auto;
+}
+
+.guide-note {
+  margin-bottom: var(--s14);
+  color: var(--muted);
+  font-size: var(--f12-5);
+  line-height: var(--l18);
+}
+
+.guide > .note {
+  margin-bottom: var(--s14);
+}
+
+.guide-columns {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--s14);
+}
+
+.guide-card {
+  margin-bottom: var(--s14);
+  padding: var(--s18) var(--s20) calc(9px * var(--space));
+}
+
+.guide-card h3 {
+  margin-bottom: var(--s12);
+  font-size: var(--size);
+  font-weight: var(--strong);
+}
+
+.keys > div {
+  display: grid;
+  align-items: start;
+  grid-template-columns: minmax(0, var(--keys)) minmax(0, 1fr);
+  margin-bottom: calc(9px * var(--space));
+}
+
+.keys dd {
+  margin: 2px 0 0 var(--s12);
+  color: var(--muted);
+  font-size: var(--f13);
+}
+
+.keys kbd {
+  max-width: calc(100% - 10px);
+}
+
+/* Switches */
+.switches {
+  display: flex;
+  min-height: 0;
+  flex: 1;
+  flex-direction: column;
+  overflow: auto;
+}
+
+/* In a low window the whole body scrolls, not only the table. */
+.switch-table {
+  flex: 1 0 170px;
+  padding: 0 var(--s6) var(--s8);
+  overflow: hidden auto;
+}
+
+.switch-table table {
+  width: 100%;
+  border-collapse: separate;
+  border-spacing: 0;
+  font-size: var(--f12-5);
+  table-layout: fixed;
+}
+
+.switch-table th {
+  position: sticky;
+  z-index: 1;
+  top: 0;
+  padding: var(--s12) var(--s12) var(--s10);
+  background: var(--surface);
+  color: var(--faint);
+  font-size: var(--f11);
+  font-weight: var(--heavy);
+  text-align: left;
+}
+
+.switch-table th:nth-child(1) {
+  width: 262px;
+}
+
+.switch-table th:nth-child(2) {
+  width: 130px;
+}
+
+.switch-table th:nth-child(3) {
+  width: 160px;
+}
+
+.switch-table td {
+  padding: calc(9px * var(--space)) var(--s12);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.switch-table td:first-child {
+  border-radius: var(--r2-in) 0 0 var(--r2-in);
+  font-weight: var(--strong);
+}
+
+.switch-table td:last-child {
+  border-radius: 0 var(--r2-in) var(--r2-in) 0;
+}
+
+.switch-table td:nth-child(n + 2) {
+  color: var(--muted);
+}
+
+.switch-table td:nth-child(3):not(.none) {
+  color: var(--text);
+  font-weight: var(--strong);
+}
+
+.switch-table td:nth-child(3).own,
+.switch-table .mine td:first-child {
+  color: var(--accent);
+}
+
+/* Beside the colour, for those who do not see it. */
+.switch-mark {
+  margin-left: var(--s6);
+  vertical-align: -2px;
+}
+
+.switch-table tbody tr {
+  cursor: pointer;
+}
+
+.switch-table tbody tr:hover td {
+  background: var(--surface2);
+}
+
+.switch-table tr[aria-selected="true"] td,
+.switch-table tr[aria-selected="true"]:hover td {
+  background: var(--accent-soft);
+}
+
+.switch-table tr:focus-visible {
+  outline-offset: -2px;
+}
+
+.switch-about {
+  max-height: 110px;
+  flex: none;
+  margin-top: var(--s14);
+  padding: var(--s14) var(--s18);
+  overflow: auto;
+  font-size: var(--f13);
+}
+
+.switch-about h3 {
+  margin-bottom: var(--s4);
+  color: var(--accent);
+  font-weight: var(--heavy);
+}
+
+.switch-about h3:empty {
+  display: none;
+}
+
+.switch-insert {
+  display: flex;
+  flex: none;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s10);
+  margin-top: var(--s14);
+}
+
+.switch-insert label {
+  color: var(--muted);
+  font-weight: var(--strong);
+}
+
+.switch-insert .text {
+  width: 320px;
+}
+
+.switch-status {
+  min-width: 200px;
+  flex: 1;
+  margin-left: var(--s6);
+  color: var(--muted);
+  font-size: var(--f12-5);
+}
+
+.switch-card {
+  flex: none;
+  margin-top: var(--s12);
+  color: var(--muted);
+  font-size: var(--f12-5);
+}

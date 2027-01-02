@@ -1,0 +1,210 @@
+.page-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: var(--s16) var(--s24);
+  margin: var(--s6) 0 var(--s24);
+}
+
+.page-head > :first-child {
+  flex: 1 1 260px;
+}
+
+.page-head h1 {
+  font: var(--heading-weight) var(--h28)/1.3 var(--display);
+}
+
+.page-head p {
+  margin-top: var(--s4);
+  color: var(--muted);
+  font-size: var(--f14);
+}
+
+.page-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s8);
+}
+
+.section {
+  margin-bottom: var(--s26);
+}
+
+.section > .eyebrow {
+  margin: 0 0 var(--s10) 1px;
+}
+
+.section:last-child {
+  margin-bottom: 0;
+}
+
+.credit {
+  margin-top: var(--s26);
+  color: var(--faint);
+  font-size: var(--f12);
+  text-align: center;
+}
+
+/* A setting */
+.row {
+  position: relative;
+  display: grid;
+  min-height: calc(var(--control) + 28px * var(--space));
+  align-items: center;
+  grid-template: "text control more" auto "help help help" auto / minmax(0, 1fr) auto auto;
+  padding: var(--s12) var(--s18) var(--s12) var(--s20);
+}
+
+/* The line above a row, in from the card's edges. Rows can be hidden, also the first. */
+.row:not([hidden]) ~ .row::after {
+  position: absolute;
+  inset: 0 var(--s18) auto var(--s20);
+  height: var(--line-width);
+  background: var(--line);
+  content: "";
+}
+
+.row::before {
+  position: absolute;
+  inset: 0;
+  background: var(--hover);
+  content: "";
+  opacity: 0;
+  transition: opacity var(--pace) var(--ease);
+}
+
+.row:nth-child(1 of :not([hidden]))::before {
+  border-top-left-radius: var(--r3);
+  border-top-right-radius: var(--r3);
+}
+
+.row:nth-last-child(1 of :not([hidden]))::before {
+  border-bottom-left-radius: var(--r3);
+  border-bottom-right-radius: var(--r3);
+}
+
+.row:hover::before {
+  opacity: 1;
+}
+
+.row > * {
+  position: relative;
+}
+
+.row-text {
+  min-width: 0;
+  grid-area: text;
+  margin-right: calc(28px * var(--space));
+}
+
+.row-name {
+  display: flex;
+  align-items: center;
+  font-size: var(--f14-5);
+  font-weight: var(--strong);
+}
+
+.dot {
+  width: 6px;
+  height: 6px;
+  flex: none;
+  margin: 1px calc(9px * var(--space)) 0 0;
+  border-radius: 50%;
+  background: var(--accent);
+}
+
+.row-hint {
+  margin-top: 3px;
+  overflow: hidden;
+  color: var(--muted);
+  font-size: var(--f12-5);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.row-hint.whole {
+  overflow: visible;
+  white-space: normal;
+}
+
+.row-control {
+  display: flex;
+  min-width: 0;
+  grid-area: control;
+  justify-content: flex-end;
+}
+
+.row-more {
+  display: none;
+  grid-area: more;
+  margin: 0 calc(var(--s8) * -1) 0 var(--s8);
+}
+
+.row-help {
+  display: none;
+  grid-area: help;
+}
+
+/* Tools and fixes */
+.cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(300px, 100%), 1fr));
+  gap: var(--s12);
+}
+
+.tool {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--s14);
+  padding: calc(15px * var(--space)) var(--s18) var(--s16);
+  text-align: left;
+  transition: background-color var(--pace) var(--ease);
+}
+
+.tool:hover:not([aria-disabled="true"]) {
+  background: var(--card-fill-hover);
+}
+
+.tool[aria-disabled="true"] {
+  opacity: 0.6;
+}
+
+.tool-icon {
+  flex: none;
+  color: var(--accent);
+  line-height: 0;
+}
+
+.tool-text {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.tool-name {
+  display: block;
+  font-size: var(--f14-5);
+  font-weight: var(--strong);
+}
+
+.tool-about {
+  display: block;
+  margin-top: var(--s4);
+  color: var(--muted);
+  font-size: var(--f12-5);
+  line-height: var(--l18);
+}
+
+/* Search results */
+.result-page {
+  display: flex;
+  align-items: center;
+  margin: var(--s6) 0 var(--s10) 1px;
+  color: var(--muted);
+  font-size: var(--f13);
+  font-weight: var(--strong);
+  white-space: pre;
+}
+
+.result-page .icon {
+  margin-right: var(--s10);
+}

@@ -1,0 +1,4 @@
+{
+  "start.offerClassic": "この設定には Classic が必要です。Classic を開き、準備ができたらこの画面を閉じますか？ Classic でプレイまたはツールを選んでください。設定は共有されます。",
+  "start.requiresClassic": "この設定を使うには、このリリースの Jaxe-Classic-Launcher.cmd を開いてください。すべてのファイルを展開したか確認してください。"
+}

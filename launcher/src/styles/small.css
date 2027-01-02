@@ -1,0 +1,276 @@
+/* Small windows and high UI scales. Sizes are those of the content, so 150 % counts like a window two thirds as large.
+   The PowerShell launcher only narrows the help panel; here the parts make room for each other. Where a theme's larger
+   text needs the room earlier, 37em is 499.5px at the normal size. */
+
+@container body (width < 980px) {
+  .inspector {
+    width: min(var(--help-width) - 60px, 32cqw);
+  }
+
+  .with-help:not(.hide-help) > :is(.scroll, .banner) {
+    --help: calc(min(var(--help-width) - 60px, 32cqw) + var(--edge-end));
+  }
+}
+
+/* Beside the narrow panel, a setting's name goes above its control. */
+@container body ((860px <= width < max(980px, 480.5px + 37em)) and (not style(--help-place: hidden))) {
+  .with-help:not(.hide-help) .row {
+    padding-right: calc(22px * var(--space));
+    grid-template: "text more" auto "control control" auto "help help" auto / minmax(0, 1fr) auto;
+    row-gap: var(--s12);
+  }
+
+  .with-help:not(.hide-help) .row .row-text {
+    margin-right: 0;
+  }
+
+  .with-help:not(.hide-help) .row-control {
+    justify-content: flex-start;
+  }
+
+  .with-help:not(.hide-help) .swatch-row {
+    flex-direction: row-reverse;
+  }
+
+  .with-help:not(.hide-help) .swatch-name {
+    text-align: left;
+  }
+
+  .with-help:not(.hide-help) .toggle {
+    flex-direction: row-reverse;
+  }
+}
+
+/* No room for the panel, or a theme without it: each setting unfolds its own help instead. */
+@container body ((width < 860px) or style(--help-place: hidden)) {
+  .with-help:not(.hide-help) > .inspector {
+    display: none;
+  }
+
+  .with-help:not(.hide-help) > :is(.scroll, .banner) {
+    --help: 0px;
+  }
+
+  .with-help:not(.hide-help) .row-more {
+    display: inline-flex;
+  }
+
+  .with-help:not(.hide-help) .row-help {
+    display: block;
+    padding-bottom: var(--s6);
+  }
+}
+
+@container body (width < max(700px, 200.5px + 37em)) {
+  .scroll {
+    padding: var(--s8) var(--s16) var(--s16) var(--s24);
+  }
+
+  .banner:not(:empty) {
+    padding: var(--s8) calc(28px * var(--space)) 0 var(--s24);
+  }
+
+  .page-head {
+    margin-bottom: var(--s18);
+  }
+
+  .row {
+    padding-right: calc(22px * var(--space));
+    grid-template: "text more" auto "control control" auto "help help" auto / minmax(0, 1fr) auto;
+    row-gap: var(--s12);
+  }
+
+  .row .row-text {
+    margin-right: 0;
+  }
+
+  .row-control {
+    justify-content: flex-start;
+  }
+
+  .swatch-row,
+  .row-control .toggle {
+    flex-direction: row-reverse;
+  }
+
+  .swatch-name {
+    text-align: left;
+  }
+}
+
+/* The sidebar keeps its icons; their names show as tooltips. A theme can ask for this in a wide window too. */
+@container app ((width < 900px) or style(--sidebar-look: icons)) {
+  .app {
+    --sidebar: 64px;
+  }
+
+  .logo {
+    margin-left: 15px;
+  }
+
+  .logo-name,
+  .logo-plus,
+  .nav-name,
+  .sidebar-foot .version,
+  .account-text,
+  .community span {
+    display: none;
+  }
+
+  /* Without a scrollbar, the last icons fade where the list goes on. */
+  .nav {
+    padding-bottom: var(--s16);
+    scroll-padding-bottom: var(--s16);
+    mask-image: linear-gradient(#000 calc(100% - var(--s16)), transparent);
+    scrollbar-width: none;
+  }
+
+  .nav-group {
+    height: var(--line-width);
+    margin: var(--s10) var(--s14);
+    overflow: hidden;
+    background: var(--line);
+    text-indent: 100%;
+  }
+
+  .nav-item {
+    justify-content: center;
+    padding: 0;
+  }
+
+  .nav-item > .icon {
+    margin: 0;
+  }
+
+  .nav-count {
+    position: absolute;
+    top: 1px;
+    right: 4px;
+    font-size: var(--f10);
+  }
+
+  .sidebar-foot {
+    justify-items: center;
+    grid-template-columns: 1fr;
+    padding: var(--s8) 0;
+  }
+
+  .sidebar-foot .button {
+    width: 40px;
+    justify-content: center;
+    padding: 0;
+  }
+}
+
+@container app (width < 900px) {
+  .titlebar {
+    --edge: var(--s24);
+  }
+
+  .dock {
+    margin: var(--s10) var(--s16) var(--s14) var(--s24);
+  }
+}
+
+@container app (width < 760px) {
+  .play {
+    min-width: 120px;
+  }
+
+  .play-key {
+    display: none;
+  }
+
+  .search kbd {
+    display: none;
+  }
+}
+
+/* Large text needs the place of the chip: below 700px at 17px, but only below 500px at the normal 13.5px. */
+@container app (width < calc(57em - 270px)) {
+  .tweak-chip {
+    display: none;
+  }
+}
+
+/* A wide sidebar or large text can leave too little for the chip and the state's title in a larger window, too. */
+@container app (width >= 680px) {
+  @container dock-text (width < 14em) {
+    .tweak-chip {
+      display: none;
+    }
+  }
+}
+
+/* Low windows: the page gets the height. */
+@container app (height < 600px) {
+  .app {
+    --titlebar-now: min(var(--titlebar-height), 52px);
+  }
+
+  .logo {
+    margin-block: calc(var(--titlebar-now) / 2 - 16px) var(--s10);
+  }
+
+  .nav-item,
+  .nav-pill {
+    height: calc(var(--button) - 3px);
+  }
+
+  .search {
+    --search: min(var(--button), var(--titlebar-now) - 16px);
+    margin-top: calc((var(--titlebar-now) - var(--search)) / 2);
+  }
+
+  .preview-label {
+    margin-top: calc(var(--titlebar-now) / 2 - 12px);
+  }
+
+  .page-head {
+    margin: 0 0 var(--s16);
+  }
+
+  .page-head h1 {
+    font-size: var(--h24);
+  }
+
+  .dock {
+    margin-block: var(--s8) var(--s10);
+    padding: 6px 6px 6px var(--s10);
+  }
+
+  .dock-icon {
+    width: 34px;
+    height: 34px;
+  }
+
+  .play {
+    height: calc(var(--dock-height) - 28px);
+  }
+
+  .toast {
+    bottom: var(--s8);
+  }
+}
+
+@container dialog (width < 640px) {
+  .guide-columns {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 0;
+  }
+
+  .switch-table th:nth-child(1) {
+    width: auto;
+  }
+
+  /* The box below the table has the text of the picked switch. */
+  .switch-table :is(th, td):nth-child(3) {
+    display: none;
+  }
+
+  .switch-insert .text {
+    width: auto;
+    min-width: 120px;
+    flex: 1;
+  }
+}

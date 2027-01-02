@@ -1,0 +1,7 @@
+{
+  "launch.notSet": "(not set)",
+  "launch.copyFailed": "Could not copy launch info: {0}",
+  "launch.places": "These switches name files, folders or addresses. The game loads, writes or connects to what they name:\n\n{0}\n\nOnly allow them if you typed them yourself.",
+  "profile.game": "the game's own value",
+  "profile.level": "{0} (high is 2)"
+}

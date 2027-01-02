@@ -1,0 +1,26 @@
+{
+  "$schema": "https://raw.githubusercontent.com/JaxeMaster/Jaxe/main/launcher/schema/theme.schema.json",
+  "name": "Paper",
+  "author": "jaxe",
+  "base": "Red",
+  "colors": {
+    "bg": "#f4f1ea",
+    "side": "#ebe6db",
+    "surface": "#fffdf8",
+    "surface2": "#efeadf",
+    "surface3": "#e3dccd",
+    "line": "#e2dbcc",
+    "line2": "#bdb29b",
+    "text": "#2b2620",
+    "muted": "#585043",
+    "faint": "#655c4c",
+    "accent": "#8c2c1f",
+    "accent2": "#a8452f",
+    "accentFg": "#ffffff",
+    "good": "#27603d",
+    "warn": "#734a00",
+    "bad": "#9a2027",
+    "veil": "#2b262066",
+    "closeIcon": "#ffffff"
+  }
+}

@@ -1,0 +1,115 @@
+{
+  "$comment": "Everything a theme can set. See THEMES.md for players and src/theme/theme.ts for how it is applied. A token sets a CSS variable (var) or an attribute of <html> (attr); only the image has neither, for body::after draws it. It has a default, or a CSS value that follows other colours (derived), or neither when every built-in theme sets it: schema/settings.json has those colours under the same name (Bg for bg). Token ids are unique over all groups. After a change run: node tools/themes.mjs",
+  "groups": [
+    {
+      "id": "colors",
+      "tokens": [
+        { "id": "bg", "var": "--bg", "type": "color" },
+        { "id": "side", "var": "--side", "type": "color" },
+        { "id": "surface", "var": "--surface", "type": "color" },
+        { "id": "surface2", "var": "--surface2", "type": "color" },
+        { "id": "surface3", "var": "--surface3", "type": "color" },
+        { "id": "line", "var": "--line", "type": "color" },
+        { "id": "line2", "var": "--line2", "type": "color" },
+        { "id": "text", "var": "--text", "type": "color" },
+        { "id": "muted", "var": "--muted", "type": "color" },
+        { "id": "faint", "var": "--faint", "type": "color" },
+        { "id": "accent", "var": "--accent", "type": "color" },
+        { "id": "accent2", "var": "--accent2", "type": "color" },
+        { "id": "accentFg", "var": "--accentfg", "type": "color" },
+        { "id": "accentHover", "var": "--accent-hover", "type": "color", "derived": "color-mix(in srgb, var(--accent), #fff 12%)" },
+        { "id": "solid", "var": "--solid", "type": "color", "derived": "var(--accent)" },
+        { "id": "solidHover", "var": "--solid-hover", "type": "color", "derived": "var(--accent-hover)" },
+        { "id": "solidText", "var": "--solidfg", "type": "color", "derived": "var(--accentfg)" },
+        { "id": "accentSoft", "var": "--accent-soft", "type": "color", "derived": "color-mix(in srgb, var(--accent) calc(38 / 255 * 100%), transparent)" },
+        { "id": "hover", "var": "--hover", "type": "color", "derived": "color-mix(in srgb, var(--text) 4%, transparent)" },
+        { "id": "good", "var": "--good", "type": "color", "default": "#5cc08a" },
+        { "id": "warn", "var": "--warn", "type": "color", "default": "#e3b341" },
+        { "id": "bad", "var": "--bad", "type": "color", "default": "#e5646a" },
+        { "id": "goodSoft", "var": "--good-soft", "type": "color", "derived": "color-mix(in srgb, var(--good) calc(31 / 255 * 100%), transparent)" },
+        { "id": "warnSoft", "var": "--warn-soft", "type": "color", "derived": "color-mix(in srgb, var(--warn) calc(31 / 255 * 100%), transparent)" },
+        { "id": "badSoft", "var": "--bad-soft", "type": "color", "derived": "color-mix(in srgb, var(--bad) calc(31 / 255 * 100%), transparent)" },
+        { "id": "titleBar", "var": "--titlebar", "type": "color", "derived": "transparent" },
+        { "id": "dockColor", "var": "--dock", "type": "color", "derived": "var(--surface)" },
+        { "id": "dialog", "var": "--dialog", "type": "color", "derived": "var(--bg)" },
+        { "id": "veil", "var": "--veil", "type": "color", "default": "#0000007f" },
+        { "id": "cardLine", "var": "--card-line", "type": "color", "derived": "transparent" },
+        { "id": "controlLine", "var": "--control-line", "type": "color", "derived": "transparent" },
+        { "id": "focus", "var": "--focus", "type": "color", "derived": "var(--accent)" },
+        { "id": "scrollbar", "var": "--scrollbar", "type": "color", "derived": "var(--line2)" },
+        { "id": "closeButton", "var": "--close", "type": "color", "default": "#e81123" },
+        { "id": "closeIcon", "var": "--closefg", "type": "color", "default": "#ffffff" }
+      ]
+    },
+    {
+      "id": "background",
+      "tokens": [
+        { "id": "gradient", "var": "--gradient", "type": "gradient", "default": "none" },
+        { "id": "image", "type": "image", "default": "none" },
+        { "id": "imageOpacity", "var": "--image-opacity", "type": "number", "min": 0, "max": 1, "step": 0.05, "default": 0.35 },
+        { "id": "imageBlur", "var": "--image-blur", "type": "number", "unit": "px", "min": 0, "max": 60, "step": 1, "default": 0 },
+        { "id": "imageFit", "attr": "data-image-fit", "type": "choice", "choices": ["cover", "contain", "stretch", "tile"], "default": "cover" },
+        { "id": "imageX", "var": "--image-x", "type": "number", "unit": "%", "min": 0, "max": 100, "step": 1, "default": 50 },
+        { "id": "imageY", "var": "--image-y", "type": "number", "unit": "%", "min": 0, "max": 100, "step": 1, "default": 50 },
+        { "id": "titleBarOpacity", "var": "--titlebar-opacity", "type": "number", "min": 0, "max": 1, "step": 0.05, "default": 1 },
+        { "id": "sidebarOpacity", "var": "--sidebar-opacity", "type": "number", "min": 0, "max": 1, "step": 0.05, "default": 1 },
+        { "id": "cardOpacity", "var": "--card-opacity", "type": "number", "min": 0, "max": 1, "step": 0.05, "default": 1 },
+        { "id": "dockOpacity", "var": "--dock-opacity", "type": "number", "min": 0, "max": 1, "step": 0.05, "default": 1 }
+      ]
+    },
+    {
+      "id": "shape",
+      "tokens": [
+        { "id": "look", "attr": "data-look", "type": "choice", "choices": ["legacy", "redline"], "default": "legacy" },
+        { "id": "smallRadius", "var": "--r1", "type": "number", "unit": "px", "min": 0, "max": 12, "step": 1, "default": 5 },
+        { "id": "controlRadius", "var": "--r2", "type": "number", "unit": "px", "min": 0, "max": 24, "step": 1, "default": 8 },
+        { "id": "cardRadius", "var": "--r3", "type": "number", "unit": "px", "min": 0, "max": 40, "step": 1, "default": 12 },
+        { "id": "roundRadius", "var": "--round", "type": "number", "unit": "px", "min": 0, "max": 12, "step": 1, "default": 12 },
+        { "id": "lineWidth", "var": "--line-width", "type": "number", "unit": "px", "min": 1, "max": 3, "step": 1, "default": 1 },
+        { "id": "focusWidth", "var": "--focus-width", "type": "number", "unit": "px", "min": 2, "max": 4, "step": 1, "default": 2 },
+        { "id": "shadow", "var": "--shadow", "type": "number", "min": 0, "max": 2, "step": 0.1, "default": 1 }
+      ]
+    },
+    {
+      "id": "text",
+      "tokens": [
+        { "id": "font", "var": "--font", "type": "font", "default": "\"Segoe UI Variable Text\", \"Segoe UI\", system-ui, sans-serif" },
+        { "id": "headingFont", "var": "--display", "type": "font", "default": "\"Segoe UI Variable Display\", \"Segoe UI\", system-ui, sans-serif" },
+        { "id": "codeFont", "var": "--mono", "type": "font", "default": "\"Cascadia Mono\", Consolas, Menlo, ui-monospace, monospace" },
+        { "id": "size", "var": "--size", "type": "number", "unit": "px", "min": 12, "max": 17, "step": 0.5, "default": 13.5 },
+        { "id": "headingSize", "var": "--heading-size", "type": "number", "min": 0.7, "max": 1.5, "step": 0.05, "default": 1 },
+        { "id": "weight", "var": "--weight", "type": "number", "min": 300, "max": 500, "step": 50, "default": 400 },
+        { "id": "strongWeight", "var": "--strong", "type": "number", "min": 400, "max": 900, "step": 50, "default": 600 },
+        { "id": "headingWeight", "var": "--heading-weight", "type": "number", "min": 300, "max": 900, "step": 50, "default": 600 },
+        { "id": "lineHeight", "var": "--leading", "type": "number", "min": 0.9, "max": 1.4, "step": 0.05, "default": 1 },
+        { "id": "letterSpacing", "var": "--letter-spacing", "type": "number", "unit": "px", "min": -0.3, "max": 1, "step": 0.1, "default": 0 }
+      ]
+    },
+    {
+      "id": "layout",
+      "tokens": [
+        { "id": "density", "attr": "data-density", "type": "choice", "choices": ["compact", "normal", "roomy"], "default": "normal" },
+        { "id": "sidebar", "attr": "data-sidebar", "type": "choice", "choices": ["left", "right"], "default": "left" },
+        { "id": "sidebarLook", "attr": "data-sidebar-look", "type": "choice", "choices": ["full", "icons"], "default": "full" },
+        { "id": "sidebarWidth", "var": "--sidebar-width", "type": "number", "unit": "px", "min": 200, "max": 340, "step": 4, "default": 228 },
+        { "id": "help", "attr": "data-help", "type": "choice", "choices": ["right", "left", "hidden"], "default": "right" },
+        { "id": "helpWidth", "var": "--help-width", "type": "number", "unit": "px", "min": 260, "max": 480, "step": 2, "default": 334 },
+        { "id": "dock", "attr": "data-dock", "type": "choice", "choices": ["bottom", "top"], "default": "bottom" },
+        { "id": "dockHeight", "var": "--dock-height", "type": "number", "unit": "px", "min": 60, "max": 96, "step": 2, "default": 68 },
+        { "id": "titleBarHeight", "var": "--titlebar-height", "type": "number", "unit": "px", "min": 52, "max": 88, "step": 2, "default": 60 },
+        { "id": "controlHeight", "var": "--control-height", "type": "number", "unit": "px", "min": 34, "max": 46, "step": 1, "default": 38 },
+        { "id": "controlWidth", "var": "--control-width", "type": "number", "unit": "px", "min": 240, "max": 360, "step": 10, "default": 340 },
+        { "id": "contentWidth", "var": "--content-width", "type": "number", "unit": "px", "min": 720, "max": 2400, "step": 20, "default": 1120 },
+        { "id": "contentAlign", "attr": "data-content-align", "type": "choice", "choices": ["center", "left"], "default": "center" },
+        { "id": "everyday", "attr": "data-everyday", "type": "choice", "choices": ["shown", "hidden"], "default": "shown" }
+      ]
+    },
+    {
+      "id": "motion",
+      "tokens": [
+        { "id": "animations", "attr": "data-animations", "type": "choice", "choices": ["on", "off"], "default": "on" },
+        { "id": "speed", "var": "--speed", "type": "number", "min": 0.25, "max": 4, "step": 0.05, "default": 1 }
+      ]
+    }
+  ]
+}

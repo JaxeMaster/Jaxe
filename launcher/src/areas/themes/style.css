@@ -1,0 +1,156 @@
+.themes-under {
+  grid-column: 1 / -1;
+  min-width: 0;
+  margin-top: 14px;
+}
+
+.themes-look {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 16px;
+  margin-bottom: 18px;
+}
+
+.themes-look > .row-text {
+  flex: 1 1 260px;
+  margin-right: 0;
+}
+
+.themes-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 16px;
+}
+
+.themes-under h3 {
+  color: var(--muted);
+  font-size: var(--f13);
+  font-weight: var(--strong);
+}
+
+.themes-under .themes-hint {
+  max-width: 70ch;
+  margin-top: 6px;
+  color: var(--muted);
+  font-size: var(--f12-5);
+  line-height: 18px;
+}
+
+.themes-list {
+  margin-top: 8px;
+}
+
+.themes-own {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 12px;
+  padding: 6px 0;
+}
+
+.themes-pick {
+  display: flex;
+  min-width: 0;
+  flex: 1 1 220px;
+  align-items: center;
+  gap: 12px;
+  padding: 4px 8px 4px 4px;
+  border-radius: var(--r2);
+  text-align: left;
+}
+
+.themes-pick:hover:enabled:not([aria-disabled]) {
+  background: var(--hover);
+}
+
+.themes-pick .item-title {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px 10px;
+}
+
+.themes-pick .item-about {
+  display: block;
+}
+
+.themes-disc {
+  display: grid;
+  width: 36px;
+  height: 36px;
+  flex: none;
+  padding: 3px;
+  border: 2px solid transparent;
+  border-radius: 50%;
+}
+
+.themes-pick:hover:enabled .themes-disc {
+  border-color: var(--line2);
+}
+
+.themes-pick[aria-checked="true"] .themes-disc {
+  border-color: var(--text);
+}
+
+.themes-disc > .icon {
+  display: none;
+  place-self: center;
+}
+
+.broken .themes-disc > .swatch {
+  display: none;
+}
+
+.broken .themes-disc > .icon {
+  display: block;
+  color: var(--warn);
+}
+
+.themes-own .action-row {
+  gap: 2px;
+}
+
+.themes-under .themes-notes {
+  display: grid;
+  flex-basis: 100%;
+  gap: 4px;
+  margin-left: 52px;
+}
+
+.themes-menu {
+  position: fixed;
+  inset: auto;
+  min-width: 170px;
+  margin: 0;
+  padding: 5px;
+  overflow: hidden auto;
+  border: 1px solid var(--line2);
+  border-radius: var(--r2);
+  background: var(--surface);
+  box-shadow: var(--shadow-list);
+  color: var(--text);
+}
+
+.themes-menu-item {
+  display: flex;
+  width: 100%;
+  min-height: 34px;
+  align-items: center;
+  gap: 10px;
+  padding: 0 12px;
+  border-radius: 5px;
+  font-size: var(--f13);
+  text-align: left;
+}
+
+.themes-menu-item:is(:hover, :focus) {
+  background: var(--surface3);
+}
+
+.themes-rename .text {
+  width: 100%;
+}

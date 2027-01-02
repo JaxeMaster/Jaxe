@@ -1,0 +1,7 @@
+.shaders-storage {
+  overflow: hidden auto;
+}
+
+.shaders-storage .item-title {
+  user-select: text;
+}

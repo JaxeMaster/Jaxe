@@ -1,0 +1,66 @@
+{
+  "$comment": "More values of a theme beside theme-values.json. src-tauri/src/themes/values.rs and src/theme/tokens.ts have to judge them alike, but only the first looks inside a picture (wrongInside).",
+  "color": {
+    "fits": ["#28d7fe", "#2DF", "#28D7FE80", "#000"],
+    "wrong": ["", "#", "28d7fe", "#12", "#1234", "#12345", "#1234567", "#123456789", "#gggggg", "red", "rgb(1,2,3)", " #28d7fe", "#28d7fe ", "#28d7fé", "var(--bg)", "url(x)"]
+  },
+  "font": {
+    "fits": ["Bahnschrift", "\"Segoe UI\", system-ui, sans-serif", "'Cascadia Mono', monospace", "游ゴシック", "Source Sans 3", "'Uneven, Quotes\""],
+    "wrong": ["", " , ", "Arial,", "Arial, \"\", serif", "a; color: red", "url(x)", "var(--x)", "a/b", "a\\62", "a\nb", "a}b", "Noto_Sans"]
+  },
+  "gradient": {
+    "fits": [
+      "linear-gradient(135deg, #0b1020, #28d7fe)",
+      "LINEAR-GRADIENT(to right, red 0%, rgb(0 0 0) 50.5%, transparent)",
+      "radial-gradient(circle at 20% 30%, rgba(40, 215, 254, .4), transparent 60%), linear-gradient(#000, #111)",
+      "repeating-conic-gradient(from 0.25turn, hsl(200 80% 50%) 0 10%, hsla(200, 80%, 50%, 0.5) 0 20%)",
+      "linear-gradient(in oklab 45deg, color-mix(in srgb, #fff 20%, #000), #000)\n"
+    ],
+    "wrong": [
+      "",
+      "none",
+      "red",
+      "linear-gradient",
+      "linear-gradient(#fff, #000",
+      "linear-gradient(#fff, #000))",
+      "linear-gradient(#fff, #000) red",
+      "linear-gradient(#fff, #000) linear-gradient(#fff, #000)",
+      "linear-gradient(#fff, #000),",
+      "red linear-gradient(#fff, #000)",
+      "linear-gradient(#fff, var(--bg))",
+      "linear-gradient(#fff, calc(1px + 2px), #000)",
+      "linear-gradient(#fff, url(https://example.com))",
+      "url(https://example.com)",
+      "url(data:image/png;base64,AAAA)",
+      "image-set(linear-gradient(#fff, #000) 1x)",
+      "linear-gradient(#fff, #000); color: red",
+      "linear-gradient(\"a\", #000)",
+      "linear-gradient(#fff, /* */ #000)",
+      "linear-gradient(#fff, \\75rl(x))",
+      "linear-gradient(linear-gradient(#fff, #000))",
+      "rgb(1 2 3)"
+    ]
+  },
+  "image": {
+    "fits": [
+      "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7",
+      "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==",
+      "data:image/webp;base64,UklGRhoAAABXRUJQVlA4TA0AAAAvAAAAEAcQERGIiP4HAA=="
+    ],
+    "wrong": [
+      "",
+      "none",
+      "https://example.com/x.png",
+      "x.png",
+      "file:///C:/x.png",
+      "data:image/svg+xml;base64,PHN2Zz48L3N2Zz4=",
+      "data:text/html;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7",
+      "data:image/gif,R0lGODlhAQABAIAAAAAAAP",
+      "data:image/gif;base64,R0lGODlhAQABA\"); x: url(y"
+    ],
+    "wrongInside": [
+      "data:image/png;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7",
+      "data:image/png;base64,PHNjcmlwdD4="
+    ]
+  }
+}

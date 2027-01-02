@@ -1,0 +1,42 @@
+.reports-form {
+  display: flex;
+  min-height: 0;
+  flex-direction: column;
+  overflow: auto;
+  gap: var(--s14);
+  /* The focus rings of what is inside. */
+  margin: 0 calc(var(--s4) * -1);
+  padding: 0 var(--s4) var(--s4);
+}
+
+.reports-form > * {
+  flex: none;
+}
+
+.reports-note {
+  color: var(--muted);
+  font-size: var(--f13);
+  line-height: var(--l19);
+}
+
+/* Gives way in a small window, so that what goes with the text stays in view. */
+.reports-form > .reports-words {
+  height: 200px;
+  min-height: 62px;
+  flex: 0 1 auto;
+  margin: 0;
+  padding: var(--s10) var(--s12);
+  font: inherit;
+  line-height: var(--l20);
+  resize: none;
+}
+
+.reports-state {
+  min-height: var(--l18);
+  color: var(--muted);
+  font-size: var(--f12-5);
+}
+
+.reports-state.bad {
+  color: var(--bad);
+}

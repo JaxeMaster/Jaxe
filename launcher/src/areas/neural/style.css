@@ -1,0 +1,54 @@
+/* The packages on the Neural rendering page, and their dialog. */
+.neural-card,
+.neural-downloads {
+  display: grid;
+  gap: var(--s14);
+}
+
+.neural-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s12) var(--s24);
+}
+
+.neural-head > p {
+  flex: 1 1 260px;
+}
+
+.neural-head > p,
+.neural-reason {
+  color: var(--muted);
+  font-size: var(--f13);
+  line-height: var(--l19);
+}
+
+.neural-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s6);
+}
+
+.neural-downloads {
+  overflow: hidden auto;
+}
+
+.dialog:has(.neural-downloads) .button[aria-disabled="true"] {
+  opacity: var(--disabled);
+}
+
+.neural-progress {
+  display: flex;
+  justify-content: space-between;
+  gap: var(--s14);
+  color: var(--accent);
+  font-size: var(--f13);
+  font-weight: var(--strong);
+}
+
+.neural-name {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s4) var(--s10);
+}

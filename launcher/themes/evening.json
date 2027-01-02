@@ -1,0 +1,49 @@
+{
+  "$schema": "https://raw.githubusercontent.com/JaxeMaster/Jaxe/main/launcher/schema/theme.schema.json",
+  "name": "Evening Sky",
+  "author": "jaxe",
+  "base": "Purple",
+  "colors": {
+    "bg": "#171533",
+    "side": "#100f26",
+    "surface": "#1f1c42",
+    "surface2": "#2b2856",
+    "surface3": "#38346a",
+    "line": "#ffffff1f",
+    "line2": "#ffffff40",
+    "text": "#f6f2ff",
+    "muted": "#cdc5e6",
+    "faint": "#bab2d8",
+    "accent": "#ffb38a",
+    "accent2": "#ff8fa3",
+    "accentFg": "#2a1420",
+    "accentSoft": "#ffb38a1c",
+    "cardLine": "#ffffff1a",
+    "dialog": "#1d1a3d"
+  },
+  "background": {
+    "gradient": "radial-gradient(120% 90% at 85% 110%, #6b3350 0%, rgb(107 51 80 / 0%) 60%), linear-gradient(200deg, #0f1030 0%, #221c4c 55%, #43265a 100%)",
+    "image": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAKAAAACgAgMAAAD2oY++AAAADFBMVEUAAAD///+yvuh4grS8vq5jAAAAAXRSTlMAQObYZgAAAFlJREFUeNrt2LEJgDAQhtFfbCwcIiM4gqM5mqO5gQgHErj32pDmyyVFEuoOCX6zSJAktwTQ8GoPhQCAnlYJZkp5xecLmfzfpj7pm5P0/PHB3mV6Rmn/+br6AIAiAwahN2SvAAAAAElFTkSuQmCC",
+    "imageFit": "tile",
+    "imageOpacity": 0.6,
+    "imageX": 0,
+    "imageY": 0,
+    "sidebarOpacity": 0.45,
+    "cardOpacity": 0.6,
+    "dockOpacity": 0.75
+  },
+  "shape": {
+    "smallRadius": 8,
+    "controlRadius": 14,
+    "cardRadius": 20
+  },
+  "layout": {
+    "sidebar": "right",
+    "dock": "top",
+    "help": "left",
+    "contentAlign": "left"
+  },
+  "motion": {
+    "speed": 0.8
+  }
+}

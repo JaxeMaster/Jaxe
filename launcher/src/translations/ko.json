@@ -1,0 +1,4 @@
+{
+  "start.offerClassic": "이 옵션은 Classic을 사용합니다. Classic을 열고 준비되면 이 창을 닫을까요? Classic에서 플레이 또는 도구를 선택하세요. 설정은 공유됩니다.",
+  "start.requiresClassic": "이 옵션을 사용하려면 이 버전의 Jaxe-Classic-Launcher.cmd를 여세요. 압축을 모두 풀었는지 확인하세요."
+}

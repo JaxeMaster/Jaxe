@@ -1,0 +1,413 @@
+/* The Play page. */
+.play-columns {
+  display: grid;
+  grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr);
+  gap: var(--s26) var(--s20);
+}
+
+.play-page > * + * {
+  margin-top: var(--s26);
+}
+
+.play-page .section {
+  margin-bottom: 0;
+}
+
+/* The last card of a column ends where the other column does. */
+.play-columns > div,
+.play-columns .section:last-child {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+}
+
+.play-columns > div {
+  gap: var(--s26);
+}
+
+.play-columns .section:last-child,
+.play-columns .section:last-child > .card {
+  flex: 1;
+}
+
+.play-columns .item-list {
+  margin: calc(-9px * var(--space)) 0;
+}
+
+.play-folder {
+  display: grid;
+  align-content: start;
+  gap: var(--s14);
+}
+
+.play-folder.unknown {
+  visibility: hidden;
+}
+
+.play-state {
+  align-items: flex-start;
+}
+
+.play-title {
+  font: var(--heading-weight) var(--h20)/1.3 var(--display);
+}
+
+.play-sub {
+  margin-top: var(--s4);
+  color: var(--muted);
+  line-height: var(--l19);
+}
+
+.play-path {
+  padding: calc(9px * var(--space)) var(--s12);
+  border-radius: var(--r2);
+  background: var(--surface2);
+  font-size: var(--f12-5);
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+
+.play-status {
+  padding-top: var(--s14);
+  border-top: var(--line-width) solid var(--line);
+  color: var(--muted);
+  font-size: var(--f12-5);
+  line-height: var(--l19);
+  white-space: pre-wrap;
+}
+
+.play-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--s4) var(--s20);
+  margin: 0 0 var(--s10) 1px;
+}
+
+.play-head p {
+  color: var(--faint);
+  font-size: var(--f12-5);
+}
+
+/* The everyday settings: the rows of their pages, closer together and two beside each other. */
+.play-everyday {
+  container: everyday / inline-size;
+}
+
+.play-everyday-pages {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 0 var(--s4);
+  margin-block: calc(-4px * var(--space));
+  color: var(--faint);
+  font-size: var(--f12-5);
+}
+
+.play-everyday-pages > span {
+  margin-right: var(--s4);
+}
+
+.play-everyday-pages .button {
+  min-height: calc(var(--button) - 8px);
+  padding: 0 var(--s8);
+  font-size: var(--f12-5);
+}
+
+.play-everyday-rows {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  align-items: start;
+  padding: var(--s6) 0;
+}
+
+/* A list is narrower here, but no wider than the theme has it, and grows with the text. */
+.play-everyday-rows .combo-box {
+  width: min(var(--control-width), 15em);
+}
+
+/* The choices need no more than their own width here, so that the name beside them keeps its room. */
+.play-everyday-rows .seg {
+  min-width: 0;
+}
+
+.play-everyday-rows .seg-item {
+  padding: 0 var(--s8);
+}
+
+/* With no line of text under it, a name stays beside its control in smaller windows than on a settings page. */
+.play-everyday-rows .row {
+  min-height: calc(var(--control) + 14px * var(--space));
+  grid-template: "text control more" auto "help help help" auto / minmax(0, 1fr) auto auto;
+  padding-block: calc(7px * var(--space));
+  row-gap: 0;
+}
+
+.play-everyday-rows .row-control {
+  justify-content: flex-end;
+}
+
+.play-everyday-rows .row-control .toggle {
+  flex-direction: row;
+}
+
+/* Two rows beside each other have no line between them, and the mark under the pointer is a box of its own. */
+.play-everyday .card.play-everyday-rows .row::after {
+  content: none;
+}
+
+.play-everyday .card.play-everyday-rows .row::before {
+  inset: 0 var(--s6);
+  border-radius: var(--r2);
+}
+
+.play-everyday-rows .row .row-text {
+  margin-right: var(--s16);
+}
+
+/* Only why a setting is off stays under its name; the rest is in its help. */
+.play-everyday-rows .row-hint:not(.whole) {
+  display: none;
+}
+
+/* This page has no help panel, so each row unfolds its own, in a window of any size. */
+.play-everyday-rows .row-more {
+  display: inline-flex;
+  min-height: calc(var(--control) - 6px);
+  width: calc(var(--control) - 6px);
+  margin-left: var(--s4);
+}
+
+.play-everyday-rows .row-help {
+  display: block;
+  padding: var(--s8) 0 var(--s6);
+}
+
+.play-profiles {
+  display: grid;
+  /* The last name is the longest, and "your card" can stand beside it. */
+  grid-template-columns: repeat(3, minmax(0, 1fr)) minmax(0, 1.2fr);
+  gap: var(--s12);
+}
+
+.play-profile {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s6);
+  padding: var(--s14) var(--s16) calc(15px * var(--space));
+  text-align: left;
+  transition: background-color var(--pace) var(--ease);
+}
+
+.play-profile:hover:enabled:not([aria-pressed="true"]) {
+  background: var(--card-fill-hover);
+}
+
+.play-profile[aria-pressed="true"] {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  cursor: default;
+}
+
+.play-profile:disabled {
+  opacity: 0.6;
+}
+
+.play-profile-head {
+  display: flex;
+  min-height: var(--l20);
+  align-items: center;
+  gap: var(--s8);
+}
+
+.play-profile-name {
+  min-width: 0;
+  font: var(--heading-weight) var(--h15)/1.3 var(--display);
+}
+
+.play-profile-mark {
+  display: grid;
+  width: 18px;
+  height: 18px;
+  flex: none;
+  place-items: center;
+  margin-left: auto;
+  border-radius: min(50%, var(--round));
+  background: var(--solid, var(--accent));
+  color: var(--solidfg, var(--accentfg));
+}
+
+.play-profile:not([aria-pressed="true"]) .play-profile-mark {
+  visibility: hidden;
+}
+
+.play-profile-about {
+  color: var(--muted);
+  font-size: var(--f12-5);
+  line-height: var(--l18);
+}
+
+.play-low {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--s10) var(--s20);
+  margin-top: var(--s12);
+}
+
+.play-setup .item-title {
+  display: flex;
+  min-height: 24px;
+  align-items: center;
+  gap: var(--s4);
+}
+
+.play-setup-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.play-setup.empty .item-title {
+  color: var(--muted);
+}
+
+.play-setup .item-about {
+  margin-top: 0;
+}
+
+.play-edit.button {
+  width: 28px;
+  min-height: 24px;
+  border-radius: var(--r1);
+}
+
+.play-columns .play-setup.item {
+  padding: calc(9px * var(--space)) 0;
+}
+
+.play-rename {
+  display: grid;
+  gap: var(--s10);
+  color: var(--muted);
+  font-size: var(--f13);
+}
+
+.play-session {
+  display: flex;
+  min-height: 62px;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s16) calc(32px * var(--space));
+}
+
+.play-stats {
+  display: grid;
+  min-width: min(420px, 100%);
+  flex: 3;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: var(--s16);
+}
+
+.play-stats dt {
+  color: var(--muted);
+  font-size: var(--f12);
+}
+
+.play-stat {
+  margin: 3px 0 2px;
+  font: var(--heading-weight) var(--h20)/1.3 var(--display);
+}
+
+.play-stat.warn {
+  color: var(--warn);
+}
+
+.play-stat-about {
+  color: var(--faint);
+  font-size: var(--f12);
+}
+
+.play-session > .note {
+  min-width: 220px;
+  flex: 1.4;
+}
+
+.play-none {
+  color: var(--muted);
+}
+
+/* Where the gamepad is. The browser itself shows the focus only after a key. */
+:root[data-play-pad] :is(button, input, [tabindex]):focus {
+  outline: var(--focus-width) solid var(--focus);
+  outline-offset: 2px;
+}
+
+:root[data-play-pad] .check :focus + .check-box {
+  outline: var(--focus-width) solid var(--focus);
+  outline-offset: 2px;
+}
+
+@container body (width < 1180px) {
+  .play-profiles {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@container body (width < 1000px) {
+  .play-columns {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .play-setup > .action-row .icon {
+    display: none;
+  }
+}
+
+@container body (860px <= width < 1000px) {
+  .play-stats {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@container body (width < 860px) {
+  .play-columns {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+/* Beside each other only where a name and its control have room in half of the card: 945px at the normal text size. */
+@container everyday (width < 70em) {
+  .play-everyday-rows {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+/* Too narrow for that as well, 513px at the normal text size: the name goes above its control. */
+@container everyday (width < 38em) {
+  .play-everyday-rows .row {
+    grid-template: "text more" auto "control control" auto "help help" auto / minmax(0, 1fr) auto;
+    row-gap: var(--s6);
+  }
+
+  .play-everyday-rows .row .row-text {
+    margin-right: 0;
+  }
+
+  .play-everyday-rows .row-control {
+    justify-content: flex-start;
+  }
+
+  .play-everyday-rows .row-control .toggle {
+    flex-direction: row-reverse;
+  }
+}
+
+@container body (width < 620px) {
+  .play-stats {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
