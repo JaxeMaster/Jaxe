@@ -327,14 +327,15 @@ fn last(kind: u32) -> &'static AtomicU64 {
 /// The next tick after now and after the last one a wait for `kind` ended
 /// on (an event happens once per tick: a wait woken a little early must not
 /// let the next one end on the same tick), and how long until it.
-fn next_tick(kind: u32) -> (u64, Duration) {
+fn next_tick(kind: u32) -> (u64, Duration, Instant) {
     let mut clock = clock();
     let c = clock.get_or_insert_with(|| Clock {
         start: Instant::now(),
         interval: SIXTIETH,
         first: 0,
     });
-    let elapsed = c.start.elapsed().as_nanos();
+    let sampled = Instant::now();
+    let elapsed = sampled.saturating_duration_since(c.start).as_nanos();
     let interval = c.interval.as_nanos().max(1);
     let tick =
         (c.first + (elapsed / interval + 1) as u64).max(last(kind).load(Ordering::Relaxed) + 1);
@@ -342,7 +343,27 @@ fn next_tick(kind: u32) -> (u64, Duration) {
     (
         tick,
         Duration::from_nanos(at.saturating_sub(elapsed) as u64),
+        sampled,
     )
+}
+
+// A thread can be preempted between sampling the clock and entering
+// the timer. A relative sleep would then wait the same interval twice.
+fn remaining_tick(wait: Duration, elapsed: Duration) -> Duration {
+    wait.saturating_sub(elapsed)
+}
+
+fn use_frame_deadline() -> bool {
+    static ENABLED: OnceLock<bool> = OnceLock::new();
+    *ENABLED.get_or_init(|| std::env::var("JAXE_FRAME_DEADLINE").as_deref() == Ok("1"))
+}
+
+#[test]
+fn frame_wait_charges_setup_time_and_never_wraps_after_preemption() {
+    let ms = Duration::from_millis;
+    assert_eq!(remaining_tick(ms(12), ms(0)), ms(12));
+    assert_eq!(remaining_tick(ms(12), ms(5)), ms(7));
+    assert_eq!(remaining_tick(ms(12), ms(20)), Duration::ZERO);
 }
 
 /// Thread-local high-resolution waitable timer (`CREATE_WAITABLE_TIMER_HIGH_RESOLUTION`),
@@ -437,7 +458,7 @@ pub(crate) extern "system" fn wait(
     title_role!("title: waits for frame events");
     let _zones = crate::submitzones::enter(crate::submitzones::Place::FrameWait);
     let origin = kind == ORIGIN;
-    let (mut tick, mut wait) = next_tick(kind);
+    let (mut tick, mut wait, mut sampled) = next_tick(kind);
     let limit = Duration::from_millis(u64::from(timeout_ms));
     // A poll: its time is up before the clock's next tick can come.
     let _timed = crate::framewaits::call(if limit < clock_interval() {
@@ -461,6 +482,7 @@ pub(crate) extern "system" fn wait(
         // generation shows as a judder.
         let begun = *LAST_BEGIN.lock().unwrap_or_else(|e| e.into_inner());
         let now = Instant::now();
+        sampled = now;
         wait = begun.map_or(Duration::ZERO, |b| {
             (b + clock_interval()).saturating_duration_since(now)
         });
@@ -474,25 +496,38 @@ pub(crate) extern "system" fn wait(
     let extra = if adaptive { adaptive::hold(wait, limit) } else { Duration::ZERO };
     let before = (!extra.is_zero()).then(Instant::now);
     wait += extra;
-    crate::framewaits::slept(wait.min(limit).as_micros() as u64);
+    // Keep timeout classification and the original tick. Deduct elapsed
+    // time only from the sleep, including any adaptive hold.
+    let requested = wait.min(limit);
+    let sleep_for = if use_frame_deadline() {
+        remaining_tick(requested, sampled.elapsed())
+    } else {
+        requested
+    };
+    crate::framewaits::slept(sleep_for.as_micros() as u64);
     // Opt-in skip of `Sleep(0)` yields when a wait duration is already zero
     // (late frames and zero-timeout origin polls).
     let skip_zero = skip_zero_sleep();
     let hr = if wait > limit {
-        if !skip_zero || !limit.is_zero() {
-            pace_sleep(limit);
+        if !skip_zero || !sleep_for.is_zero() {
+            pace_sleep(sleep_for);
         }
         TIMEOUT
     } else {
-        if !skip_zero || !wait.is_zero() {
-            pace_sleep(wait);
+        if !skip_zero || !sleep_for.is_zero() {
+            pace_sleep(sleep_for);
         }
         last(kind).fetch_max(tick, Ordering::Relaxed);
         if adaptive {
             let now = Instant::now();
             adaptive::completed(now);
             if let Some(start) = before {
-                let elapsed = now.saturating_duration_since(start).saturating_sub(wait - extra);
+                let base = if use_frame_deadline() {
+                    remaining_tick(wait - extra, start.saturating_duration_since(sampled))
+                } else {
+                    wait - extra
+                };
+                let elapsed = now.saturating_duration_since(start).saturating_sub(base);
                 crate::work::HELD_US.fetch_add(elapsed.as_micros() as u64, Ordering::Relaxed);
             }
         }
