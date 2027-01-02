@@ -367,6 +367,7 @@ tooldesc.Repair Pipelines|Isole les fichiers endommag\u00e9s du cache du pilote 
 msg.repairBusy|Fermez le jeu et le compilateur de shaders.
 msg.repairError|V\u00e9rification impossible. V\u00e9rifiez les fichiers du jeu et le dossier du cache.
 msg.repairDone|{0} pipelines v\u00e9rifi\u00e9s. {1} entr\u00e9es isol\u00e9es pour reconstruction. {2} ignor\u00e9es.
+msg.radvOverlayRetry|Play s\u2019est arr\u00eat\u00e9 avec la superposition Discord sur RADV. Essayer DX12 une fois ? Les r\u00e9glages enregistr\u00e9s et Discord resteront inchang\u00e9s.
 msg.viseRetry|Au moment de l\u2019arr\u00eat, {0} figurait dans la pile des appels. D\u00e9marrer une fois sans VISE ni ses extensions ? Les r\u00e9glages sont conserv\u00e9s. \u00c9vite de sauvegarder si ta partie d\u00e9pend de ces mods.
 msg.breakRetry|Arr\u00eat \u00e0 un point d\u2019arr\u00eat r\u00e9current. Essayer une fois sans mods, menu de mods ni g\u00e9n\u00e9ration d\u2019images ? Les r\u00e9glages sont conserv\u00e9s. \u00c9vitez de sauvegarder si votre progression d\u00e9pend de mods.
 msg.breakBusy|Fermez les programmes utilisant les fichiers du menu de mods avant de d\u00e9marrer sans mods.

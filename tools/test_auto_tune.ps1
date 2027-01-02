@@ -712,6 +712,22 @@ try {
             $withMenu.ModMenu -ne 'On' -or (Get-PlayRecovery $withMenu $hw $hash).Retry) {
             throw 'Voice retry should skip managed VISE once'
         }
+        $radvMenu = $withMenu.Clone()
+        $radvMenu.GraphicsDriver = 'RADV (Experimental)'
+        $overlayProbe = Get-PlayRecovery $radvMenu $hw $hash
+        $overlay = (($radio -split '\r?\n')[0..3] + @('  #3  d3d11.dll+0x83226',
+            '  #4  DiscordHook64.dll+0x13c00','  #5  DiscordHook64.dll+0x2064b',
+            '  #6  vulkan_radeon.dll+0x1810a4')) -join [Environment]::NewLine
+        foreach ($other in $overlay.Replace('unhandled','first chance'),$overlay.Replace('0x2064b','0x2064c')) {
+            Complete-PlayRecovery $overlayProbe $other 1
+            if ((Get-PlayRecovery $radvMenu $hw $hash).Retry) { throw 'Unrelated stack triggered DX12 retry' }
+        }
+        Complete-PlayRecovery $overlayProbe $overlay 1
+        $native = Get-PlayRecovery $radvMenu $hw $hash
+        if ($native.Retry.GraphicsDriver -ne 'DX12 (Default)' -or $native.Retry.ModMenu -ne 'On' -or
+            $radvMenu.GraphicsDriver -ne 'RADV (Experimental)' -or (Get-PlayRecovery $radvMenu $hw $hash).Retry) {
+            throw 'Overlay recovery should change only the backend once'
+        }
         Complete-PlayRecovery $probe $radio 1
         $retry = Get-PlayRecovery $withMenu $hw $hash
         if (!$retry.CleanPlay -or $retry.Retry.ModMenu -ne 'Off' -or $withMenu.ModMenu -ne 'On' -or

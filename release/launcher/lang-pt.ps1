@@ -367,6 +367,7 @@ tooldesc.Repair Pipelines|Isola s\u00f3 arquivos danificados do cache do driver.
 msg.repairBusy|Feche o jogo e o compilador de shaders.
 msg.repairError|N\u00e3o foi poss\u00edvel verificar o cache. Confira os arquivos do jogo e a pasta do cache.
 msg.repairDone|{0} pipelines verificados. {1} itens isolados para reconstru\u00e7\u00e3o. {2} ignorados.
+msg.radvOverlayRetry|O jogo parou com a sobreposi\u00e7\u00e3o do Discord no RADV. Tentar DX12 uma vez? As configura\u00e7\u00f5es salvas e o Discord n\u00e3o ser\u00e3o alterados.
 msg.viseRetry|Ao encerrar, o jogo tinha {0} na pilha de chamadas. Iniciar uma vez sem o VISE e seus plugins? As configura\u00e7\u00f5es ser\u00e3o mantidas. N\u00e3o salve se o seu progresso depender desses mods.
 msg.breakRetry|O jogo parou em um ponto de interrup\u00e7\u00e3o recorrente. Tentar uma vez sem mods, menu de mods e gera\u00e7\u00e3o de quadros? Os ajustes ser\u00e3o mantidos. Evite salvar se o progresso depender de mods.
 msg.breakBusy|Feche os programas que usam os arquivos do menu de mods antes de iniciar sem mods.

@@ -382,6 +382,7 @@ tooldesc.Repair Pipelines|Isoliert nur defekte Dateien im Treibercache. \u00dcbe
 msg.repairBusy|Bitte zuerst Spiel und Shader-Compiler schlie\u00dfen.
 msg.repairError|Pr\u00fcfung fehlgeschlagen. Spieldateien und Cache-Ordner pr\u00fcfen.
 msg.repairDone|{0} Pipelines gepr\u00fcft. {1} Eintr\u00e4ge zum Neuaufbau isoliert. {2} \u00fcbersprungen.
+msg.radvOverlayRetry|Play wurde mit dem Discord-Overlay unter RADV beendet. Einmal DX12 versuchen? Gespeicherte Einstellungen und Discord bleiben unver\u00e4ndert.
 msg.viseRetry|Beim Absturz war {0} im Aufrufstapel. Einmal ohne VISE und seine Plugins starten? Die Einstellungen bleiben erhalten. Nicht speichern, wenn der Spielstand diese Mods ben\u00f6tigt.
 msg.breakRetry|Play hat an einem wiederholten Haltepunkt angehalten. Einmal ohne Mods, Mod-Men\u00fc und Frame-Generierung starten? Die Einstellungen bleiben erhalten. Nicht speichern, wenn der Spielstand Mods ben\u00f6tigt.
 msg.breakBusy|Schlie\u00dfe Programme, die Dateien des Mod-Men\u00fcs verwenden, bevor du ohne Mods startest.
