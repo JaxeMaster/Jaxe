@@ -115,7 +115,7 @@ fn movie_frame(logical: u32) -> u32 {
 /// What the icon movie's button pictures become.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Style {
-    /// Key caps of the keys the keyboard's stand-in gamepad binds.
+    /// Keyboard artwork stays selected while the active driving controls change.
     KeyCaps,
     /// A PlayStation pad's symbols, in the title's own button frames.
     PlayStation,
@@ -124,6 +124,10 @@ pub enum Style {
 }
 
 impl Style {
+    fn uses_timeline(self) -> bool {
+        self == Self::Auto || (self == Self::KeyCaps && DRIVING_KEYS.get().is_some())
+    }
+
     /// `movie` redrawn in this style, its lettering from `glyph`.
     #[cfg_attr(
         not(any(windows, test)),
@@ -135,9 +139,9 @@ impl Style {
         glyph: &dyn Fn(char) -> Option<Glyph>,
     ) -> Result<Vec<u8>, Refusal> {
         match self {
-            Self::KeyCaps => key_caps(movie, glyph),
+            Self::KeyCaps if !self.uses_timeline() => key_caps(movie, glyph),
             Self::PlayStation => playstation::playstation(movie, glyph),
-            Self::Auto => auto_movie(movie, glyph, &FIRST_DEVICE),
+            Self::Auto | Self::KeyCaps => auto_movie(movie, glyph, &FIRST_DEVICE),
         }
     }
 }
@@ -338,10 +342,10 @@ pub fn use_bound_keys(keys: Vec<(PadControl, Vec<u8>)>) -> bool {
     BOUND_KEYS.set(keys).is_ok()
 }
 
-/// The keys as they act in a vehicle's driver seat, for [`icon_labels`] (the live icon swap while driving).
+/// Bindings for the driving frames of the keyboard and automatic icon movies.
 static DRIVING_KEYS: OnceLock<Vec<(PadControl, Vec<u8>)>> = OnceLock::new();
 
-/// Gives the driver seat's keys (see [`use_bound_keys`]), for [`icon_labels`].
+/// Set the driver bindings before installing the prompt hooks.
 pub fn use_driving_keys(keys: Vec<(PadControl, Vec<u8>)>) -> bool {
     DRIVING_KEYS.set(keys).is_ok()
 }
@@ -1360,10 +1364,82 @@ mod tests {
         assert!(ys.iter().any(|&y| y < middle) && ys.iter().any(|&y| y > middle));
     }
 
+    // Compare the placed shapes independently of their allocated IDs.
+    fn art(bytes: &[u8], number: u32, frame: u16) -> Vec<(super::Depth, Vec<u8>)> {
+        use jaxe_formats::gfx::{Change, Movie};
+
+        let movie = Movie::parse(bytes).unwrap();
+        let id = movie
+            .classes()
+            .unwrap()
+            .into_iter()
+            .find(|(_, name)| icon_number(name) == Some(number))
+            .unwrap()
+            .0;
+        let sprite = movie
+            .sprites()
+            .unwrap()
+            .into_iter()
+            .find(|s| s.id == id)
+            .unwrap();
+        let shapes: HashMap<_, _> = shape_bodies(bytes).into_iter().collect();
+        sprite
+            .placements
+            .iter()
+            .filter(|p| p.frame == frame)
+            .map(|p| {
+                let (Change::Place(id) | Change::Replace(id)) = p.change else {
+                    panic!("expected artwork");
+                };
+                (p.depth, shapes[&id][2..].to_vec())
+            })
+            .collect::<Vec<_>>()
+    }
+
+    #[test]
+    fn fixed_keyboard_draws_the_driver_stick_click_and_restores_sprint_on_exit() {
+        use super::{Device, Style, driving_keys, movie_frame, select_device, visible_frame};
+
+        // Production bindings and frame order are initialized once per process.
+        const NAME: &str = "prompts::tests::fixed_keyboard_draws_the_driver_stick_click_and_restores_sprint_on_exit";
+        if std::env::var_os("JAXE_TEST_FIXED_CAPS").is_none() {
+            let child = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", NAME])
+                .env("JAXE_TEST_FIXED_CAPS", "1")
+                .output()
+                .unwrap();
+            let text = String::from_utf8_lossy(&child.stdout);
+            assert!(
+                child.status.success() && text.contains("1 passed"),
+                "{text}{}",
+                String::from_utf8_lossy(&child.stderr)
+            );
+            return;
+        }
+        let click = PadControl::LeftStick;
+        assert!(super::use_bound_keys(vec![(click, vec![0x10, b'H'])]));
+        assert!(super::use_driving_keys(vec![(click, vec![b'H'])]));
+        // No other icon offers H for an icon-number swap.
+        assert!(!super::icon_labels(false).iter().any(|(_, label)| label == &["H"]));
+        select_device(Device::Keyboard);
+        let source = icon_movie(&known_icons());
+        let keys = Style::KeyCaps.redraw(&source, &square).unwrap();
+        let foot = art(&key_caps(&source, &square).unwrap(), 16, 0);
+        let driver = super::drawing_driving(true, || art(&key_caps(&source, &square).unwrap(), 16, 0));
+        assert_ne!(driver, foot);
+        for driving in [false, true, false, true] {
+            driving_keys(driving);
+            let frame = movie_frame(visible_frame()) as u16;
+            let shown = art(&keys, 16, frame);
+            // A static icon can only show its original frame.
+            let shown = if shown.is_empty() { art(&keys, 16, 0) } else { shown };
+            assert_eq!(&shown, if driving { &driver } else { &foot }, "driver={driving}");
+        }
+    }
+
     #[test]
     fn auto_starts_drop_and_throw_on_the_keyboard_art_before_any_timeline_jump() {
         use super::{Device, Style, select_device};
-        use jaxe_formats::gfx::{Change, Movie};
 
         // Mix PlaceObject with PlaceObject2 for the Drop icon.
         let icons = known_icons();
@@ -1380,35 +1456,6 @@ mod tests {
         let again = Style::Auto.redraw(&original, &square).unwrap();
         assert_eq!(auto, again);
 
-        // Compare the actual placed shapes, ignoring their newly allocated IDs.
-        let art = |bytes: &[u8], number: u32, frame: u16| {
-            let movie = Movie::parse(bytes).unwrap();
-            let id = movie
-                .classes()
-                .unwrap()
-                .into_iter()
-                .find(|(_, name)| icon_number(name) == Some(number))
-                .unwrap()
-                .0;
-            let sprite = movie
-                .sprites()
-                .unwrap()
-                .into_iter()
-                .find(|s| s.id == id)
-                .unwrap();
-            let shapes: HashMap<_, _> = shape_bodies(bytes).into_iter().collect();
-            sprite
-                .placements
-                .iter()
-                .filter(|p| p.frame == frame)
-                .map(|p| {
-                    let (Change::Place(id) | Change::Replace(id)) = p.change else {
-                        panic!("expected artwork");
-                    };
-                    (p.depth, shapes[&id][2..].to_vec())
-                })
-                .collect::<Vec<_>>()
-        };
         for number in [32, 37] {
             let keyboard = art(&keys, number, 0);
             let xbox = art(&original, number, 0);

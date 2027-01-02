@@ -114,7 +114,7 @@ pub(crate) const CONTROLS: &[ControlMeta] = &[
     ControlMeta {
         key: "LS",
         label: "Sprint / Horn (LS)",
-        about: "Left stick click: sprint on foot, horn in vehicles (Shift or H).",
+        about: "Left stick click. By default, Shift sprints on foot and H clicks the stick while driving.",
         default_text: "Shift, H",
     },
     ControlMeta {

@@ -198,8 +198,7 @@ pub fn run(
             Some(jaxe_game::prompts::Style::KeyCaps | jaxe_game::prompts::Style::Auto)
         ) {
             jaxe_game::prompts::use_bound_keys(jaxe_hle::modules::gameinput::prompt_keys());
-            // The driver seat's keys, where several act otherwise: icons are swapped to them live while driving
-            // (`jaxe_hle::iconswap`).
+            // Both keyboard styles keep the icon number and draw a separate driving frame.
             jaxe_game::prompts::use_driving_keys(
                 jaxe_hle::modules::gameinput::prompt_keys_driving(),
             );
@@ -219,11 +218,6 @@ pub fn run(
                         println!("prompts        {label}: hook placed");
                         if style == jaxe_game::prompts::Style::Auto {
                             jaxe_hle::modules::gameinput::enable_auto_prompts();
-                        }
-                        // Only fixed key caps need icon swaps. Auto has a driving frame.
-                        if style == jaxe_game::prompts::Style::KeyCaps {
-                            // SAFETY: the mapped, bound image; no title thread runs yet.
-                            unsafe { jaxe_hle::iconswap::install(image.base()) };
                         }
                     }
                     Err(refused) => println!("prompts        {label}: {refused}"),

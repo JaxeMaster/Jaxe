@@ -261,7 +261,7 @@ pub unsafe fn install(
         execute_frame0,
         goto_frame,
         set_play_state,
-    ) = if style == Style::Auto {
+    ) = if style.uses_timeline() {
         let create_addr = read_code_slot(offsets.create_character_instance.0)?;
         let dtor_addr = read_code_slot(offsets.sprite_dtor.0)?;
         let adv_addr = read_code_slot(offsets.sprite_advance_frame.0)?;
@@ -322,7 +322,12 @@ pub unsafe fn install(
     TITLE.set(title).map_err(|_| Refused::AlreadyPlaced)?;
     STYLE.set(style).map_err(|_| Refused::AlreadyPlaced)?;
     let hook: BuildAddress = movie_address;
-    if style == Style::Auto {
+    if style.uses_timeline() {
+        // Fixed keyboard icons need the seat frames too. Only Auto observes
+        // physical device changes, so a connected pad cannot change this style.
+        if style == Style::KeyCaps {
+            super::select_device(super::Device::Keyboard);
+        }
         let create_hook: CreateCharacterInstance = create_character_instance_hook;
         let dtor_hook: SpriteDtor = sprite_dtor_hook;
         let adv_hook: AdvanceFrame = sprite_advance_frame;
