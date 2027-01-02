@@ -159,6 +159,54 @@ fn expensive_draw_predicts_only_used_matching_variants_and_preserves_wait_order(
     assert_eq!(list.map(|p| p.key), ["slow", "peer", "other", "unused"]);
 }
 
+/// A quad variant's wait is recorded under its own key, but the catalog
+/// contains the base. Match only bases that actually requested a variant.
+pub(super) fn slow_quads(
+    items: &[super::created::Prepared],
+    variant_key: fn(&str) -> String,
+) -> std::collections::HashSet<String> {
+    if !enabled() || std::env::var("JAXE_PREWARM_SLOW_QUADS").as_deref() != Ok("1") {
+        return Default::default();
+    }
+    let Some(dir) = super::blobs::dir() else { return Default::default() };
+    let scores = read(dir);
+    if scores.is_empty() {
+        return Default::default();
+    }
+    let bases = super::created::quads();
+    let eligible = items.iter()
+        .filter(|item| item.graphics.is_some() && bases.contains(&item.key))
+        .map(|item| item.key.as_str());
+    select_slow_quads(eligible, variant_key, &scores)
+}
+
+fn select_slow_quads<'a>(
+    bases: impl Iterator<Item = &'a str>,
+    variant_key: fn(&str) -> String,
+    scores: &Scores,
+) -> std::collections::HashSet<String> {
+    let mut ranked: Vec<_> = bases.filter_map(|base| {
+        let us = *scores.get(&variant_key(base))?;
+        (us >= 250_000).then_some((std::cmp::Reverse(us), base))
+    }).collect();
+    ranked.sort_unstable();
+    ranked.into_iter().take(32).map(|(_, base)| base.to_owned()).collect()
+}
+
+#[test]
+fn variant_warmup_ignores_base_waits_and_keeps_only_the_slowest_variants() {
+    let mut scores = Scores::from([("base".into(), 900_000), ("qfast".into(), 249_999)]);
+    let mut bases = vec!["base".to_owned(), "fast".to_owned()];
+    for i in 0..33 {
+        bases.push(i.to_string());
+        scores.insert(format!("q{i}"), 250_000 + i);
+    }
+    let selected = select_slow_quads(bases.iter().map(String::as_str), |k| format!("q{k}"), &scores);
+    assert_eq!(selected.len(), 32);
+    assert!(selected.contains("32"));
+    assert!(!selected.contains("base") && !selected.contains("fast") && !selected.contains("0"));
+}
+
 pub(super) fn prioritize(items: &mut [super::created::Prepared], used: &std::collections::HashSet<String>) {
     if enabled()
         && let Some(dir) = super::blobs::dir()

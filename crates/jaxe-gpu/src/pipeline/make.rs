@@ -1852,7 +1852,13 @@ fn listed() {
                     "pipelines: previously used pipelines prioritized"
                 );
             }
-            let target_sets: HashSet<String> = if quad_prewarm() {
+            let all_quads = quad_prewarm();
+            let slow_quads = if all_quads || PREWARMING.load(Ordering::Relaxed) {
+                HashSet::new()
+            } else {
+                super::wait_rank::slow_quads(&list, quad_key)
+            };
+            let target_sets: HashSet<String> = if all_quads {
                 let with_variant = super::created::quads();
                 list.iter()
                     .filter(|p| with_variant.contains(&p.key))
@@ -1878,11 +1884,10 @@ fn listed() {
                     without_shader += 1;
                     continue;
                 };
-                let variant = !target_sets.is_empty()
-                    && listed
-                        .graphics
-                        .as_ref()
-                        .is_some_and(|g| target_sets.contains(&g.target_set()));
+                let variant = slow_quads.contains(&listed.key)
+                    || (!target_sets.is_empty()
+                        && listed.graphics.as_ref()
+                            .is_some_and(|g| target_sets.contains(&g.target_set())));
                 let p = shared(Pending::from_listed(shaders, listed));
                 if !p.computes() && hot_keys.contains(p.key()) {
                     p.preload_resident.store(true, Ordering::Relaxed);
@@ -1917,7 +1922,7 @@ fn listed() {
                     candidates.push(p.clone());
                 }
                 // The quad mask variant of a listed pipeline is not made ahead of
-                // time unless it is asked for ([`quad_prewarm`]): the host driver
+                // time unless full or targeted prewarming is enabled. The host driver
                 // compiles each variant as its own pipeline (its own pixel
                 // program), so making all of them ahead of time is a compile of
                 // every one of them that a run may never draw. The reference
