@@ -3842,6 +3842,28 @@ mod tests {
     }
 
     #[test]
+    fn driving_stick_click_label_matches_the_key_that_sends_the_click() {
+        use jaxe_game::prompts::PadControl;
+        for (bindings, click) in [
+            (mnk::Bindings::default(), b'H'),
+            (mnk::parse("Enabled = on\nLS = Shift, P").unwrap(), b'P'),
+        ] {
+            let press = |seat, virtual_key| {
+                let key = KeyState { virtual_key, ..Default::default() };
+                fallback_with_bindings(&bindings, &[key], seat, false, false, None)
+            };
+            let caps = mnk::prompt_keys_driving_for(&bindings);
+            let (_, keys) = caps.iter().find(|c| c.0 == PadControl::LeftStick).unwrap();
+            assert_eq!(keys, &[click]);
+            assert_eq!(press(VehicleSeat::Driver, click).buttons & LEFT_STICK, LEFT_STICK);
+            let shift = press(VehicleSeat::Driver, 0xA0);
+            assert_eq!(shift.buttons & LEFT_STICK, 0);
+            assert!(shift.left_y > 0.0);
+            assert_eq!(press(VehicleSeat::None, 0xA0).buttons & LEFT_STICK, LEFT_STICK);
+        }
+    }
+
+    #[test]
     fn shift_and_ctrl_leave_the_car_but_do_not_sprint_or_crouch_in_a_vehicle() {
         use jaxe_game::prompts::PadControl as C;
         use VehicleSeat::{AircraftPilot, Driver};

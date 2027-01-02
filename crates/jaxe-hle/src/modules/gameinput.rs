@@ -1762,9 +1762,8 @@ impl Hub {
             jaxe_gpu::framewarp::set_pad_right(native_mouse::warp_stick(pads[0]));
         }
         let mut overlay = native_mouse::sample_overlay(&pads, &keys);
-        if auto_prompts() {
-            jaxe_game::prompts::driving_keys(overlay.seat == crate::mousehook::VehicleSeat::Driver);
-        }
+        // Seat changes also affect forced keyboard prompts, independently of device switching.
+        jaxe_game::prompts::driving_keys(overlay.seat == crate::mousehook::VehicleSeat::Driver);
         if jaxe_gpu::pipeline::holding_input() {
             overlay.pad = PadState::default();
             overlay.lt_override = None;
