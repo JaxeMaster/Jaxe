@@ -350,6 +350,7 @@ pub fn run(
     crate::hooks::name_sets(&hash, image.base());
     crate::optional_flags::install(&hash, image.base());
     crate::readiness::install(&hash, image.base());
+    crate::recycle_chains::install(&hash, image.base());
     crate::resource_slots::install(&hash, image.base());
     crate::hooks::rain_height_range(&hash, image.base());
     // Weather and season cycle fixes (JAXE_WEATHER_FIX=0 turns them off).

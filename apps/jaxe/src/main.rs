@@ -23,6 +23,7 @@ mod pieces;
 mod rain;
 mod optional_flags;
 mod readiness;
+mod recycle_chains;
 mod resource_slots;
 mod run;
 mod script_fixes;
