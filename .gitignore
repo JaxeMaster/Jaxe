@@ -1,4 +1,5 @@
 /target
+/release/character-previews/
 **/*.rs.bk
 
 # Local secrets and the report relay's build files

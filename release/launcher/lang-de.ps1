@@ -1,4 +1,30 @@
 @'
+lucia.manual|Manuelle Pose
+lucia.play|Wiedergabe starten oder anhalten
+lucia.matches|Erkannte Knochennamen    {0} / 15
+lucia.pair|Beide Unterarme
+lbl.LuciaReplacement|Lucia ersetzen
+help.LuciaReplacement|GLB oder ZIP hier ablegen. Das experimentelle Overlay braucht VISE im Einzelspieler.
+lucia.apply|Im Spiel verwenden (Test)
+lucia.enabled|Overlay mit VISE im Einzelspieler aktiv. Strg+F8 schaltet es um. Zur\u00fccksetzen deaktiviert es.
+lucia.live|Einzelspieler mit VISE. Das Overlay kann durch W\u00e4nde sichtbar sein. Vorschau speichern \u00e4ndert das Spiel nicht.
+lucia.open|Vorschau \u00f6ffnen
+lucia.link|Lokalen Ordner ohne Verkn\u00fcpfungen verwenden.
+lucia.stats|Dreiecke    {0:N0}\nGewichtete Punkte    {1:N0} / {2:N0}\nGewichtete Gelenke    {3} / {4}\nFarbtexturen    {5}\nAnimationen    {6}\nMax. Morph-Ziele    {7}
+lucia.static|Statisches Modell ohne gewichtete Gelenke.
+lucia.test|Gelenk drehen und Bewegung pr\u00fcfen. Mit dem Mausrad zoomen.
+lucia.none|Kein Modell gew\u00e4hlt
+lucia.pick|Eine GLB oder ein ZIP mit einer GLB w\u00e4hlen.
+lucia.loading|Modell wird gelesen...
+lucia.error|Import fehlgeschlagen. {0}
+lucia.scope|Nur Vorschau. Speichern \u00e4ndert die Figur im Spiel nicht.
+lucia.drop|GLB oder ZIP hier ablegen
+lucia.turn|Ansicht drehen
+lucia.bend|Gelenk drehen
+lucia.import|GLB importieren
+lucia.reset|Zur\u00fccksetzen
+lucia.save|Vorschau speichern
+lucia.saved|Vorschau gespeichert
 advice.title|Einstellungen pr\u00fcfen ({0})
 advice.hide|Ausblenden
 advice.all|Alle \u00fcbernehmen

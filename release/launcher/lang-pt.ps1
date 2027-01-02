@@ -1,4 +1,30 @@
 @'
+lucia.manual|Pose manual
+lucia.play|Reproduzir ou pausar a anima\u00e7\u00e3o
+lucia.matches|Ossos pelo nome    {0} / 15
+lucia.pair|Ambos os antebra\u00e7os
+lbl.LuciaReplacement|Substituir Lucia
+help.LuciaReplacement|Solte um GLB ou ZIP. A sobreposi\u00e7\u00e3o experimental requer VISE no modo solo.
+lucia.apply|Usar no jogo (teste)
+lucia.enabled|Sobreposi\u00e7\u00e3o ativa no modo solo com VISE. Ctrl+F8 alterna. Restaurar desativa.
+lucia.live|Modo solo com VISE. O modelo pode aparecer atrav\u00e9s de paredes. Salvar a pr\u00e9via n\u00e3o altera o jogo.
+lucia.open|Pr\u00e9via
+lucia.link|Use uma pasta local sem links.
+lucia.stats|Tri\u00e2ngulos    {0:N0}\nV\u00e9rtices com pesos    {1:N0} / {2:N0}\nOssos com pesos    {3} / {4}\nTexturas de cor    {5}\nAnima\u00e7\u00f5es    {6}\nM\u00e1x. de formas    {7}
+lucia.static|Modelo est\u00e1tico sem ossos com pesos.
+lucia.test|Gire um osso para testar o movimento. Use a roda do mouse para ampliar.
+lucia.none|Nenhum modelo
+lucia.pick|Escolha um GLB ou um ZIP com apenas um GLB.
+lucia.loading|Lendo o modelo...
+lucia.error|Falha ao importar. {0}
+lucia.scope|Apenas pr\u00e9via. Salvar aqui n\u00e3o altera a personagem no jogo.
+lucia.drop|Solte um GLB ou ZIP aqui
+lucia.turn|Girar vista
+lucia.bend|Girar osso
+lucia.import|Importar GLB
+lucia.reset|Restaurar padr\u00e3o
+lucia.save|Salvar pr\u00e9via
+lucia.saved|Pr\u00e9via salva
 advice.title|Revisar configura\u00e7\u00f5es ({0})
 advice.hide|Ocultar
 advice.all|Aplicar tudo

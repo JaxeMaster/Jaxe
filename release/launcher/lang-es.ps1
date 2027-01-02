@@ -1,4 +1,30 @@
 @'
+lucia.manual|Pose manual
+lucia.play|Reproducir o pausar la animaci\u00f3n
+lucia.matches|Huesos por nombre    {0} / 15
+lucia.pair|Ambos antebrazos
+lbl.LuciaReplacement|Reemplazo de Lucia
+help.LuciaReplacement|Suelta un GLB o ZIP. La superposici\u00f3n experimental requiere VISE en solitario.
+lucia.apply|Usar en el juego (prueba)
+lucia.enabled|Superposici\u00f3n activa con VISE en solitario. Ctrl+F8 la alterna. Restablecer la desactiva.
+lucia.live|Solo con VISE en solitario. Puede verse a trav\u00e9s de paredes. Guardar la vista previa no cambia el juego.
+lucia.open|Vista previa
+lucia.link|Usa una carpeta local sin enlaces.
+lucia.stats|Tri\u00e1ngulos    {0:N0}\nV\u00e9rtices con pesos    {1:N0} / {2:N0}\nHuesos con pesos    {3} / {4}\nTexturas de color    {5}\nAnimaciones    {6}\nM\u00e1x. de formas    {7}
+lucia.static|Modelo est\u00e1tico sin huesos con pesos.
+lucia.test|Gira un hueso para ver qu\u00e9 se mueve. Usa la rueda para acercar la vista.
+lucia.none|Sin modelo
+lucia.pick|Elige un GLB o un ZIP con un solo GLB.
+lucia.loading|Leyendo modelo...
+lucia.error|Error de importaci\u00f3n. {0}
+lucia.scope|Solo vista previa. Guardar aqu\u00ed no modifica el personaje del juego.
+lucia.drop|Suelta aqu\u00ed el GLB o ZIP
+lucia.turn|Girar vista
+lucia.bend|Girar hueso
+lucia.import|Importar GLB
+lucia.reset|Restablecer
+lucia.save|Guardar vista
+lucia.saved|Vista previa guardada
 advice.title|Revisar ajustes ({0})
 advice.hide|Ocultar
 advice.all|Aplicar todo

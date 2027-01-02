@@ -101,6 +101,7 @@ function Initialize-SettingRow($rec) {
     if ($script:adviceByKey -and $script:adviceByKey[$key]) { Set-AdviceMarker $rec $script:adviceByKey[$key] }
     if ($rec.Kind -eq 'choice') { New-ChoiceControl $rec }
     elseif ($rec.Kind -eq 'slider') { New-SliderControl $rec }
+    elseif ($key -eq 'LuciaReplacement') { Add-LuciaControl $rec }
     if ($ModCatalog.Contains($key)) { Add-AddonButton $rec }
     if ($key -in 'Upscaler','FrameGen') {
         $rec.AnrLink = New-Btn 'ANR SDK 0.2.1' 'Btn' 'E8A7'
