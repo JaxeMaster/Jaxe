@@ -16220,6 +16220,28 @@ impl Host {
     }
 }
 
+// Do not return the previous allocator to the background reset pool
+// while the driver can still be detaching the command list from it.
+fn replace_after_reset<T, E>(slot: &mut Option<T>, reset: impl FnOnce() -> Result<T, E>) -> Result<(), E> {
+    let next = reset()?;
+    *slot = Some(next);
+    Ok(())
+}
+
+#[test]
+fn previous_lease_survives_reset_and_is_preserved_on_failure() {
+    let mut slot = Some(std::sync::Arc::new(()));
+    let old = std::sync::Arc::downgrade(slot.as_ref().unwrap());
+    assert_eq!(replace_after_reset(&mut slot, || Err(1)), Err(1));
+    assert!(old.upgrade().is_some());
+    replace_after_reset(&mut slot, || {
+        assert!(old.upgrade().is_some());
+        Ok::<_, ()>(std::sync::Arc::new(()))
+    })
+    .unwrap();
+    assert!(old.upgrade().is_none());
+}
+
 impl HostList {
     pub(crate) fn legacy_buffer_use(&self, buffer: &ID3D12Resource, who: crate::askwhy::Who) {
         if crate::barriers::legacy::enabled() {
@@ -16518,8 +16540,10 @@ impl HostList {
         #[cfg(feature = "diagnostics")]
         let started = std::time::Instant::now();
         self.finish_pending_close();
-        self.clear();
+        // Keep the previous recording's references through the driver's
+        // Reset, which can still be discarding its old binding state.
         self.open();
+        self.clear();
         #[cfg(feature = "diagnostics")]
         crate::copystat::add(
             crate::copystat::C::ResetNs,
@@ -16576,8 +16600,8 @@ impl HostList {
     }
 
     /// Opens `list` (this list, its prelude or its list behind: `side`, a
-    /// place in [`HostList::leases`]) on one of this thread's allocators;
-    /// the side's last recording gives its allocator back first. Only once
+    /// place in [`HostList::leases`]) on one of this thread's allocators.
+    /// The prior lease stays live until Reset succeeds. Only once
     /// the side's last submission has finished.
     fn open_side(
         &self,
@@ -16585,10 +16609,9 @@ impl HostList {
         list: &ID3D12GraphicsCommandList,
     ) -> windows::core::Result<()> {
         let mut leases = self.leases.lock().unwrap_or_else(|e| e.into_inner());
-        leases[side] = None;
-        let lease = crate::submitzones::host(|| crate::allocators::open(self.kind, list))?;
-        leases[side] = Some(lease);
-        Ok(())
+        replace_after_reset(&mut leases[side], || {
+            crate::submitzones::host(|| crate::allocators::open(self.kind, list))
+        })
     }
 
     /// The side `side` was closed ([`HostList::open_side`]).
