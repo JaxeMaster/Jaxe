@@ -120,9 +120,38 @@ pub(crate) fn console(words: &[u32; 27]) -> D3D12_SAMPLER_DESC {
     describe(words, upscaler_bias(), false)
 }
 
+/// Reduce the extra detail requested from distant textures without changing
+/// the material's own LOD bias, point sampling or shadow comparisons.
+fn stable_mip_bias(words: &[u32; 27], extra: f32) -> f32 {
+    if extra.is_finite()
+        && matches!(words[1], 1 | 3)
+        && matches!(words[2], 1 | 3)
+        && words[3] == 2
+        && words[5] == 0
+        && !(2..=7).contains(&words[16])
+    {
+        extra.max(-0.5)
+    } else {
+        extra
+    }
+}
+
+fn stable_mips() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("JAXE_STABLE_MIPS").as_deref() == Ok("1"))
+}
+
 fn describe(words: &[u32; 27], secondary: bool, road: bool) -> D3D12_SAMPLER_DESC {
     let f = |i: usize| f32::from_bits(words[i]);
-    let extra = if secondary { f(12) } else { 0.0 };
+    let extra = if !secondary {
+        0.0
+    } else if road {
+        f(12).max(0.0)
+    } else if stable_mips() {
+        stable_mip_bias(words, f(12))
+    } else {
+        f(12)
+    };
     Fields {
         mag: words[1],
         min: words[2],
@@ -133,7 +162,7 @@ fn describe(words: &[u32; 27], secondary: bool, road: bool) -> D3D12_SAMPLER_DES
         max_lod: f(10),
         // The protected copy drops sharpening only. Keep the primary word and
         // positive adjustments. JAXE_UPSCALER_BIAS=0 restores primary bias alone.
-        bias: level_bias(f(11), if road { extra.max(0.0) } else { extra }),
+        bias: level_bias(f(11), extra),
         anisotropy: words[13],
         compare: words[16],
         border: [f(17), f(18), f(19), f(20)],
@@ -177,6 +206,20 @@ mod tests {
         words[11] = first.to_bits();
         words[12] = second.to_bits();
         words
+    }
+
+    #[test]
+    fn stable_mips_limit_extra_sharpening_only_for_filtered_color() {
+        let mut words = described(0.25, -2.0);
+        words[1..4].copy_from_slice(&[1, 1, 2]);
+        assert_eq!(super::stable_mip_bias(&words, -2.0), -0.5);
+        assert_eq!(super::stable_mip_bias(&words, -0.25), -0.25);
+        assert_eq!(super::stable_mip_bias(&words, 1.0), 1.0);
+        for (index, value) in [(1, 0), (2, 0), (3, 1), (5, 2), (16, 4)] {
+            let mut other = words;
+            other[index] = value;
+            assert_eq!(super::stable_mip_bias(&other, -2.0), -2.0);
+        }
     }
 
     #[test]
