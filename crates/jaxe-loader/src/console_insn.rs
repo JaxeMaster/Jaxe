@@ -147,6 +147,8 @@ impl Op {
 /// What the bytes at an address are.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Decoded {
+    /// Reuse the exact decode for both legacy handlers.
+    ins: iced_x86::Instruction,
     /// None: nothing of this module's.
     op: Option<Op>,
     /// The address after the instruction, or after the loop's `jb`.
@@ -167,6 +169,7 @@ fn classify(bytes: &[u8], ip: u64) -> Decoded {
         Code::Clzeroq => match zero_loop(&mut decoder, ip) {
             Tail::Loop { limit, end } => {
                 return Decoded {
+                    ins,
                     op: Some(Op::ZeroLoop { limit }),
                     next: end,
                     short: false,
@@ -175,6 +178,7 @@ fn classify(bytes: &[u8], ip: u64) -> Decoded {
             Tail::Not => Some(Op::Clzero { addr32: false }),
             Tail::Short => {
                 return Decoded {
+                    ins,
                     op: Some(Op::Clzero { addr32: false }),
                     next,
                     short: true,
@@ -244,7 +248,12 @@ fn classify(bytes: &[u8], ip: u64) -> Decoded {
         }
         _ => None,
     };
-    Decoded { op, next, short }
+    Decoded {
+        ins,
+        op,
+        next,
+        short,
+    }
 }
 
 /// What follows a `clzero`.
@@ -612,16 +621,13 @@ pub(crate) unsafe fn emulate(ctx: &mut CONTEXT, fault: &EXCEPTION_RECORD) -> i32
         // Only a complete, otherwise unhandled instruction can be a legacy
         // fallback. The decoder may have crossed a readable page boundary.
         let len = decoded.next.wrapping_sub(rip) as usize;
-        return if !decoded.short
+        let done = !decoded.short
             && (1..=15).contains(&len)
-            && (bmi::resume(ctx, fault, &bytes[..len])
+            && (bmi::resume(ctx, fault, &decoded.ins)
                 // SAFETY: original dispatch context, including OS extended state.
-                || unsafe { legacy::resume(ctx, fault, &bytes[..len]) })
-        {
-            -1
-        } else {
-            0
-        };
+                || unsafe { legacy::resume(ctx, fault, decoded.ins) });
+        legacy::startup::record(rip, done, began);
+        return if done { -1 } else { 0 };
     };
     // SAFETY: forwarded from the caller.
     if !unsafe { apply(ctx, op, decoded.next) } {

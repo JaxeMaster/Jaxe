@@ -270,6 +270,9 @@ pub fn run(
             image.base(),
             matches!(console, Console::SeriesS),
             res,
+            jaxe_loader::legacy_translation_enabled()
+                && !jaxe_hle::dlss::wanted()
+                && !std::env::var("JAXE_LEGACY_TEMPORAL").is_ok_and(|v| v.trim() == "0"),
         )
         .map_err(anyhow::Error::msg)?;
     }
@@ -416,6 +419,7 @@ pub fn run(
     // SAFETY: imports are bound; from here on we run title code.
     let main =
         unsafe { Arc::new(image).spawn_main(dlls, jaxe_hle::modules::placement::title_thread)? };
+    jaxe_loader::observe_legacy_startup(&main, jaxe_gpu::session::presents);
     let result = main.join();
     crate::script_fixes::report();
     jaxe_gpu::session::finish();

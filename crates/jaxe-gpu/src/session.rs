@@ -18,7 +18,8 @@ pub(crate) fn presented() {
     }
 }
 
-pub(crate) fn presents() -> u64 {
+/// Successful base presents since launch, including the first loading frame.
+pub fn presents() -> u64 {
     PRESENTS.load(Relaxed)
 }
 

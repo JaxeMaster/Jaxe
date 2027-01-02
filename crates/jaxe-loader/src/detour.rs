@@ -387,19 +387,60 @@ pub unsafe fn call_stub_with_tail(
     stub: &[u8],
     tail: &[u8],
 ) -> Result<(), DetourError> {
+    // SAFETY: identical requirements, one normal slot.
+    unsafe { install_call(target, old, stub, tail, &[], SLOT) }
+}
+
+/// AVX1 lane operations can require a second slot for temporary state.
+/// A pair of translated instructions can require a third.
+///
+/// # Safety
+/// Same requirements as call_stub.
+pub(crate) unsafe fn call_vector_stub(
+    target: usize,
+    old: &[u8],
+    stub: &[u8],
+) -> Result<(), DetourError> {
+    // SAFETY: same contract, no leading read.
+    unsafe { call_legacy_stub(target, old, &[], stub) }
+}
+
+/// # Safety
+/// As for call_stub. Any leading instruction must preserve the original
+/// access at the original address and fit before the five-byte call.
+pub(crate) unsafe fn call_legacy_stub(
+    target: usize,
+    old: &[u8],
+    prefix: &[u8],
+    stub: &[u8],
+) -> Result<(), DetourError> {
+    let slots = stub.len().div_ceil(SLOT).clamp(1, 3);
+    // SAFETY: same contract. All slots are reserved under the page lock.
+    unsafe { install_call(target, old, stub, &[], prefix, slots * SLOT) }
+}
+
+unsafe fn install_call(
+    target: usize,
+    old: &[u8],
+    stub: &[u8],
+    tail: &[u8],
+    prefix: &[u8],
+    capacity: usize,
+) -> Result<(), DetourError> {
     if !(5..=MAX_DISPLACED).contains(&old.len()) {
         return Err(DetourError::Length(old.len()));
     }
-    if tail.len() > old.len() - 5 {
-        return Err(DetourError::Length(tail.len()));
+    if prefix.len() + tail.len() > old.len() - 5 {
+        return Err(DetourError::Length(prefix.len() + tail.len()));
     }
-    if stub.len() > SLOT {
+    if stub.len() > capacity {
         return Err(DetourError::Length(stub.len()));
     }
     let at = {
         let mut pages = PAGES.lock().unwrap_or_else(|e| e.into_inner());
-        let serves =
-            |&(page, used): &(usize, usize)| page.abs_diff(target) <= REACH && used + SLOT <= PAGE;
+        let serves = |&(page, used): &(usize, usize)| {
+            page.abs_diff(target) <= REACH && used + capacity <= PAGE
+        };
         let index = match pages.iter().position(serves) {
             Some(index) => index,
             None => {
@@ -419,14 +460,18 @@ pub unsafe fn call_stub_with_tail(
             VirtualProtect(page as *const _, PAGE, PAGE_EXECUTE_READ, &mut was);
             FlushInstructionCache(GetCurrentProcess(), (page + used) as *const _, stub.len());
         }
-        pages[index].1 = used + SLOT;
+        pages[index].1 = used + capacity;
         page + used
     };
-    let to = i32::try_from(at as i64 - (target + 5) as i64).map_err(|_| DetourError::Reach(at))?;
+    let call = prefix.len();
+    let end = call + 5;
+    let to =
+        i32::try_from(at as i64 - (target + end) as i64).map_err(|_| DetourError::Reach(at))?;
     let mut new = vec![0x90u8; old.len()];
-    new[0] = 0xE8;
-    new[1..5].copy_from_slice(&to.to_le_bytes());
-    new[5..5 + tail.len()].copy_from_slice(tail);
+    new[..call].copy_from_slice(prefix);
+    new[call] = 0xE8;
+    new[call + 1..end].copy_from_slice(&to.to_le_bytes());
+    new[end..end + tail.len()].copy_from_slice(tail);
     // SAFETY: as this function's contract.
     unsafe { patch(target, old, &new) }
 }

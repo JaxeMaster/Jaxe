@@ -359,8 +359,29 @@ References include launcher settings, tools and tests. Check the linked consumer
 | `JAXE_LAZY_COMPUTE` | [startup_tests.rs](../crates/jaxe-gpu/src/pipeline/make/startup_tests.rs), [opening.rs](../crates/jaxe-gpu/src/pipeline/opening.rs), [jaxe.ps1](../release/jaxe.ps1) |
 | `JAXE_LEAVE_OUT` | [make.rs](../crates/jaxe-gpu/src/pipeline/make.rs), [jaxe.ps1](../release/jaxe.ps1) |
 | `JAXE_LEGACY_AVX` | [checks.rs](../crates/jaxe-loader/src/console_insn/legacy/checks.rs), [mod.rs](../crates/jaxe-loader/src/console_insn/legacy/mod.rs), [tests.rs](../crates/jaxe-loader/src/console_insn/legacy/tests.rs), [jaxe.ps1](../release/jaxe.ps1) |
+| `JAXE_LEGACY_BLOCKS` | [functions.rs](../crates/jaxe-loader/src/console_insn/legacy/functions.rs) |
 | `JAXE_LEGACY_BMI` | [mod.rs](../crates/jaxe-loader/src/console_insn/legacy/mod.rs), [tests.rs](../crates/jaxe-loader/src/console_insn/legacy/tests.rs), [jaxe.ps1](../release/jaxe.ps1) |
+| `JAXE_LEGACY_BMI_NATIVE` | [bmi_native.rs](../crates/jaxe-loader/src/console_insn/legacy/bmi_native.rs), [functions.rs](../crates/jaxe-loader/src/console_insn/legacy/functions.rs) |
+| `JAXE_LEGACY_DIRECT_FMA` | [direct_fma.rs](../crates/jaxe-loader/src/console_insn/legacy/direct_fma.rs) |
+| `JAXE_LEGACY_FUNCTIONS` | [functions.rs](../crates/jaxe-loader/src/console_insn/legacy/functions.rs) |
+| `JAXE_LEGACY_GAPS` | [gaps.rs](../crates/jaxe-loader/src/console_insn/legacy/gaps.rs) |
 | `JAXE_LEGACY_GPU` | [legacy_gpu.rs](../crates/jaxe-gpu/src/legacy_gpu.rs), [jaxe.ps1](../release/jaxe.ps1) |
+| `JAXE_LEGACY_INTRO` | [functions.rs](../crates/jaxe-loader/src/console_insn/legacy/functions.rs) |
+| `JAXE_LEGACY_LOADING` | [functions.rs](../crates/jaxe-loader/src/console_insn/legacy/functions.rs) |
+| `JAXE_LEGACY_LOOPS` | [functions.rs](../crates/jaxe-loader/src/console_insn/legacy/functions.rs) |
+| `JAXE_LEGACY_MEMORY` | [functions.rs](../crates/jaxe-loader/src/console_insn/legacy/functions.rs) |
+| `JAXE_LEGACY_OPERANDS` | [functions.rs](../crates/jaxe-loader/src/console_insn/legacy/functions.rs) |
+| `JAXE_LEGACY_PAGE_QUERY` | [pages.rs](../crates/jaxe-loader/src/console_insn/bmi/pages.rs), [tests.rs](../crates/jaxe-loader/src/console_insn/legacy/tests.rs) |
+| `JAXE_LEGACY_PLAY` | [functions.rs](../crates/jaxe-loader/src/console_insn/legacy/functions.rs) |
+| `JAXE_LEGACY_PLAYBACK` | [functions.rs](../crates/jaxe-loader/src/console_insn/legacy/functions.rs) |
+| `JAXE_LEGACY_SCENE` | [functions.rs](../crates/jaxe-loader/src/console_insn/legacy/functions.rs) |
+| `JAXE_LEGACY_SIMD` | [functions.rs](../crates/jaxe-loader/src/console_insn/legacy/functions.rs) |
+| `JAXE_LEGACY_STREAM` | [functions.rs](../crates/jaxe-loader/src/console_insn/legacy/functions.rs) |
+| `JAXE_LEGACY_TEMPORAL` | [run.rs](../apps/jaxe/src/run.rs) |
+| `JAXE_LEGACY_TRANSLATION` | [mod.rs](../crates/jaxe-loader/src/console_insn/legacy/mod.rs), [tests.rs](../crates/jaxe-loader/src/console_insn/legacy/tests.rs) |
+| `JAXE_LEGACY_VECTOR_NATIVE` | [functions.rs](../crates/jaxe-loader/src/console_insn/legacy/functions.rs), [vector_native.rs](../crates/jaxe-loader/src/console_insn/legacy/vector_native.rs) |
+| `JAXE_LEGACY_WIDE_FMA` | [wide.rs](../crates/jaxe-loader/src/console_insn/legacy/wide.rs) |
+| `JAXE_LEGACY_WORKERS` | [functions.rs](../crates/jaxe-loader/src/console_insn/legacy/functions.rs) |
 | `JAXE_LENS_GHOSTS` | [optics.rs](../crates/jaxe-shader/src/emit/optics.rs), [lib.rs](../crates/jaxe-shader/src/lib.rs), [jaxe.ps1](../release/jaxe.ps1) |
 | `JAXE_LIGHTING_COLOR` | [color.rs](../crates/jaxe-gpu/src/flash/color.rs) |
 | `JAXE_LIGHTING_DEEP` | [lighting_probe.rs](../crates/jaxe-gpu/src/lighting_probe.rs), [jaxe.ps1](../release/jaxe.ps1) |
@@ -666,7 +687,7 @@ References include launcher settings, tools and tests. Check the linked consumer
 | `JAXE_STACKS` | [stacks.rs](../crates/jaxe-loader/src/stacks.rs), [jaxe.ps1](../release/jaxe.ps1) |
 | `JAXE_STAGED_UPLOAD_BATCH` | [radeon.rs](../crates/jaxe-gpu/src/cardmem/radeon.rs), [diagnostic_tests.rs](../crates/jaxe-gpu/src/host/diagnostic_tests.rs), [legacy_gpu.rs](../crates/jaxe-gpu/src/legacy_gpu.rs), [jaxe.ps1](../release/jaxe.ps1) |
 | `JAXE_STAGE_BARRIERS` | [perf_flags.rs](../crates/jaxe-gpu/src/perf_flags.rs) |
-| `JAXE_STALL_S` | [stall.rs](../crates/jaxe-gpu/src/stall.rs) |
+| `JAXE_STALL_S` | [stall.rs](../crates/jaxe-gpu/src/stall.rs), [startup.rs](../crates/jaxe-loader/src/console_insn/legacy/startup.rs) |
 | `JAXE_STANDBY_CHAINS` | [rt.rs](../crates/jaxe-gpu/src/rt.rs) |
 | `JAXE_STARBURST` | [optics.rs](../crates/jaxe-shader/src/emit/optics.rs), [lib.rs](../crates/jaxe-shader/src/lib.rs), [jaxe.ps1](../release/jaxe.ps1) |
 | `JAXE_STARTUP_PROFILE` | [xgamesave.rs](../crates/jaxe-hle/src/modules/xgamesave.rs), [jaxe.ps1](../release/jaxe.ps1) |

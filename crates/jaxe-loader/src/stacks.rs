@@ -212,6 +212,26 @@ fn frames_of(thread: HANDLE) -> (Vec<u64>, (i32, i32)) {
     (frames, (info.priority, info.base_priority))
 }
 
+/// Only the live title thread. Resolve names after it has resumed.
+pub(crate) fn title_stack<T>(main: &std::thread::JoinHandle<T>) -> Vec<String> {
+    use std::os::windows::io::AsRawHandle;
+    // A sampler can skip a busy interval. Never suspend the hook installer.
+    // SAFETY: this is the current process and we close our own mutex below.
+    let lock = hook_patch_lock(unsafe { GetCurrentProcessId() });
+    if lock.is_null() {
+        return Vec::new();
+    }
+    let frames = between_patches(lock, 0, || frames_of(main.as_raw_handle()).0);
+    // SAFETY: the lock is no longer in use.
+    unsafe { CloseHandle(lock) };
+    frames
+        .unwrap_or_default()
+        .into_iter()
+        .take(12)
+        .map(|pc| locate(pc as usize))
+        .collect()
+}
+
 fn start_of(thread: HANDLE) -> usize {
     let mut start = 0usize;
     // SAFETY: writes one pointer-sized start address.

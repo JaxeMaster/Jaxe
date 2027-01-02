@@ -19,10 +19,21 @@ use windows_sys::Win32::System::Memory::{
 };
 use windows_sys::Win32::System::Threading::GetCurrentProcess;
 
+pub(crate) mod bmi_native;
 mod counts;
+mod direct_fma;
+mod fma_native;
 mod fp;
+pub(crate) mod functions;
+mod half;
+mod integer;
+mod memory;
 mod native;
+mod packed;
+pub(crate) mod startup;
 mod vector;
+pub(crate) mod vector_native;
+mod wide;
 pub(crate) use counts::{prepare_legacy, register, unmapped};
 #[cfg(test)]
 mod tests;
@@ -95,6 +106,13 @@ impl Host {
 /// for image preparation, handler installation and late-loaded title DLLs.
 pub fn select_legacy_cpu() {
     select(Host::detect());
+    if selected() {
+        let translation = legacy_translation_enabled();
+        let wide_fma = translation
+            && CHOSEN.get().is_some_and(|m| m.is_some_and(|m| m.fma))
+            && wide::enabled();
+        tracing::info!(translation, wide_fma, "legacy AVX translation settings");
+    }
 }
 
 fn select(host: Host) {
@@ -110,6 +128,15 @@ fn select(host: Host) {
 
 pub(crate) fn selected() -> bool {
     matches!(CHOSEN.get(), Some(Some(_)))
+}
+
+/// Enable translation only after the normal CPU selector chose the AVX1 fallback.
+/// Read the environment during setup, never from exception dispatch.
+pub fn legacy_translation_enabled() -> bool {
+    static TRIAL: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    selected()
+        && *TRIAL
+            .get_or_init(|| !std::env::var("JAXE_LEGACY_TRANSLATION").is_ok_and(|s| s.trim() == "0"))
 }
 
 pub(super) fn activate() {
@@ -148,9 +175,15 @@ fn accessible(at: u64, len: usize, write: bool) -> bool {
     }
 }
 fn read(at: u64, buf: &mut [u8]) -> Option<()> {
-    if !accessible(at, buf.len(), false) {
+    if !bmi::resident_read(at, buf.len()) && !accessible(at, buf.len(), false) {
         return None;
     }
+    read_checked(at, buf)
+}
+
+// The caller has already checked the complete range and current protection.
+// Windows also checks the actual copy, including a concurrent unmap.
+fn read_checked(at: u64, buf: &mut [u8]) -> Option<()> {
     let mut n = 0;
     // SAFETY: bounded destination, OS checks the source in this process.
     let ok = unsafe {
@@ -265,7 +298,11 @@ fn eligible(ins: &Instruction, missing: Missing) -> bool {
 // extended-state storage if the corresponding context flag is present.
 #[cold]
 #[inline(never)]
-pub(super) unsafe fn resume(ctx: &mut CONTEXT, fault: &EXCEPTION_RECORD, bytes: &[u8]) -> bool {
+pub(super) unsafe fn resume(
+    ctx: &mut CONTEXT,
+    fault: &EXCEPTION_RECORD,
+    mut ins: Instruction,
+) -> bool {
     let Some(&missing) = ACTIVE.get() else {
         return false;
     };
@@ -276,8 +313,7 @@ pub(super) unsafe fn resume(ctx: &mut CONTEXT, fault: &EXCEPTION_RECORD, bytes: 
         return false;
     }
     let ip = ctx.Rip;
-    let mut ins = Decoder::with_ip(64, bytes, ip, DecoderOptions::NONE).decode();
-    if ins.len() != bytes.len() {
+    if ins.ip() != ip {
         return false;
     }
     let marker = ins.mnemonic() == Mnemonic::Ud2;
@@ -289,8 +325,7 @@ pub(super) unsafe fn resume(ctx: &mut CONTEXT, fault: &EXCEPTION_RECORD, bytes: 
     let result = (|| {
         if marker {
             ins = counts::original(ip)?;
-        }
-        if !bmi::title_code(ip, ins.len()) {
+        } else if !bmi::title_code(ip, ins.len()) {
             return None;
         }
         if ins.encoding() == EncodingKind::VEX {

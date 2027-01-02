@@ -4,16 +4,23 @@
 //! count instructions whose encodings would otherwise silently fall back.
 
 use super::{CF, EXCEPTION_RECORD, OF, SF, ZF, gpr, query};
-use iced_x86::{Code, Decoder, DecoderOptions, Instruction, Mnemonic, OpKind, Register};
+use iced_x86::{Code, Instruction, Mnemonic, OpKind, Register};
+#[cfg(test)]
+use iced_x86::{Decoder, DecoderOptions};
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use windows_sys::Win32::Foundation::{GetLastError, SetLastError};
 use windows_sys::Win32::System::Diagnostics::Debug::{CONTEXT, ReadProcessMemory};
 use windows_sys::Win32::System::Memory::{
-    MEM_COMMIT, MEM_IMAGE, PAGE_EXECUTE_READ, PAGE_EXECUTE_READWRITE, PAGE_EXECUTE_WRITECOPY,
-    PAGE_GUARD, PAGE_READONLY, PAGE_READWRITE, PAGE_WRITECOPY,
+    MEM_COMMIT, PAGE_EXECUTE_READ, PAGE_EXECUTE_READWRITE, PAGE_EXECUTE_WRITECOPY, PAGE_GUARD,
+    PAGE_READONLY, PAGE_READWRITE, PAGE_WRITECOPY,
 };
 use windows_sys::Win32::System::Threading::GetCurrentProcess;
+
+mod pages;
+#[cfg(test)]
+pub(super) use pages::page_query_available;
+pub(super) use pages::{resident_read, title_page};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Missing {
@@ -30,6 +37,7 @@ static BASES: [AtomicUsize; MAX_IMAGES] = [const { AtomicUsize::new(0) }; MAX_IM
 pub(super) static HANDLED: AtomicUsize = AtomicUsize::new(0);
 
 pub(crate) fn activate(features: Missing) {
+    pages::initialize();
     let _ = POLICY.set(features);
 }
 
@@ -60,20 +68,7 @@ pub(crate) fn unmapped(base: usize) {
 }
 
 pub(super) fn title_code(ip: u64, len: usize) -> bool {
-    let Some(page) = query(ip) else { return false };
-    let base = page.AllocationBase as usize;
-    page.State == MEM_COMMIT
-        && page.Type == MEM_IMAGE
-        && base != 0
-        && page.Protect & PAGE_GUARD == 0
-        && matches!(
-            page.Protect & 0xff,
-            PAGE_EXECUTE_READ | PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY
-        )
-        && contained(&page, ip, len)
-        && BASES
-            .iter()
-            .any(|slot| slot.load(Ordering::Acquire) == base)
+    title_page(ip, len).is_some_and(|page| len <= page.remaining)
 }
 
 fn contained(page: &super::MEMORY_BASIC_INFORMATION, at: u64, len: usize) -> bool {
@@ -85,7 +80,7 @@ fn contained(page: &super::MEMORY_BASIC_INFORMATION, at: u64, len: usize) -> boo
 
 // An operand is always a read of four or eight bytes. No raw Rust reference
 // to guest memory. Decline guard pages, split regions and partial copies.
-fn read_word(at: u64, size: usize) -> Option<u64> {
+fn readable_word(at: u64, size: usize) -> Option<()> {
     let page = query(at)?;
     if page.State != MEM_COMMIT
         || page.Protect & PAGE_GUARD != 0
@@ -98,10 +93,19 @@ fn read_word(at: u64, size: usize) -> Option<u64> {
                 | PAGE_EXECUTE_READWRITE
                 | PAGE_EXECUTE_WRITECOPY
         )
-        || !matches!(size, 4 | 8)
         || !contained(&page, at, size)
     {
         return None;
+    }
+    Some(())
+}
+
+fn read_word(at: u64, size: usize) -> Option<u64> {
+    if !matches!(size, 4 | 8) {
+        return None;
+    }
+    if !resident_read(at, size) {
+        readable_word(at, size)?;
     }
     let mut word = 0u64;
     let mut copied = 0;
@@ -277,10 +281,10 @@ fn apply(ctx: &mut CONTEXT, ins: &Instruction, missing: Missing) -> Option<()> {
     Some(())
 }
 
-// Keep the decoder and operand buffers off the normal console handler's stack.
+// Keep operand buffers off the normal console handler's stack.
 #[cold]
 #[inline(never)]
-pub(super) fn resume(ctx: &mut CONTEXT, fault: &EXCEPTION_RECORD, bytes: &[u8]) -> bool {
+pub(super) fn resume(ctx: &mut CONTEXT, fault: &EXCEPTION_RECORD, ins: &Instruction) -> bool {
     let Some(&missing) = POLICY.get() else {
         return false;
     };
@@ -288,13 +292,12 @@ pub(super) fn resume(ctx: &mut CONTEXT, fault: &EXCEPTION_RECORD, bytes: &[u8]) 
     if fault.ExceptionFlags != 0 || fault.ExceptionAddress as u64 != ctx.Rip {
         return false;
     }
-    let ins = Decoder::with_ip(64, bytes, ctx.Rip, DecoderOptions::NONE).decode();
-    if ins.len() != bytes.len() || !accepts(ins.code(), missing) {
+    if ins.ip() != ctx.Rip || !accepts(ins.code(), missing) {
         return false;
     }
     // SAFETY: preserve the calling thread's last error across memory queries.
     let error = unsafe { GetLastError() };
-    let done = title_code(ctx.Rip, ins.len()) && apply(ctx, &ins, missing).is_some();
+    let done = title_code(ctx.Rip, ins.len()) && apply(ctx, ins, missing).is_some();
     // SAFETY: restores only this thread's saved error.
     unsafe { SetLastError(error) };
     if done {
