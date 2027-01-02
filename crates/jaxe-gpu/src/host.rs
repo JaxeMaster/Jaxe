@@ -22241,6 +22241,15 @@ impl Host {
     /// (`crate::hostmem`).
     #[track_caller]
     pub(crate) fn uav_buffer(&self, pool: Pool, size: u64) -> Option<ID3D12Resource> {
+        self.try_uav_buffer(pool, size).ok()
+    }
+
+    #[track_caller]
+    pub(crate) fn try_uav_buffer(
+        &self,
+        pool: Pool,
+        size: u64,
+    ) -> windows::core::Result<ID3D12Resource> {
         crate::made::at("card buffer", size);
         MADE[4].fetch_add(1, Ordering::Relaxed);
         MADE[5].fetch_add(size, Ordering::Relaxed);
@@ -22263,28 +22272,48 @@ impl Host {
             ..Default::default()
         };
         let mut buffer: Option<ID3D12Resource> = None;
-        // SAFETY: plain creation of a device-local buffer.
-        let made = unsafe {
-            self.device.CreateCommittedResource(
-                &heap,
-                D3D12_HEAP_FLAG_NONE,
-                &desc,
-                D3D12_RESOURCE_STATE_COMMON,
-                None,
-                &mut buffer,
-            )
+        let mut create = || {
+            #[cfg(test)]
+            if geometry_tests::refuse_geometry(pool, size) {
+                return Err(windows::Win32::Foundation::E_OUTOFMEMORY.into());
+            }
+            // SAFETY: plain creation of a device-local buffer.
+            unsafe {
+                self.device.CreateCommittedResource(
+                    &heap,
+                    D3D12_HEAP_FLAG_NONE,
+                    &desc,
+                    D3D12_RESOURCE_STATE_COMMON,
+                    None,
+                    &mut buffer,
+                )
+            }
         };
-        match made {
+        match create() {
             Ok(()) => buffer.inspect(|b| {
                 crate::hostmem::committed(pool, &heap, b);
                 if let Some(priority) = crate::residency::committed_uav() {
                     crate::residency::set_resource(&self.device, b, priority);
                 }
                 note_buffer("unordered access", b, size);
-            }),
+            }).ok_or_else(|| windows::Win32::Foundation::E_POINTER.into()),
             Err(e) => {
-                tracing::warn!(error = %e, size, "host buffers: no unordered-access buffer");
-                None
+                if e.code() == windows::Win32::Foundation::E_OUTOFMEMORY {
+                    static FIRST_OOM: std::sync::Once = std::sync::Once::new();
+                    FIRST_OOM.call_once(|| {
+                        let memory = self.video_memory();
+                        tracing::warn!(
+                            ?pool, size,
+                            local_budget_bytes = ?memory.map(|m| m[0]),
+                            local_used_bytes = ?memory.map(|m| m[1]),
+                            shared_budget_bytes = ?memory.map(|m| m[2]),
+                            shared_used_bytes = ?memory.map(|m| m[3]),
+                            "host buffers: first unordered-access allocation out of memory"
+                        );
+                    });
+                }
+                tracing::warn!(error = %e, ?pool, size, "host buffers: no unordered-access buffer");
+                Err(e)
             }
         }
     }
