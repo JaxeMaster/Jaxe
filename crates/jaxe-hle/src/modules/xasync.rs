@@ -64,25 +64,42 @@ impl Mode {
     }
 }
 
-/// A title callback and its context (addresses, so tasks can cross threads).
+#[derive(Clone, Copy)]
+enum TaskCallback {
+    Queue(Callback),
+    Completion(CompletionRoutine),
+}
+
+/// A title callback and its context (an address, so tasks can cross threads).
 #[derive(Clone, Copy)]
 struct Task {
     context: usize,
-    callback: usize,
+    callback: TaskCallback,
 }
 
 impl Task {
     fn new(context: *mut c_void, callback: Callback) -> Task {
         Task {
             context: context as usize,
-            callback: callback as usize,
+            callback: TaskCallback::Queue(callback),
+        }
+    }
+
+    /// The completion routine of the call on `block`, canceled or not. The
+    /// task carries the routine, as the title may free or reuse the block
+    /// before it runs.
+    fn completion(block: *mut AsyncBlock, routine: CompletionRoutine) -> Task {
+        Task {
+            context: block as usize,
+            callback: TaskCallback::Completion(routine),
         }
     }
 
     fn run(self, canceled: bool) {
-        // SAFETY: built from a `Callback` in `new`.
-        let callback: Callback = unsafe { std::mem::transmute(self.callback) };
-        callback(self.context as *mut c_void, canceled);
+        match self.callback {
+            TaskCallback::Queue(callback) => callback(self.context as *mut c_void, canceled),
+            TaskCallback::Completion(routine) => routine(self.context as *mut AsyncBlock),
+        }
     }
 }
 
@@ -650,13 +667,6 @@ fn complete_with_context(
 }
 
 fn complete_call(call: Arc<Call>, block: *mut AsyncBlock, result: HRESULT, required_size: usize) {
-    extern "system" fn complete(block: *mut c_void, _canceled: bool) {
-        let block = block.cast::<AsyncBlock>();
-        // SAFETY: read before the status was published; see below.
-        if let Some(routine) = unsafe { (*block).callback } {
-            routine(block);
-        }
-    }
     if result == E_PENDING {
         return;
     }
@@ -665,9 +675,11 @@ fn complete_call(call: Arc<Call>, block: *mut AsyncBlock, result: HRESULT, requi
         return;
     }
     // Read before publishing: once the status is set, the title may free
-    // the block.
-    // SAFETY: a block in flight is valid.
+    // the block and close its queue. The cleanup in `release` may close it
+    // too, so the reference to the queue is taken before that.
+    // SAFETY: a block in flight is valid, and so is its queue handle.
     let (handle, routine) = unsafe { ((*block).queue, (*block).callback) };
+    let completion_queue = routine.and_then(|_| queue(handle));
     let (status, size) = words(block);
     if result < 0 || required_size == 0 {
         release(block);
@@ -677,9 +689,9 @@ fn complete_call(call: Arc<Call>, block: *mut AsyncBlock, result: HRESULT, requi
     *done = true;
     call.finished.notify_all();
     drop(done);
-    if routine.is_some() {
-        let task = Task::new(block.cast(), complete);
-        match queue(handle) {
+    if let Some(routine) = routine {
+        let task = Task::completion(block, routine);
+        match completion_queue {
             Some(queue) if queue.submit(COMPLETION, 0, task) == S_OK => {}
             _ => task.run(true),
         }
@@ -1308,6 +1320,48 @@ mod tests {
             );
         }
         XTaskQueueCloseHandle(q);
+    }
+
+    #[test]
+    fn completion_routine_runs_after_the_waiter_reuses_the_block() {
+        static RAN: AtomicUsize = AtomicUsize::new(0);
+        extern "system" fn routine(_block: *mut AsyncBlock) {
+            RAN.fetch_add(1, Ordering::AcqRel);
+        }
+        extern "system" fn provider(_op: u32, _data: *const ProviderData) -> HRESULT {
+            S_OK
+        }
+
+        let q = manual_queue();
+        let mut dispatcher = std::ptr::null();
+        assert_eq!(XTaskQueueDuplicateHandle(q, &mut dispatcher), S_OK);
+        let mut block = Box::new(AsyncBlock {
+            queue: q,
+            context: std::ptr::null_mut(),
+            callback: Some(routine),
+            internal: [0; 4],
+        });
+        assert_eq!(
+            XAsyncBegin(
+                &mut *block,
+                std::ptr::null_mut(),
+                std::ptr::null(),
+                std::ptr::null(),
+                Some(provider)
+            ),
+            S_OK
+        );
+        XAsyncComplete(&mut *block, S_OK, 0);
+        assert_eq!(XAsyncGetStatus(&mut *block, true), S_OK);
+
+        // The call is over for the waiter: it closes its handle and reuses
+        // the block before the completion is dispatched.
+        XTaskQueueCloseHandle(q);
+        block.queue = std::ptr::null();
+        block.callback = None;
+        assert!(XTaskQueueDispatch(dispatcher, COMPLETION, 0));
+        assert_eq!(RAN.load(Ordering::Acquire), 1);
+        XTaskQueueCloseHandle(dispatcher);
     }
 
     #[test]
