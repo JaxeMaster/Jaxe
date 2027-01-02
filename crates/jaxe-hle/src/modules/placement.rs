@@ -519,6 +519,30 @@ fn report() {
 /// `CREATE_SUSPENDED`.
 const CREATE_SUSPENDED: u32 = 4;
 
+const STACK_RESERVATION: u32 = 0x0001_0000;
+
+fn thread_stack(stack: usize, flags: u32, minimum: Option<usize>) -> (usize, u32) {
+    // A nonzero size without STACK_SIZE_PARAM_IS_A_RESERVATION specifies
+    // initial commit. Preserve that contract even when the trial is on.
+    match minimum {
+        Some(bytes) if stack == 0 || flags & STACK_RESERVATION != 0 => {
+            (stack.max(bytes), flags | STACK_RESERVATION)
+        }
+        _ => (stack, flags),
+    }
+}
+
+#[test]
+fn stack_floor_preserves_explicit_commit_suspension_and_larger_reserves() {
+    let floor = Some(4 << 20);
+    let reserved = CREATE_SUSPENDED | STACK_RESERVATION;
+    assert_eq!(thread_stack(0, CREATE_SUSPENDED, floor), (4 << 20, reserved));
+    assert_eq!(thread_stack(1 << 20, reserved, floor), (4 << 20, reserved));
+    assert_eq!(thread_stack(8 << 20, reserved, floor), (8 << 20, reserved));
+    assert_eq!(thread_stack(4096, 0, floor), (4096, 0));
+    assert_eq!(thread_stack(0, 0, None), (0, 0));
+}
+
 /// A title image's new thread, bound where the title's threads run (the
 /// module's text) before it runs: created suspended, bound, then let go
 /// unless the title asked for it suspended.
@@ -530,6 +554,7 @@ pub extern "system" fn CreateThread(
     flags: u32,
     id: *mut u32,
 ) -> *mut c_void {
+    let (stack, flags) = thread_stack(stack, flags, jaxe_core::config::title_stack_reserve());
     let create = host!("kernel32.dll", "CreateThread": extern "system" fn(*const c_void, usize, *const c_void, *mut c_void, u32, *mut u32) -> *mut c_void);
     // The title's start routine behind ours, which sets the console's
     // floating point mode first ([`title_start`]).
