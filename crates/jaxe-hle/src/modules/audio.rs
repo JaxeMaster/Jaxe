@@ -745,8 +745,8 @@ impl Xma {
     /// `workers` (the contexts whose index is `worker` modulo `workers`) as
     /// far as it has room, going round them a block at a time (the locks'
     /// text above). `busy` is the caller's list, kept between calls for its
-    /// memory. Returns how many of its contexts are enabled.
-    fn pump(&self, busy: &mut Vec<u32>, worker: u32, workers: u32) -> u32 {
+    /// memory. Returns enabled contexts, shortest ring and pass time in microseconds.
+    fn pump(&self, busy: &mut Vec<u32>, worker: u32, workers: u32) -> (u32, u64, u64) {
         let start = Instant::now();
         self.active.snapshot(busy);
         busy.retain(|i| i % workers == worker);
@@ -768,7 +768,10 @@ impl Xma {
                 };
                 if first {
                     active += 1;
-                    shortest_us = shortest_us.min(ring_us(context));
+                    let ring = ring_us(context);
+                    if ring != 0 {
+                        shortest_us = shortest_us.min(ring);
+                    }
                 }
                 step(index, context, voice, &slot.ring)
             });
@@ -789,7 +792,7 @@ impl Xma {
             count::PASS_US.fetch_max(took.as_micros() as u64, Ordering::Relaxed);
             count::ACTIVE.store(u64::from(active), Ordering::Relaxed);
         }
-        active
+        (active, shortest_us, took.as_micros() as u64)
     }
 }
 
@@ -1174,6 +1177,23 @@ fn parse_xma_threads(value: Option<&str>) -> u32 {
 
 /// Starts decoder thread `worker` of `workers` ([`wake_decoder`]); the
 /// calling thread's handle if it does not start (unparking it is harmless).
+// Allow two passes per ring where possible. Work already done consumes
+// that interval. Always park briefly even when the decoder falls behind.
+fn refill_delay_us(shortest_us: u64, pass_us: u64) -> u64 {
+    if shortest_us == u64::MAX {
+        return 2_000;
+    }
+    (shortest_us / 2).saturating_sub(pass_us).clamp(250, 2_000)
+}
+
+#[test]
+fn short_audio_rings_get_an_earlier_bounded_retry_after_a_slow_pass() {
+    assert_eq!(refill_delay_us(2_666, 500), 833);
+    assert_eq!(refill_delay_us(1_333, 4_000), 250);
+    assert_eq!(refill_delay_us(20_000, 1_000), 2_000);
+    assert_eq!(refill_delay_us(u64::MAX, 4_000), 2_000);
+}
+
 fn spawn_decoder(worker: u32, workers: u32, priority: i32, classed: bool) -> std::thread::Thread {
     let name = if workers == 1 {
         "jaxe XMA decoder".to_string()
@@ -1210,9 +1230,10 @@ fn spawn_decoder(worker: u32, workers: u32, priority: i32, classed: bool) -> std
             if worker == 0 {
                 jaxe_gpu::on_report(count::report);
             }
+            let adaptive = std::env::var("JAXE_XMA_REFILL").as_deref() == Ok("1");
             let mut busy = Vec::new();
             loop {
-                let _active = xma().pump(&mut busy, worker, workers);
+                let (_active, shortest_us, pass_us) = xma().pump(&mut busy, worker, workers);
                 #[cfg(feature = "diagnostics")]
                 let rested = Instant::now();
                 // A 256-byte output block lasts 2.7 ms at 48 kHz mono.
@@ -1221,7 +1242,12 @@ fn spawn_decoder(worker: u32, workers: u32, priority: i32, classed: bool) -> std
                 if _active == 0 {
                     std::thread::park();
                 } else {
-                    std::thread::park_timeout(std::time::Duration::from_millis(2));
+                    let delay = if adaptive {
+                        refill_delay_us(shortest_us, pass_us)
+                    } else {
+                        2_000
+                    };
+                    std::thread::park_timeout(std::time::Duration::from_micros(delay));
                 }
                 #[cfg(feature = "diagnostics")]
                 if _active > 0 {
