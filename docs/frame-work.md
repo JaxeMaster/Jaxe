@@ -72,3 +72,7 @@ cargo test --locked -p jaxe-gpu --lib host::feedback_probe:: -- --ignored --noca
 ```
 
 ReVIctory references include the static rehydrate checks in `fc748cc`, producer scopes in `7b311d2`, read-first eviction in `1859f13`, resource retirement and scheduling in `5ae4a94` and `c2f25cd`, texture transfer work in `4b0b0f3` and `9db4225`, and the sampler feedback experiment in `6f224ed`. These are implementation references. Performance needs separate measurements on Jaxe.
+
+## AMD compiler compatibility
+
+Set `JAXE_AMD_SERIAL_COMPILER=1` in Advanced switches and restart to limit native AMD pipeline workers to one driver call at a time during pipeline creation, root signature creation and cache export. Shader translation stays parallel. This can increase preparation times and frame stalls. It does not apply to RADV. Remove the switch and restart to restore normal concurrency.
