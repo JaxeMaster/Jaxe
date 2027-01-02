@@ -142,6 +142,28 @@ pub fn load_mods() {
         dirs.push(local.join("jaxe").join("mods"));
     }
 
+    load_mod_dirs(dirs, load_library, |path, status| {
+        let plugin = path.file_name().unwrap_or_default().to_string_lossy();
+        match status {
+            Some(Ok(())) => tracing::info!(
+                %plugin, "ASI left to ViceHook.dll in this folder, plugin initialization unknown"
+            ),
+            Some(Err(error)) => tracing::warn!(
+                %plugin, error, "ASI skipped because ViceHook.dll in this folder failed to load"
+            ),
+            None => tracing::warn!(
+                %plugin, "ASI skipped because ViceHook.dll in this folder was not selected for loading"
+            ),
+        }
+    });
+}
+
+fn load_mod_dirs(
+    dirs: Vec<PathBuf>,
+    mut load: impl FnMut(&Path) -> Result<(), u32>,
+    mut report_asi: impl FnMut(&Path, Option<Result<(), u32>>),
+) {
+    let mut delegated = Vec::new();
     let mut seen_names: HashSet<String> = HashSet::new();
     let mut dlls: Vec<PathBuf> = Vec::new();
 
@@ -159,13 +181,20 @@ pub fn load_mods() {
             .filter(|p| {
                 p.is_file()
                     && p.extension().is_some_and(|ext| {
-                        ext.eq_ignore_ascii_case("dll")
-                            || (ext.eq_ignore_ascii_case("asi") && !host_owns_asi)
+                        ext.eq_ignore_ascii_case("dll") || ext.eq_ignore_ascii_case("asi")
                     })
             })
             .collect();
         found.sort();
         for path in found {
+            if host_owns_asi
+                && path
+                    .extension()
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case("asi"))
+            {
+                delegated.push(path);
+                continue;
+            }
             if let Some(file_name) = path
                 .file_name()
                 .map(|n| n.to_string_lossy().to_ascii_lowercase())
@@ -185,12 +214,20 @@ pub fn load_mods() {
             return;
         }
     };
+    let mut host = None;
     load_ordered(&dlls, &rules, |dll| {
         let name = dll
             .file_stem()
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_default();
-        match load_library(dll) {
+        let result = load(dll);
+        if dll
+            .file_name()
+            .is_some_and(|n| n.eq_ignore_ascii_case("ViceHook.dll"))
+        {
+            host = Some((dll.to_path_buf(), result));
+        }
+        match result {
             Ok(()) => {
                 tracing::info!(mod_name = %name, path = %dll.display(), "mod loaded");
                 eprintln!("Mod {name} loaded ({}).", dll.display());
@@ -203,6 +240,15 @@ pub fn load_mods() {
             }
         }
     });
+    // The host filename is deduplicated across folders. A host in another
+    // folder tells us nothing about the plugin beside this copy.
+    for plugin in delegated {
+        let status = host
+            .as_ref()
+            .filter(|(path, _)| path.parent() == plugin.parent())
+            .map(|(_, result)| *result);
+        report_asi(&plugin, status);
+    }
 }
 
 /// Resolve only discovered files. A failed, disabled or circular prerequisite
@@ -273,6 +319,51 @@ fn load_ordered(files: &[PathBuf], text: &str, mut load: impl FnMut(&std::path::
             }
         }
     }
+}
+
+#[test]
+fn asi_status_tracks_the_local_host_without_retrying_or_double_loading() {
+    let root = std::env::temp_dir().join(format!("jaxe-asi-{}", std::process::id()));
+    let other = root.join("other");
+    std::fs::create_dir(&root).unwrap();
+    std::fs::create_dir(&other).unwrap();
+    let plugin = root.join("sample.ASI");
+    let host = root.join("ViceHook.dll");
+    let second = other.join("second.asi");
+    let run = |result| {
+        let mut attempts = Vec::new();
+        let mut reports = Vec::new();
+        load_mod_dirs(
+            vec![root.clone(), other.clone()],
+            |path| {
+                attempts.push(path.to_owned());
+                result
+            },
+            |path, status| reports.push((path.to_owned(), status)),
+        );
+        (attempts, reports)
+    };
+    std::fs::write(&plugin, []).unwrap();
+    assert_eq!(run(Ok(())), (vec![plugin.clone()], vec![]));
+    std::fs::write(&host, []).unwrap();
+    for result in [Ok(()), Err(126)] {
+        assert_eq!(
+            run(result),
+            (vec![host.clone()], vec![(plugin.clone(), Some(result))])
+        );
+    }
+    std::fs::write(other.join("ViceHook.dll"), []).unwrap();
+    std::fs::write(&second, []).unwrap();
+    assert_eq!(
+        run(Ok(())),
+        (
+            vec![host],
+            vec![(plugin.clone(), Some(Ok(()))), (second.clone(), None)]
+        )
+    );
+    std::fs::write(root.join("order.ini"), "ViceHook.dll=off").unwrap();
+    assert_eq!(run(Ok(())), (vec![], vec![(plugin, None), (second, None)]));
+    std::fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
