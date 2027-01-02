@@ -642,15 +642,10 @@ fn drive(plan: &Plan, log: &TpLog) -> Result<String, String> {
     };
     jaxe_gpu::dlssfg::watch_drive();
     if plan.detached {
-        // Publishing the pose schedules it for the title's next viewport update.
-        // A player frame can still be in flight, especially with zero settle.
-        // Keep the route at its origin until a matching view reaches Present.
+        // A single matching pose can be presented just before loading
+        // takes over. Keep the route at its origin through that transition.
         let began = Instant::now();
-        let first = wait_for_detached_view(
-            CALL_WAIT,
-            jaxe_gpu::dlssfg::drive_camera,
-            camera::matches,
-        )?;
+        let first = wait_for_detached_view(plan.boot.min(Duration::from_secs(120)))?;
         log.say(&format!(
             "detached camera ready recorded={} presented={} after {} ms",
             first.recorded, first.presented, began.elapsed().as_millis()
@@ -1715,29 +1710,81 @@ impl FlyShared {
 
 const MAX_VIEW_AGE: Duration = Duration::from_millis(500);
 
-fn wait_for_detached_view(
-    timeout: Duration,
-    mut read: impl FnMut() -> Option<jaxe_gpu::dlssfg::DriveCamera>,
-    matches: impl Fn(&jaxe_gpu::dlssfg::DriveCamera) -> bool,
-) -> Result<jaxe_gpu::dlssfg::DriveCamera, String> {
-    let start = Instant::now();
-    loop {
-        if let Some(view) = read()
-            && view.when.elapsed() <= MAX_VIEW_AGE
-            && matches(&view)
-        {
-            return Ok(view);
+// A loading spinner can retain the previous camera. Require fresh matching
+// presents and the same minimum draw density as wait_world in every interval.
+// Do not count this readiness window as settle time or part of the lap.
+#[derive(Default)]
+struct StartView {
+    last: Option<(u64, u64, Instant)>,
+    baseline: Option<(u64, u64, Instant)>,
+    intervals: u8,
+}
+
+impl StartView {
+    fn observe(
+        &mut self,
+        view: &jaxe_gpu::dlssfg::DriveCamera,
+        now: Instant,
+        draws: u64,
+        matches: bool,
+    ) -> bool {
+        if !matches || now.saturating_duration_since(view.when) > MAX_VIEW_AGE {
+            *self = Self::default();
+            return false;
         }
-        if start.elapsed() >= timeout {
-            return Err("STOP: detached camera did not reach the starting viewport".into());
+        if let Some((recorded, presented, when)) = self.last {
+            if view.recorded == recorded || view.presented == presented {
+                return false;
+            }
+            if view.presented < presented
+                || view.recorded < recorded
+                || view.when <= when
+                || view.when.duration_since(when) > MAX_VIEW_AGE
+            {
+                *self = Self::default();
+            }
         }
-        sleep(Duration::from_millis(5));
+        self.last = Some((view.recorded, view.presented, view.when));
+        let sample = (draws, view.presented, view.when);
+        let (before, frame, start) = *self.baseline.get_or_insert(sample);
+        if view.when.duration_since(start) < Duration::from_millis(250) {
+            return false;
+        }
+        self.baseline = Some(sample);
+        if draws.saturating_sub(before) < 1000 * (view.presented - frame) {
+            self.intervals = 0;
+            return false;
+        }
+        self.intervals += 1;
+        self.intervals >= 4
     }
 }
 
+fn wait_for_detached_view(timeout: Duration) -> Result<jaxe_gpu::dlssfg::DriveCamera, String> {
+    let start = Instant::now();
+    let mut window = StartView::default();
+    while start.elapsed() < timeout {
+        if let Some(view) = jaxe_gpu::dlssfg::drive_camera() {
+            if window.observe(
+                &view,
+                Instant::now(),
+                jaxe_gpu::draws_so_far(),
+                camera::matches(&view),
+            ) {
+                return Ok(view);
+            }
+        } else {
+            window = StartView::default();
+        }
+        sleep(Duration::from_millis(5));
+    }
+    Err("STOP: detached camera did not sustain the starting viewport through loading".into())
+}
+
 #[test]
-fn zero_settle_waits_for_the_first_matching_present_and_fails_if_absent() {
-    let view = jaxe_gpu::dlssfg::DriveCamera {
+fn zero_settle_requires_fresh_matching_views_and_sustained_scene_draws() {
+    let mut window = StartView::default();
+    let mut view = jaxe_gpu::dlssfg::DriveCamera {
         recorded: 7,
         presented: 8,
         when: Instant::now(),
@@ -1745,15 +1792,31 @@ fn zero_settle_waits_for_the_first_matching_present_and_fails_if_absent() {
         forward: [1., 0., 0.],
         fov_degrees: 60.,
     };
-    let player = jaxe_gpu::dlssfg::DriveCamera { fov_degrees: 37., ..view };
-    let stale = jaxe_gpu::dlssfg::DriveCamera { when: view.when - Duration::from_secs(1), ..view };
-    let mut samples = [None, Some(player), Some(stale), Some(view)].into_iter();
-    let accepts = |v: &jaxe_gpu::dlssfg::DriveCamera| v.fov_degrees == 60.;
-    let first = wait_for_detached_view(CALL_WAIT, || samples.next().flatten(), accepts).unwrap();
-    assert_eq!(first.when, view.when);
-    assert_eq!(first.fov_degrees, 60.);
-    assert!(wait_for_detached_view(Duration::ZERO, || Some(player), accepts).is_err());
-    assert!(wait_for_detached_view(Duration::ZERO, || None, accepts).is_err());
+    let mut draws = 4000;
+    assert!(!window.observe(&view, view.when, draws, true));
+    assert!(!window.observe(&view, view.when + Duration::from_millis(300), draws, true));
+    assert!(!window.observe(&view, view.when + Duration::from_secs(1), draws, true));
+    let mut next = |count, matches| {
+        view.recorded += 1;
+        view.presented += 1;
+        view.when += Duration::from_millis(250);
+        draws += count;
+        window.observe(&view, view.when, draws, matches)
+    };
+    for _ in 0..4 {
+        assert!(!next(4000, true));
+    }
+    for _ in 0..80 {
+        assert!(!next(3, true));
+    }
+    for _ in 0..3 {
+        assert!(!next(7000, true));
+    }
+    assert!(!next(7000, false));
+    for _ in 0..4 {
+        assert!(!next(7000, true));
+    }
+    assert!(next(7000, true));
 }
 
 /// Install the route on the main thread. The player setter is legacy-only.
