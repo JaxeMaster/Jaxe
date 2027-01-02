@@ -3234,6 +3234,20 @@ struct Sent {
 }
 
 impl Sent {
+    // A D3D12 root signature fits in 64 DWORDs. Copy the constants that
+    // were actually sent, including any view remapping, before splitting.
+    fn split_words(&self, param: u32, dword: u32, width: u32) -> Option<[u32; 64]> {
+        let had = self.had[1].get(param as usize)?;
+        if had.kind != Arg::Constants as u8 || had.words.len() != width as usize
+            || dword >= width || width > 64 || had.words[dword as usize] != 0
+        {
+            return None;
+        }
+        let mut words = [0; 64];
+        words[..width as usize].copy_from_slice(&had.words);
+        Some(words)
+    }
+
     /// A root signature was set at the bind point: none of its arguments is
     /// known.
     fn begin(&mut self, compute: bool) {
@@ -10565,6 +10579,16 @@ impl State {
         {
             return dropped("rebind after reflection filter failed");
         }
+        let split = if let Some(((param, dword), signature)) = &parts {
+            let width = p.stages.first().and_then(|stage| stage.user_data)
+                .map_or(0, |(_, width)| width);
+            let Some(words) = self.sent.split_words(*param, *dword, width) else {
+                return dropped("split dispatch missing its bound group base");
+            };
+            Some((param, dword, signature, width, words))
+        } else {
+            None
+        };
         let batch_cull = cull_trace::enabled()
             && kind == DISPATCH
             && p.stages
@@ -10839,23 +10863,27 @@ impl State {
         // SAFETY: an open list with everything set; the scratch buffer and
         // host copies are kept alive by the list, and the signature is cached.
         unsafe {
-            if let Some(((param, dword), signature)) = &parts {
+            if let Some((param, dword, signature, width, mut words)) = split {
                 let count = p.stages.first().map_or(crate::indirect::SPLIT, |stage| {
                     crate::indirect::parts(&stage.shader.hash)
                 });
+                // Bind already supplied zero for the first part. For subsequent
+                // parts send the complete parameter instead of patching a single
+                // word in driver state. ExecuteIndirect changes no root arguments.
                 for part in 0..count {
-                    list.list.SetComputeRoot32BitConstant(
-                        *param,
-                        part * crate::indirect::PART,
-                        *dword,
-                    );
+                    if part != 0 {
+                        words[*dword as usize] = part * crate::indirect::PART;
+                        list.list.SetComputeRoot32BitConstants(*param, width, words.as_ptr().cast(), 0);
+                    }
                     let at = at + u64::from(part) * crate::indirect::PART_BYTES;
                     note_indirect(Some(part), at);
                     list.list
                         .ExecuteIndirect(*signature, 1, bounded, at, None, 0);
                 }
-                list.list.SetComputeRoot32BitConstant(*param, 0, *dword);
-                self.sent.forget(true, *param);
+                if count > 1 {
+                    words[*dword as usize] = 0;
+                    list.list.SetComputeRoot32BitConstants(*param, width, words.as_ptr().cast(), 0);
+                }
             } else {
                 note_indirect(None, at);
                 let _scope = pending.map(|mesh| mesh.begin(list));
@@ -11081,6 +11109,24 @@ fn indirect_span(offset: u64, bytes: u64, logical_left: u64, width: u64) -> bool
         && bytes != 0
         && bytes <= logical_left
         && offset.checked_add(bytes).is_some_and(|end| end <= width)
+}
+
+#[test]
+fn split_group_base_preserves_bound_neighbors_and_rejects_stale_words() {
+    let mut sent = Sent::default();
+    let mut had = Had::default();
+    had.kind = Arg::Constants as u8;
+    had.words.write_at(0, &[19, 0, 27, 44]);
+    sent.had[1].push(had);
+    let mut block = sent.split_words(0, 1, 4).unwrap();
+    block[1] = crate::indirect::PART;
+    assert_eq!(&block[..4], &[19, 65535, 27, 44]);
+    assert_eq!(&sent.split_words(0, 1, 4).unwrap()[..4], &[19, 0, 27, 44]);
+    assert!(sent.split_words(0, 4, 4).is_none());
+    assert!(sent.split_words(0, 1, 3).is_none());
+    assert!(sent.split_words(0, 0, 4).is_none());
+    sent.forget(true, 0);
+    assert!(sent.split_words(0, 1, 4).is_none());
 }
 
 #[test]
