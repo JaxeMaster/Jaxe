@@ -520,8 +520,7 @@ fn cap() -> Contour {
     }
 }
 
-/// The labels of `keys` placed in the cell, from `glyphs`: in one row, or
-/// in two rows of two keys for four. `None` when a character has no glyph.
+/// Fit the key names into the cap. A missing glyph leaves the icon unchanged.
 fn label(keys: &[&str], glyphs: &HashMap<char, Glyph>) -> Option<Vec<Contour>> {
     place_label(keys, glyphs, f64::from(CELL_TWIPS) / 2.0, TALLEST_ROW_TWIPS)
 }
@@ -532,10 +531,12 @@ fn place_label(
     center_y: f64,
     row_height: f64,
 ) -> Option<Vec<Contour>> {
-    let rows: Vec<String> = if keys.len() == 4 {
-        keys.chunks(2).map(<[&str]>::concat).collect()
-    } else {
-        vec![keys.concat()]
+    let rows: Vec<String> = match keys {
+        // The driver stick moves up with Shift and down with Ctrl. A single
+        // "ShiftCtrl" label reads like a chord and shrinks both names.
+        ["Shift", "Ctrl"] => keys.iter().map(|key| (*key).to_owned()).collect(),
+        [_, _, _, _] => keys.chunks(2).map(<[&str]>::concat).collect(),
+        _ => vec![keys.concat()],
     };
     // Each row's contours, x from the row's start, y down from the first
     // row's baseline.
@@ -1416,24 +1417,35 @@ mod tests {
             );
             return;
         }
-        let click = PadControl::LeftStick;
-        assert!(super::use_bound_keys(vec![(click, vec![0x10, b'H'])]));
-        assert!(super::use_driving_keys(vec![(click, vec![b'H'])]));
+        use PadControl::{LeftStick, LeftStickDown, LeftStickUp};
+        assert!(super::use_bound_keys(vec![
+            (LeftStick, vec![0x10, b'H']),
+            (LeftStickUp, vec![b'W']),
+            (LeftStickDown, vec![b'S']),
+        ]));
+        assert!(super::use_driving_keys(vec![
+            (LeftStick, vec![b'H']),
+            (LeftStickUp, vec![0x10]),
+            (LeftStickDown, vec![0x11]),
+        ]));
         // No other icon offers H for an icon-number swap.
         assert!(!super::icon_labels(false).iter().any(|(_, label)| label == &["H"]));
         select_device(Device::Keyboard);
         let source = icon_movie(&known_icons());
         let keys = Style::KeyCaps.redraw(&source, &square).unwrap();
-        let foot = art(&key_caps(&source, &square).unwrap(), 16, 0);
-        let driver = super::drawing_driving(true, || art(&key_caps(&source, &square).unwrap(), 16, 0));
-        assert_ne!(driver, foot);
-        for driving in [false, true, false, true] {
-            driving_keys(driving);
-            let frame = movie_frame(visible_frame()) as u16;
-            let shown = art(&keys, 16, frame);
-            // A static icon can only show its original frame.
-            let shown = if shown.is_empty() { art(&keys, 16, 0) } else { shown };
-            assert_eq!(&shown, if driving { &driver } else { &foot }, "driver={driving}");
+        let foot = key_caps(&source, &square).unwrap();
+        let driver = super::drawing_driving(true, || key_caps(&source, &square).unwrap());
+        // Check the stick click and the combined up/down prompt on the same movie.
+        for number in [16, 18] {
+            let walking = art(&foot, number, 0);
+            let seated = art(&driver, number, 0);
+            assert_ne!(seated, walking);
+            for driving in [false, true, false, true] {
+                driving_keys(driving);
+                let frame = movie_frame(visible_frame()) as u16;
+                let wanted = if driving { &seated } else { &walking };
+                assert_eq!(&art(&keys, number, frame), wanted, "icon {number}, driver={driving}");
+            }
         }
     }
 
@@ -1837,6 +1849,18 @@ mod tests {
                 line(363, 502)
             ]
         );
+    }
+
+    #[test]
+    fn vertical_stick_shows_shift_above_ctrl_and_keeps_w_s_together_on_foot() {
+        let glyphs = squares("ShiftCtrlWS");
+        let labels = label(&["Shift", "Ctrl"], &glyphs).unwrap();
+        let (up, down) = labels.split_at(5);
+        assert_eq!(down.len(), 4);
+        assert!(up.iter().all(|c| c.start.y < down[0].start.y));
+        assert!(down.iter().all(|c| c.start.y == down[0].start.y));
+        let walking = label(&["W", "S"], &glyphs).unwrap();
+        assert_eq!(walking[0].start.y, walking[1].start.y);
     }
 
     #[test]
