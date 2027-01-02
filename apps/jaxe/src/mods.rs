@@ -295,6 +295,10 @@ fn load_ordered(files: &[PathBuf], text: &str, mut load: impl FnMut(&std::path::
             .iter()
             .filter_map(|path| Some(path.file_name()?.to_string_lossy().to_ascii_lowercase())),
     );
+    // VC Network and the phone web renderer conflict on phone app entry.
+    // Resolve VC Network first, even when web is requested by a dependent.
+    const VC: &str = "phonemod-v7.dll";
+    const WEB: &str = "larp_phone_web.dll";
     let mut loaded = HashSet::new();
     for key in keys {
         let mut stack = vec![(key, false)];
@@ -310,10 +314,17 @@ fn load_ordered(files: &[PathBuf], text: &str, mut load: impl FnMut(&std::path::
                 if !blocked.insert(key.clone()) {
                     continue;
                 }
+                let prefer_vc = key == WEB && available.contains_key(VC);
                 stack.push((key, true));
+                if prefer_vc {
+                    stack.push((VC.to_owned(), false));
+                }
                 stack.extend(deps.iter().rev().map(|dep| (dep.clone(), false)));
             } else if let Some(dep) = deps.iter().find(|dep| !loaded.contains(*dep)) {
                 tracing::warn!(%key,%dep,"mod prerequisite unavailable");
+            } else if (key == WEB && loaded.contains(VC)) || (key == VC && loaded.contains(WEB)) {
+                tracing::warn!(%key, "skipping conflicting phone renderer");
+                eprintln!("Skipping {key} because it conflicts with the active phone renderer.");
             } else if load(path) {
                 loaded.insert(key);
             }
@@ -402,4 +413,28 @@ fn dependencies_precede_consumers_and_failures_block_only_dependents() {
         order("a.dll=on,b.dll\nb.dll=on,a.dll\nc.asi=on,missing.dll"),
         ["d.dll", "e.dll"]
     );
+}
+
+#[test]
+fn phone_web_falls_back_only_when_the_other_renderer_is_unavailable() {
+    let files = ["larp_phone_web.dll", "PhoneMod-v7.dll", "shop.dll"].map(PathBuf::from);
+    let order = |rules: &str, success: bool| {
+        let mut seen = Vec::new();
+        load_ordered(&files, rules, |path| {
+            seen.push(path.to_str().unwrap().to_owned());
+            success || !path.ends_with("PhoneMod-v7.dll")
+        });
+        seen
+    };
+    let rules = "shop.dll=on,larp_phone_web.dll";
+    assert_eq!(order(rules, true), ["PhoneMod-v7.dll"]);
+    assert_eq!(
+        order(rules, false),
+        ["PhoneMod-v7.dll", "larp_phone_web.dll", "shop.dll"]
+    );
+    assert_eq!(
+        order("phonemod-v7.dll=off", true),
+        ["larp_phone_web.dll", "shop.dll"]
+    );
+    assert_eq!(order("", true), ["PhoneMod-v7.dll", "shop.dll"]);
 }
