@@ -1253,6 +1253,10 @@ pub unsafe fn applying(block: *mut u8) {
     s.applied = true;
     s.applied_lod = None;
     let trees = jaxe_core::config::driving().trees;
+    // A longer object distance alone cannot keep an object whose projected
+    // size is below the separate small-object threshold. Like the tree and
+    // impostor choices, this is a fallback only. Explicit picks win below.
+    let keep_small = trees && std::env::var("JAXE_TREE_VISIBILITY").as_deref() == Ok("1");
     let mut ours = Vec::new();
     for o in &mut s.opts {
         // SAFETY: the caller's block.
@@ -1264,6 +1268,9 @@ pub unsafe fn applying(block: *mut u8) {
         let fallback = match o.def.key {
             "tree_quality" | "imposter_quality" if trees && matches!(was, 0.0 | 1.0) => Some(2.0),
             "lod_scale" if trees && matches!(was, 1.0 | 1.5) => Some(1.5),
+            "small_cull_threshold" if keep_small && matches!(was, 0.0 | 0.5 | 1.0 | 2.0 | 4.0) => {
+                Some(0.0)
+            }
             _ if pro_detail => pro_detail_default(o.def),
             _ => None,
         };
