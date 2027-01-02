@@ -338,6 +338,15 @@ where
     None
 }
 
+/// Inspection variants share the compiler budget and fault handling, but
+/// never store a cache entry or invalidate a working primary pipeline.
+pub(super) fn inspection(
+    create: impl FnOnce() -> windows::core::Result<ID3D12PipelineState>,
+) -> Option<ID3D12PipelineState> {
+    let _permit = super::compile::driver();
+    guarded("wireframe", create)?.ok()
+}
+
 // A driver exception is different from a rejected cache entry. Retrying
 // the same pipeline immediately after a fault defeats the guard.
 pub(super) static COMPILER_FAILURES: AtomicU64 = AtomicU64::new(0);
@@ -779,6 +788,10 @@ pub(crate) fn pipeline(
     if DIR.get().is_none() {
         return Ok(pso);
     }
+    // Creation released its permit above. Some drivers still do compiler
+    // work during cache export. Keep the optional serial path exclusive
+    // through copying the blob, then release before queueing disk I/O.
+    let export = super::compile::serial_amd().then(super::compile::driver);
     let asked = Instant::now();
     let getting = jaxe_tracy::zone!("pipeline blob: get from the host");
     // SAFETY: a live pipeline; the blob is copied out before it is let go.
@@ -790,6 +803,7 @@ pub(crate) fn pipeline(
         Arc::<[u8]>::from(bytes)
     });
     drop(getting);
+    drop(export);
     COUNTS.get_blob.add(asked.elapsed());
     match blob {
         Ok(blob) if !blob.is_empty() => queue(name, blob, replace),

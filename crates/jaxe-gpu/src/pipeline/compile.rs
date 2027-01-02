@@ -102,12 +102,24 @@ pub(super) fn driver_activity() -> String {
     DRIVER.activity()
 }
 
+fn driver_limit(amd: bool, serial: bool) -> usize {
+    match (amd, serial) {
+        (true, true) => 1,
+        (true, false) => AMD_CALLS,
+        (false, _) => MAX_IN_FLIGHT,
+    }
+}
+
+pub(super) fn serial_amd() -> bool {
+    static SERIAL: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *SERIAL.get_or_init(|| {
+        super::make::amd_driver()
+            && std::env::var("JAXE_AMD_SERIAL_COMPILER").is_ok_and(|s| s.trim() == "1")
+    })
+}
+
 pub(super) fn driver() -> Permit<'static> {
-    let ceiling = if super::make::amd_driver() {
-        AMD_CALLS
-    } else {
-        MAX_IN_FLIGHT
-    };
+    let ceiling = driver_limit(super::make::amd_driver(), serial_amd());
     DRIVER.enter("driver", ceiling, super::make::available_for_compile)
 }
 
@@ -155,6 +167,12 @@ mod tests {
 
     #[test]
     fn twenty_four_workers_respect_the_driver_limit_and_drain() {
+        assert_eq!(driver_limit(false, true), MAX_IN_FLIGHT);
+        exercise_limit(driver_limit(true, false), AMD_CALLS);
+        exercise_limit(driver_limit(true, true), 1);
+    }
+
+    fn exercise_limit(limit: usize, expected: usize) {
         use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
         let gate = Gate::new();
         let count = AtomicUsize::new(0);
@@ -164,14 +182,14 @@ mod tests {
             for _ in 0..24 {
                 s.spawn(|| {
                     barrier.wait();
-                    let _permit = gate.enter("test", AMD_CALLS, || Some(64 << 30));
+                    let _permit = gate.enter("test", limit, || Some(64 << 30));
                     peak.fetch_max(count.fetch_add(1, SeqCst) + 1, SeqCst);
                     std::thread::sleep(Duration::from_millis(3));
                     count.fetch_sub(1, SeqCst);
                 });
             }
         });
-        assert!((1..=8).contains(&peak.load(SeqCst)));
+        assert!((1..=expected).contains(&peak.load(SeqCst)));
         assert_eq!(gate.state.lock().unwrap().active, 0);
     }
 }

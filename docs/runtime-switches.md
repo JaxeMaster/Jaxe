@@ -27,6 +27,7 @@ References include launcher settings, tools and tests. Check the linked consumer
 | `JAXE_AMD_LEAVE_OUT` | [make.rs](../crates/jaxe-gpu/src/pipeline/make.rs), [jaxe.ps1](../release/jaxe.ps1), [lang-tr.ps1](../release/launcher/lang-tr.ps1) |
 | `JAXE_AMD_LOD_FIX` | [pipeline.rs](../crates/jaxe-gpu/src/pipeline.rs), [by_hash.rs](../crates/jaxe-shader/src/emit/by_hash.rs), [lib.rs](../crates/jaxe-shader/src/lib.rs), [amd_lod.rs](../crates/jaxe-shader/tests/amd_lod.rs) |
 | `JAXE_AMD_PLAIN_BRANCHES` | [lower.rs](../crates/jaxe-shader/src/emit/lower.rs), [lib.rs](../crates/jaxe-shader/src/lib.rs) |
+| `JAXE_AMD_SERIAL_COMPILER` | [compile.rs](../crates/jaxe-gpu/src/pipeline/compile.rs) |
 | `JAXE_AMD_SKIP_LENS_PREPASS` | [make.rs](../crates/jaxe-gpu/src/pipeline/make.rs) |
 | `JAXE_ANISOTROPY` | [sampler.rs](../crates/jaxe-gpu/src/sampler.rs), [jaxe.ps1](../release/jaxe.ps1) |
 | `JAXE_ANISOTROPY_ALL` | [sampler.rs](../crates/jaxe-gpu/src/sampler.rs), [jaxe.ps1](../release/jaxe.ps1) |

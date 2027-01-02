@@ -2090,7 +2090,7 @@ impl HostPipeline {
             desc.RasterizerState.FillMode = D3D12_FILL_MODE_WIREFRAME;
             desc.CachedPSO = Default::default();
             // SAFETY: same lifetime as the normal pipeline creation above.
-            unsafe { host.device.CreateGraphicsPipelineState(&desc).ok() }
+            super::blobs::inspection(|| unsafe { host.device.CreateGraphicsPipelineState(&desc) })
         } else {
             None
         };
