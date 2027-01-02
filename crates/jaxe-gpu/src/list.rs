@@ -3318,6 +3318,16 @@ pub(crate) struct ValueWait {
 }
 
 impl ValueWait {
+    #[cfg(test)]
+    pub(crate) fn test_gate(word: &u32) -> Self {
+        Self {
+            address: std::ptr::from_ref(word) as u64,
+            comparison: 3,
+            reference: 1,
+            wide: false,
+        }
+    }
+
     /// Whether the memory holds what is waited for now.
     /// shortcut: the comparison codes are taken to be the comparison
     /// functions' (1 never .. 8 always, value against reference); one not
