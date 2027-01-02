@@ -754,6 +754,54 @@ fn pipeline<'a>(this: This) -> &'a Pipeline {
     unsafe { &*this.cast::<Pipeline>() }
 }
 
+/// The title can release its handle between SetPipelineState and the draw
+/// that first translates the binding. Keep the title object, including its
+/// pending host pipeline and quad variant, through that interval.
+pub(crate) struct Binding(usize);
+
+impl Binding {
+    pub(crate) fn retain(this: This) -> Option<Self> {
+        if this.is_null() {
+            return None;
+        }
+        object::add_ref(this);
+        Some(Self(this as usize))
+    }
+}
+
+impl Drop for Binding {
+    fn drop(&mut self) {
+        release(self.0 as This);
+    }
+}
+
+#[test]
+fn pending_pipeline_survives_title_release_until_recording_replaces_it() {
+    for reset in [false, true] {
+        let mut raw = std::ptr::null();
+        assert_eq!(
+            hand_out(Vec::new(), None, created::Record::new(false), &PIPELINE_IIDS[0], &mut raw),
+            object::S_OK
+        );
+        let host = Arc::downgrade(&pipeline(raw).host);
+        let mut state = crate::draw::State::default();
+        if reset {
+            state.reset(raw);
+        } else {
+            state.set_pipeline(raw);
+        }
+        state.set_pipeline(raw);
+        assert_eq!(release(raw), 1);
+        assert!(host.upgrade().is_some());
+        if reset {
+            state.clear();
+        } else {
+            state.set_pipeline(std::ptr::null());
+        }
+        assert!(host.upgrade().is_none());
+    }
+}
+
 /// List method: logs each pipeline's shaders the first time a list binds
 /// it, so a run lists the shaders its frames need first.
 pub(crate) fn bound(this: This) {

@@ -639,6 +639,7 @@ pub(crate) struct State {
     reflection: Option<Box<(u64, crate::reflection::Pair)>>,
     fog: crate::fog::Pending,
     pipeline: usize,
+    pipeline_owner: Option<crate::pipeline::Binding>,
     /// View heap, sampler heap.
     heaps: [usize; 2],
     graphics: Vec<Root>,
@@ -3456,7 +3457,9 @@ fn set(roots: &mut Vec<Root>, slot: u32, root: Root) {
 
 impl State {
     pub(crate) fn reset(&mut self, pipeline: This) {
+        let owner = crate::pipeline::Binding::retain(pipeline);
         self.clear();
+        self.pipeline_owner = owner;
         self.pipeline = pipeline as usize;
     }
 
@@ -3491,6 +3494,7 @@ impl State {
             fog: _,
             ret_b_bytes,
             pipeline,
+            pipeline_owner,
             heaps,
             graphics,
             compute,
@@ -3563,6 +3567,7 @@ impl State {
         }
         *ret_b_bytes = 0;
         *pipeline = 0;
+        *pipeline_owner = None;
         *heaps = [0; 2];
         graphics.reuse();
         compute.reuse();
@@ -3759,6 +3764,7 @@ impl State {
         if self.pipeline == pipeline as usize && self.quad_mask.is_none() {
             return;
         }
+        self.pipeline_owner = crate::pipeline::Binding::retain(pipeline);
         self.pipeline = pipeline as usize;
         // A pipeline set puts its own sample mask back on the four pixels of
         // the quad.
