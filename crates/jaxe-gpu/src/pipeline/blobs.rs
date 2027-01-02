@@ -945,9 +945,11 @@ fn send(job: Job) -> bool {
                         WAITS_PENDING.store(false, Relaxed);
                     }
                     Job::TrimIdleHeaps => {
-                        let now = crate::host::now_ms();
-                        let available = crate::host::memory_headroom();
-                        crate::heaps::release_idle(now, available);
+                        if !ENDING.load(Relaxed) {
+                            let now = crate::host::now_ms();
+                            let available = crate::host::memory_headroom();
+                            crate::heaps::release_idle(now, available);
+                        }
                         TRIM_PENDING.store(false, Relaxed);
                     }
                 }
@@ -1017,7 +1019,8 @@ pub(crate) fn save_soon() {
     static WRITTEN: AtomicU64 = AtomicU64::new(0);
     let now = crate::host::now_ms();
     // Host sweeps once per second; coalesce so at most one trim job is queued.
-    if crate::heaps::may_have_spare()
+    if !ENDING.load(Relaxed)
+        && crate::heaps::may_have_spare()
         && !TRIM_PENDING.swap(true, Relaxed)
         && !send(Job::TrimIdleHeaps)
     {
@@ -1043,7 +1046,8 @@ pub(crate) fn save_soon() {
 /// Set at the end: the writer goes to normal priority.
 static ENDING: AtomicBool = AtomicBool::new(false);
 
-/// Keep the existing 15 s shutdown limit and 3 s inactivity timeout in play.
+/// Stop waiting for the optional pipeline writer before process teardown.
+/// Saves and the list of created pipelines have separate lifetimes.
 pub(crate) fn end() {
     drain_writer(false);
 }
@@ -1059,6 +1063,24 @@ pub(super) fn finish_precompile() -> Result<(), String> {
     Ok(())
 }
 
+fn writer_deadlines(offline: bool, windows_radv: bool) -> (Option<Duration>, Duration) {
+    if offline {
+        (None, Duration::from_secs(60))
+    } else if windows_radv {
+        (Some(Duration::from_millis(400)), Duration::from_millis(200))
+    } else {
+        (Some(Duration::from_secs(15)), Duration::from_secs(3))
+    }
+}
+
+#[test]
+fn short_exit_budget_only_applies_to_windows_radv_play() {
+    assert_eq!(writer_deadlines(true, true), (None, Duration::from_secs(60)));
+    assert_eq!(writer_deadlines(true, false), writer_deadlines(true, true));
+    assert_eq!(writer_deadlines(false, false), (Some(Duration::from_secs(15)), Duration::from_secs(3)));
+    assert_eq!(writer_deadlines(false, true), (Some(Duration::from_millis(400)), Duration::from_millis(200)));
+}
+
 fn drain_writer(offline: bool) -> u64 {
     use std::sync::atomic::Ordering::Acquire;
     ENDING.store(true, Relaxed);
@@ -1067,8 +1089,12 @@ fn drain_writer(offline: bool) -> u64 {
     let mut left = at_start;
     let mut last_move = began;
     let mut report = began;
-    let stall = Duration::from_secs(if offline { 60 } else { 3 });
-    while left > 0 && (offline || began.elapsed() < Duration::from_secs(15)) {
+    // Snapshot only. Never initialize a device or queue on the way out.
+    // Entries are published by rename, so a missing entry can be
+    // recompiled on the next launch without exposing a partial blob.
+    let radv = !offline && left != 0 && crate::host::exit_fences().is_some();
+    let (limit, stall) = writer_deadlines(offline, radv);
+    while left > 0 && limit.is_none_or(|limit| began.elapsed() < limit) {
         if offline && Instant::now() >= report {
             println!("precompile: saving pipeline cache ({left} entries remaining)");
             report = Instant::now() + Duration::from_secs(1);
