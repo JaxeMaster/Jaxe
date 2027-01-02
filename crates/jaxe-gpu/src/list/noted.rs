@@ -137,16 +137,28 @@ pub(crate) use demand::stall_scope;
 /// Streams' memory, to be used again.
 static SPARE: Mutex<Vec<Vec<u64>>> = Mutex::new(Vec::new());
 
+// The spare pool owns no pending calls. Continuing a multi-chunk
+// stream while the pool is busy must not park a worker that owns a
+// list the submitting thread is draining.
+fn spare_buffers() -> Option<std::sync::MutexGuard<'static, Vec<Vec<u64>>>> {
+    use std::sync::TryLockError;
+    match SPARE.try_lock() {
+        Ok(spare) => Some(spare),
+        Err(TryLockError::Poisoned(e)) => Some(e.into_inner()),
+        Err(TryLockError::WouldBlock) => None,
+    }
+}
+
 fn recording_buffer() -> Vec<u64> {
-    // Drop the pool lock before a miss allocates on the recording thread.
-    let available = lock(&SPARE).pop();
+    let available = spare_buffers().and_then(|mut spare| spare.pop());
     available.unwrap_or_else(|| Vec::with_capacity(CHUNK + 256))
 }
 
 fn recycle_words(mut words: Vec<u64>) {
     words.clear();
-    let mut spare = lock(&SPARE);
-    if spare.len() < 1024 {
+    if let Some(mut spare) = spare_buffers()
+        && spare.len() < 1024
+    {
         spare.push(words);
     }
 }
@@ -325,6 +337,35 @@ fn completed_list_wakes_the_submitter_even_when_the_spare_pool_is_busy() {
         .unwrap();
     let completed = !line.running && line.chunks.is_empty();
     drop(line);
+    drop(pool);
+    assert!(worker.join().unwrap());
+    assert!(completed);
+}
+
+#[test]
+fn busy_spare_pool_does_not_block_the_second_recorded_chunk() {
+    use std::sync::mpsc::channel;
+    use std::time::Duration;
+
+    unsafe fn record(this: This, _: *mut u64) {
+        // SAFETY: the sender belongs to the replay thread.
+        let tx = unsafe { &*this.cast::<std::sync::mpsc::Sender<()>>() };
+        tx.send(()).unwrap();
+    }
+    let stream = Arc::new(Stream::default());
+    for _ in 0..2 {
+        let mut words = Vec::new();
+        append(&mut words, record, |_| {});
+        lock(&stream.line).chunks.push_back(words);
+    }
+    let (tx, rx) = channel::<()>();
+    let pool = lock(&SPARE);
+    let worker = std::thread::spawn(move || {
+        let fresh = recording_buffer();
+        assert!(fresh.is_empty());
+        run_line(std::ptr::from_ref(&tx).cast(), &stream)
+    });
+    let completed = (0..2).all(|_| rx.recv_timeout(Duration::from_secs(3)).is_ok());
     drop(pool);
     assert!(worker.join().unwrap());
     assert!(completed);
