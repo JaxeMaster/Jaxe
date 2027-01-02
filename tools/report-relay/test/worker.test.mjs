@@ -1,4 +1,4 @@
-// node --test test/   (Node 20 or newer; no packages)
+// node --test   (Node 22.13 or newer; no packages)
 // The Worker with its Durable Object and the Fluxer webhook replaced by stand-ins in this process.
 
 import { test, beforeEach } from 'node:test';
@@ -99,7 +99,7 @@ function makeEnv(extra = {}) {
             idFromName: (n) => n,
             get: () => ({
                 fetch: async (_u, init) => {
-                    const r = handleAsk(store, testers, JSON.parse(init.body), Date.now());
+                    const r = handleAsk(store, testers, { byHash: () => undefined }, JSON.parse(init.body), Date.now());
                     return Response.json(r.body, { status: r.status });
                 },
             }),
