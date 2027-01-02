@@ -13,7 +13,7 @@
 use std::ptr::null_mut;
 use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering::Relaxed};
 use windows_sys::Win32::Foundation::{
-    EXCEPTION_ACCESS_VIOLATION, EXCEPTION_BREAKPOINT, EXCEPTION_ILLEGAL_INSTRUCTION,
+    EXCEPTION_ACCESS_VIOLATION, EXCEPTION_BREAKPOINT, EXCEPTION_ILLEGAL_INSTRUCTION, EXCEPTION_IN_PAGE_ERROR,
     EXCEPTION_INT_DIVIDE_BY_ZERO, EXCEPTION_PRIV_INSTRUCTION, EXCEPTION_STACK_OVERFLOW, HMODULE,
 };
 
@@ -759,6 +759,22 @@ unsafe fn thrown(p: &[usize]) -> Option<String> {
     Some(format!("{first}{value}"))
 }
 
+fn in_page_detail(
+    record: &windows_sys::Win32::System::Diagnostics::Debug::EXCEPTION_RECORD,
+) -> String {
+    if record.NumberParameters < 3 {
+        return " (in-page I/O status unavailable)".into();
+    }
+    let p = &record.ExceptionInformation;
+    let kind = match p[0] {
+        0 => "read",
+        1 => "write",
+        8 => "execute",
+        _ => "access",
+    };
+    format!(" ({kind} {:#x}, I/O status {:#010x})", p[1], p[2] as u32)
+}
+
 fn access_violation_detail(
     record: &windows_sys::Win32::System::Diagnostics::Debug::EXCEPTION_RECORD,
 ) -> String {
@@ -842,6 +858,8 @@ unsafe fn report(what: &str, info: *const EXCEPTION_POINTERS, to_file: bool) {
     let p = record.ExceptionInformation;
     let detail = if code == EXCEPTION_ACCESS_VIOLATION {
         access_violation_detail(record)
+    } else if code == EXCEPTION_IN_PAGE_ERROR {
+        in_page_detail(record)
     } else if code == CPP_EXCEPTION && record.NumberParameters >= 4 && p[0] == CPP_MAGIC {
         // SAFETY: the exception record has the four parameters required for an MSVC throw.
         match unsafe { thrown(&p) } {
@@ -1294,6 +1312,19 @@ mod tests {
                 .unwrap()
                 .contains("ranges_checked=3")
         );
+    }
+
+    #[test]
+    fn in_page_errors_preserve_the_io_status_without_reading_the_faulting_page() {
+        // SAFETY: zero is a valid empty exception record.
+        let mut r: windows_sys::Win32::System::Diagnostics::Debug::EXCEPTION_RECORD =
+            unsafe { std::mem::zeroed() };
+        r.ExceptionCode = EXCEPTION_IN_PAGE_ERROR;
+        r.ExceptionInformation[..3].copy_from_slice(&[0, 0x1234, 0xc0000185u32 as i32 as usize]);
+        r.NumberParameters = 2;
+        assert_eq!(in_page_detail(&r), " (in-page I/O status unavailable)");
+        r.NumberParameters = 3;
+        assert_eq!(in_page_detail(&r), " (read 0x1234, I/O status 0xc0000185)");
     }
 
     #[test]

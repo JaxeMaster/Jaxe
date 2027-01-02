@@ -55,7 +55,7 @@ fn start_file(dir: &Path) -> std::io::Result<File> {
                 let Some(mut pack) = Pack::map(old.try_clone()?) else {
                     return Err(e);
                 };
-                if pack.index().is_some() {
+                if pack.index()? {
                     return Err(e);
                 }
             }
@@ -112,20 +112,53 @@ impl Drop for Pack {
     }
 }
 
+unsafe extern "C" {
+    fn jaxe_cache_read(dest: *mut u8, src: *const u8, n: usize, status: *mut u32) -> i32;
+}
+
 impl Pack {
-    fn bytes(&self) -> &[u8] {
-        // SAFETY: open maps the entire file and bounds the slice by that file's size.
-        unsafe { std::slice::from_raw_parts(self.view.Value.cast(), self.len) }
+    fn read(&self, pos: usize, out: &mut [u8]) -> std::io::Result<()> {
+        if pos > self.len || out.len() > self.len - pos {
+            return Err(std::io::ErrorKind::UnexpectedEof.into());
+        }
+        let mut status = 0;
+        // SAFETY: the retained mapping covers the checked range. Only the C
+        // copy touches mapped bytes. The destination is separate and writable.
+        let ok = unsafe {
+            jaxe_cache_read(
+                out.as_mut_ptr(),
+                self.view.Value.cast::<u8>().add(pos),
+                out.len(),
+                &mut status,
+            )
+        };
+        if ok == 0 {
+            return Err(std::io::Error::other(format!("shader pack I/O status {status:#010x}")));
+        }
+        Ok(())
     }
-    pub(super) fn open(dir: &Path) -> Option<Self> {
-        let file = OpenOptions::new()
+
+    #[cfg(test)]
+    fn open(dir: &Path) -> Option<Self> {
+        Self::try_open(dir).unwrap()
+    }
+
+    pub(super) fn try_open(dir: &Path) -> std::io::Result<Option<Self>> {
+        let file = match OpenOptions::new()
             .read(true)
             .share_mode(FILE_SHARE_READ | FILE_SHARE_DELETE)
             .open(dir.join(NAME))
-            .ok()?;
-        let mut pack = Self::map(file)?;
-        pack.index()?;
-        Some(pack)
+        {
+            Ok(file) => file,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(e),
+        };
+        if file.metadata()?.len() <= HEADER.len() as u64 {
+            return Ok(None);
+        }
+        let mut pack = Self::map(file)
+            .ok_or_else(|| std::io::Error::other("could not map existing shader pack"))?;
+        Ok(pack.index()?.then_some(pack))
     }
 
     fn map(file: File) -> Option<Self> {
@@ -161,29 +194,48 @@ impl Pack {
         })
     }
 
-    fn index(&mut self) -> Option<()> {
-        if self.len == HEADER.len() || !self.bytes().starts_with(HEADER) {
-            return None;
+    // Structural damage permits rebuilding. A transient I/O failure must
+    // leave the snapshot in place, including during an offline repack.
+    fn index(&mut self) -> std::io::Result<bool> {
+        let mut header = [0; HEADER.len()];
+        self.read(0, &mut header)?;
+        if self.len == HEADER.len() || &header != HEADER {
+            return Ok(false);
         }
         let mut pos = HEADER.len();
         while pos < self.len {
-            let key: Key = self.bytes().get(pos..pos + 32)?.try_into().ok()?;
-            let n =
-                u32::from_le_bytes(self.bytes().get(pos + 32..pos + 36)?.try_into().ok()?) as usize;
+            if self.len - pos < 36 {
+                return Ok(false);
+            }
+            let mut record = [0; 36];
+            self.read(pos, &mut record)?;
+            let key: Key = record[..32].try_into().unwrap();
+            let n = u32::from_le_bytes(record[32..].try_into().unwrap()) as usize;
             pos += 36;
             if !(36..=MAX).contains(&n)
-                || pos + n > self.len
+                || n > self.len - pos
                 || self.entries.len() >= 500_000
                 || self.entries.insert(key, pos..pos + n).is_some()
             {
-                return None;
+                return Ok(false);
             }
             pos += n;
         }
-        Some(())
+        Ok(true)
     }
-    pub(super) fn get(&self, key: &Key) -> Option<&[u8]> {
-        self.bytes().get(self.entries.get(key)?.clone())
+
+    fn entry(&self, span: &std::ops::Range<usize>) -> std::io::Result<Vec<u8>> {
+        let mut bytes = vec![0; span.len()];
+        self.read(span.start, &mut bytes)?;
+        Ok(bytes)
+    }
+
+    pub(super) fn get(&self, key: &Key) -> Option<Vec<u8>> {
+        let span = self.entries.get(key)?;
+        self.entry(span).map_err(|e| {
+            static WARN: std::sync::Once = std::sync::Once::new();
+            WARN.call_once(|| tracing::warn!(error = %e, "shader pack read failed, trying loose cache"));
+        }).ok()
     }
 }
 
@@ -244,9 +296,9 @@ pub fn pack_shaders(dir: &Path) -> anyhow::Result<usize> {
         }
         // A repair may produce a single loose entry. Preserve all remaining
         // valid mapped entries, giving newly repaired files precedence.
-        if let Some(old) = Pack::open(dir) {
+        if let Some(old) = Pack::try_open(dir)? {
             for (key, span) in &old.entries {
-                append(key, &old.bytes()[span.clone()])?;
+                append(key, &old.entry(span)?)?;
             }
         }
         let count = included.len();
@@ -276,8 +328,11 @@ fn mapped_snapshot_round_trips_and_rejects_truncation() {
     // Simulate clearing loose entries after making the first snapshot.
     std::fs::remove_file(dir.join(&name[..2]).join(&name[2..])).unwrap();
     let read = pack.get(key.as_bytes()).unwrap();
-    assert_eq!(super::checked(key.as_bytes(), read), Some(&b"example"[..]));
-    assert!(super::checked(&[7; 32], read).is_none());
+    let mut invalid = [0; 2];
+    assert!(pack.read(pack.len - 1, &mut invalid).is_err());
+    assert!(pack.read(usize::MAX, &mut invalid).is_err());
+    assert_eq!(super::checked(key.as_bytes(), &read), Some(&b"example"[..]));
+    assert!(super::checked(&[7; 32], &read).is_none());
     assert_eq!(pack_shaders(&dir).unwrap(), 1);
     assert_eq!(pack.get(key.as_bytes()).unwrap(), read);
     // Rebuilding just one other shader must preserve mapped-only entries.
