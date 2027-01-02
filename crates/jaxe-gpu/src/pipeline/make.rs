@@ -2139,12 +2139,44 @@ pub(super) fn ready_for_benchmark() -> bool {
     !holding_input() && current_progress(0).active.complete()
 }
 
-fn hold_limit() -> Duration {
-    std::env::var("JAXE_HOLD_MAX_S")
-        .ok()
-        .and_then(|v| v.trim().parse::<u64>().ok())
-        .map(Duration::from_secs)
-        .unwrap_or(Duration::from_secs(120))
+/// A slow first launch can still have thousands of shaders in progress
+/// when the initial hold expires. Extend only while completions continue.
+/// Explicit user limits and strict benchmark behavior take precedence.
+struct StartupHold {
+    limit: Duration,
+    progress_grace: bool,
+}
+
+impl StartupHold {
+    fn new() -> Self {
+        let explicit = std::env::var("JAXE_HOLD_MAX_S")
+            .ok()
+            .and_then(|v| v.trim().parse::<u64>().ok());
+        Self {
+            limit: Duration::from_secs(explicit.unwrap_or(120)),
+            progress_grace: explicit.is_none()
+                && std::env::var("JAXE_PRELOAD_GRACE").as_deref() == Ok("1"),
+        }
+    }
+
+    fn expired(&self, elapsed: Duration, quiet: Duration) -> bool {
+        elapsed >= self.limit
+            && (!self.progress_grace
+                || quiet >= Duration::from_secs(10)
+                || elapsed >= Duration::from_secs(600))
+    }
+}
+
+#[test]
+fn startup_grace_requires_recent_completions_and_always_ends() {
+    let secs = Duration::from_secs;
+    let hold = StartupHold { limit: secs(120), progress_grace: true };
+    assert!(!hold.expired(secs(119), secs(15)));
+    assert!(!hold.expired(secs(120), secs(1)));
+    assert!(hold.expired(secs(131), secs(10)));
+    assert!(hold.expired(secs(600), secs(0)));
+    let fixed = StartupHold { limit: secs(12), progress_grace: false };
+    assert!(fixed.expired(secs(12), secs(0)));
 }
 
 const STALLED: Duration = Duration::from_secs(60);
@@ -2202,7 +2234,7 @@ pub fn wait_until_all_made() {
     // After 60 s without a pipeline or translation finishing, the title goes on: the remaining pipelines are made
     // when drawn.
     let mut moved = (preload_progress(), Instant::now());
-    let hard_cap = hold_limit();
+    let hold_policy = StartupHold::new();
     while WAITING.load(Ordering::Relaxed) > 0 || translations_pending() {
         std::thread::sleep(Duration::from_millis(50));
         let progress = preload_progress();
@@ -2215,7 +2247,7 @@ pub fn wait_until_all_made() {
             );
             break;
         }
-        if !strict_start() && began.elapsed() >= hard_cap {
+        if !strict_start() && hold_policy.expired(began.elapsed(), moved.1.elapsed()) {
             tracing::warn!(
                 left = WAITING.load(Ordering::Relaxed),
                 elapsed_s = began.elapsed().as_secs(),
@@ -2355,7 +2387,7 @@ fn progress() {
         let mut batch_from = 0;
         let began = Instant::now();
         let mut eta = Estimate::default();
-        let hard_cap = hold_limit();
+        let hold_policy = StartupHold::new();
         let mut drain = MenuDrain::default();
         let mut shown = None;
         let mut stuck = (preload_progress(), Instant::now());
@@ -2401,7 +2433,7 @@ fn progress() {
                         speculative_original_compute = ORIGINAL_COMPUTES.load(Ordering::Relaxed),
                         "pipelines: startup preparation complete, the title gets its input"
                     );
-                } else if !strict_start() && (elapsed >= hard_cap || stalled) {
+                } else if !strict_start() && (hold_policy.expired(elapsed, stuck.1.elapsed()) || stalled) {
                     HOLD.store(false, Ordering::Release);
                     tracing::warn!(
                         elapsed_s = elapsed.as_secs(), stalled, left = waiting(),
