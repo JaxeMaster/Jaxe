@@ -10351,13 +10351,26 @@ impl State {
                 dropped("Polaris mesh emulation failed")
             };
         }
+        // Recorded and direct calls converge here. Validate the host
+        // offsets too, since the containing shadow may start before the
+        // resource, and never submit graphics work on a compute list.
+        if max == 0 {
+            return Ok(());
+        }
+        let offset = args.offset(arguments);
+        if !valid_indirect_layout(kind, stride, list.kind)
+            || offset % 4 != 0
+            || args.room(arguments) < len
+            || counter.as_ref().is_some_and(|(s, at)| s.offset(*at) % 4 != 0 || s.room(*at) < 4)
+        {
+            return dropped("invalid host indirect layout, range or command list type");
+        }
         let Some(signature) = matches!(kind, DRAW | INDEXED | DISPATCH | MESH)
             .then(|| host_signature(kind, stride))
             .flatten()
         else {
             return dropped("no host signature");
         };
-        let offset = args.offset(arguments);
         // A dispatch by a program that takes the number of its first group,
         // which may have more groups than the host runs in one dimension:
         // in parts if its program's record can pass that
@@ -11050,6 +11063,30 @@ fn group_base(p: &crate::pipeline::host::HostPipeline) -> Option<(u32, u32)> {
         .iter()
         .find(|u| u.root == base)?;
     Some((param, word.index))
+}
+
+fn valid_indirect_layout(kind: u32, stride: u32, queue: usize) -> bool {
+    let minimum = match kind {
+        0 => 16,
+        1 => 20,
+        2 | crate::indirect::MESH => 12,
+        _ => return false,
+    };
+    stride >= minimum && stride % 4 == 0
+        && (queue == crate::allocators::DIRECT || (kind == 2 && queue == crate::allocators::COMPUTE))
+}
+
+#[test]
+fn indirect_layout_requires_a_complete_aligned_record_and_a_capable_list() {
+    use crate::allocators::{COMPUTE, COPY, DIRECT};
+    assert!(valid_indirect_layout(0, 16, DIRECT));
+    assert!(valid_indirect_layout(1, 24, DIRECT));
+    assert!(valid_indirect_layout(2, 12, COMPUTE));
+    assert!(valid_indirect_layout(crate::indirect::MESH, 12, DIRECT));
+    assert!(!valid_indirect_layout(1, 16, DIRECT));
+    assert!(!valid_indirect_layout(2, 13, DIRECT));
+    assert!(!valid_indirect_layout(2, 12, COPY));
+    assert!(!valid_indirect_layout(0, 16, COMPUTE));
 }
 
 /// The host command signature for one argument of `kind` with records
