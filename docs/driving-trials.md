@@ -24,6 +24,8 @@ When a normal single-player Play session exits with an error and the host record
 
 If Play reports the known bad_optional_access stack in winmm.dll, the launcher can offer one start with standard FSR, default TAA and frame generation off. This requires the same managed OptiScaler or AMD-NR proxy and unedited configuration. The offer expires after 24 hours and follows the same recovery opt-out. Manual installations are excluded.
 
+After the recurring breakpoint tracked in #621, Play can offer a single start with Mods, the mod menu and frame generation off. Only accept if you can safely load without those mods. Avoid saving over progress that requires a mod. Files installed manually outside the managed loaders can still run. The offer follows the same 24-hour limit and recovery opt-out.
+
 This only affects the next start. It cannot restore unsaved progress. To disable both groups and restart with the previous behavior, set `JAXE_DRIVING_TRIALS=0;JAXE_GPU_RECOVERY=0` in Extra switches.
 
 ## Checking the shaders

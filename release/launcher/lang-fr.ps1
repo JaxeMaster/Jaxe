@@ -367,6 +367,8 @@ tooldesc.Repair Pipelines|Isole les fichiers endommag\u00e9s du cache du pilote 
 msg.repairBusy|Fermez le jeu et le compilateur de shaders.
 msg.repairError|V\u00e9rification impossible. V\u00e9rifiez les fichiers du jeu et le dossier du cache.
 msg.repairDone|{0} pipelines v\u00e9rifi\u00e9s. {1} entr\u00e9es isol\u00e9es pour reconstruction. {2} ignor\u00e9es.
+msg.breakRetry|Arr\u00eat \u00e0 un point d\u2019arr\u00eat r\u00e9current. Essayer une fois sans mods, menu de mods ni g\u00e9n\u00e9ration d\u2019images ? Les r\u00e9glages sont conserv\u00e9s. \u00c9vitez de sauvegarder si votre progression d\u00e9pend de mods.
+msg.breakBusy|Fermez les programmes utilisant les fichiers du menu de mods avant de d\u00e9marrer sans mods.
 msg.winmmRetry|Play a \u00e9chou\u00e9 avec winmm.dll dans la pile. Essayer une fois FSR standard sans le proxy g\u00e9r\u00e9 ni g\u00e9n\u00e9ration d\u2019images ? Les r\u00e9glages enregistr\u00e9s restent inchang\u00e9s.
 msg.gpuRetry|Le GPU a cess\u00e9 de r\u00e9pondre. Essayer une fois \u00e0 30 FPS sans g\u00e9n\u00e9ration d\u2019images ni essais de conduite ? Les r\u00e9glages enregistr\u00e9s seront conserv\u00e9s.
 msg.playRecovery|Le dernier d\u00e9marrage a \u00e9chou\u00e9. Utiliser les derniers r\u00e9glages graphiques fonctionnels pour cette session seulement ? Vos r\u00e9glages seront conserv\u00e9s.

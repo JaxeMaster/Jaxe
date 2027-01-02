@@ -5663,6 +5663,22 @@ function Get-PlayRecovery($settings, $hw, $engineHash) {
             foreach ($k in $picks.Keys) {
                 if ($prior.Failed.$k -isnot [string] -or $picks[$k] -ne $prior.Failed.$k) { return $plan }
             }
+            if ($prior.CleanPlay -eq 'breakpoint') {
+                if ($settings.Extra -match '(?:^|;)\s*JAXE_(NO_MODS|FG_MODULE|FG_ROUTE|FSR_FG_SWAPCHAIN)\s*=' -or
+                    ($settings.Mods -eq 'Off' -and $settings.ModMenu -ne 'On' -and $settings.FrameGen -eq 'Off' -and
+                     $settings.FrameRate -ne '30 game, 60 shown' -and $settings.AmdNrFgMode -in $null,'Off')) { return $plan }
+                $message = TL 'msg.breakRetry' 'Play stopped at a recurring breakpoint. Try once with Mods, the mod menu and frame generation off? Settings stay saved. Avoid saving if your progress depends on mods.'
+                if ((Show-Msg $message 'YesNo' 'Warning') -eq 'Yes') {
+                    $copy = @{}
+                    foreach ($k in $settings.Keys) { $copy[$k] = $settings[$k] }
+                    $copy.Mods = $copy.ModMenu = $copy.Kerosene = 'Off'
+                    $copy.FrameGen = $copy.AmdNrFgMode = 'Off'
+                    if ($copy.FrameRate -eq '30 game, 60 shown') { $copy.FrameRate = '30' }
+                    $plan.Retry = $copy
+                    $plan.CleanPlay = $true
+                }
+                return $plan
+            }
             if ($null -ne $prior.Winmm) {
                 if ($prior.Winmm -isnot [string] -or !$prior.Winmm -or
                     $settings.Extra -match '(?:^|;)\s*JAXE_(UPSCALER|FG_MODULE|FSR_PATH|NATIVE_NR|ANR)' -or
@@ -5722,7 +5738,7 @@ function Get-PlayRecovery($settings, $hw, $engineHash) {
     } catch { Write-Verbose $_; return $plan }
 }
 
-function Save-PlayRecovery($plan, $failed, $hangUtc = $null, $winmm = $null) {
+function Save-PlayRecovery($plan, $failed, $hangUtc = $null, $winmm = $null, [switch]$CleanPlay) {
     $path = $plan.Path
     [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($path))
     $tmp = "$path.$([guid]::NewGuid().ToString('N')).tmp"
@@ -5730,6 +5746,7 @@ function Save-PlayRecovery($plan, $failed, $hangUtc = $null, $winmm = $null) {
         $snapshot = @{Good=$plan.Good; Failed=$failed}
         if ($null -ne $hangUtc) { $snapshot.HangUtc = $hangUtc }
         if ($winmm) { $snapshot.Winmm = $winmm }
+        if ($CleanPlay) { $snapshot.CleanPlay = 'breakpoint' }
         $text = $snapshot | ConvertTo-Json -Depth 3 -Compress
         [IO.File]::WriteAllText($tmp,$text)
         if ([IO.File]::Exists($path)) { [IO.File]::Replace($tmp,$path,[NullString]::Value) }
@@ -5754,6 +5771,16 @@ function Complete-PlayRecovery($plan, [string]$text, $code) {
         # consumes the offer before prompting.
         if ($hang -or $text -match '(?im)^[0-9T:.-]+Z +WARN jaxe_gpu::stall: +stall: relay: [^\r\n]*completed before landing graphics (?:[0-9]+, compute )?UINT64_MAX \(removal signal\)') {
             if ($plan.GpuRetry -and $plan.Good) { Save-PlayRecovery $plan $plan.Picks }
+            return
+        }
+        # Require the unhandled breakpoint and the two recurring callers.
+        # A later stall marker and a first-chance break are insufficient.
+        $breakpoint = '(?im)^jaxe: unhandled exception 0x80000003 at (?<image>jaxe-image-[0-9a-f]+\.dll)\+0x55aa57a\r?\n' +
+            '(?: [^\r\n]*\r?\n){0,8} +#0 +\k<image>\+0x55aa57a\r?\n +#1 +\k<image>\+0x69dfa\r?\n +#2 +\k<image>\+0x4fac3d7\r?$'
+        if ($text -match $breakpoint) {
+            if ($plan.GpuRetry) {
+                Save-PlayRecovery $plan $plan.Picks ([DateTimeOffset]::UtcNow.ToUnixTimeSeconds()) -CleanPlay
+            }
             return
         }
         # Match the exception and the third stack frame in the same report.
@@ -6079,6 +6106,17 @@ function Start-Game($s, $hw, [string]$TuneInput, [switch]$Review, [switch]$Repla
     }
     # A newer build put beside the exe while the game ran (it cannot be replaced then) takes its place now.
     if (Test-Path -LiteralPath "$Exe.new") { Move-Item -LiteralPath "$Exe.new" $Exe -Force }
+    # Resolve a one-launch retry before deploying VISE, Kerosene and add-ons.
+    # Reading the Play form would overwrite the benchmark preset, custom drive or Tune step.
+    if (!$TuneInput -and !$Replay -and !$s.Contains('_Bench')) { [void](Sync-FromGame) }
+    $engineHash = try { (Get-FileHash -LiteralPath $Exe -Algorithm SHA256 -ErrorAction Stop).Hash } catch { 'unknown' }
+    $plan = $null
+    if (!$Replay -and !$TuneInput -and !$s.Contains('_Bench') -and !$NoGui -and $Exe -eq $ExeMain -and
+        !$script:Rx6700Test -and !$script:MeshLaneTest -and !$script:MeshGuardTest) {
+        $plan = Get-PlayRecovery $s $hw $engineHash
+        if ($plan.Retry) { $s = $plan.Retry }
+    }
+    if ($script:closing) { return }
     Remove-OldMods
     # The mod menu (VISE) and multiplayer (sixm) together crashed at start until VISE's core was rebuilt
     # (vise-patched\vise_core.dll); without that file the mod menu still stays out while multiplayer is on.
@@ -6089,6 +6127,10 @@ function Start-Game($s, $hw, [string]$TuneInput, [switch]$Review, [switch]$Repla
     $viseDeployed = $viseOn -and (Set-Vise $true -Multiplayer:($s.Multiplayer -eq 'On'))
     if (!$viseOn) { [void](Set-Vise $false) }
     if ($script:closing) { return }
+    if ($plan.CleanPlay -and $script:viseRemoveFailed) {
+        Show-Msg (TL 'msg.breakBusy' 'Close programs using the mod menu files before trying a launch without mods.') 'OK' 'Warning' | Out-Null
+        return
+    }
     if ($s.Multiplayer -eq 'On' -and !$viseDeployed -and $script:viseRemoveFailed) {
         $busy = 'Could not remove VISE for multiplayer. Close programs using its files and retry.'
         if ($script:i18n) { $busy = TL 'msg.viseBusy' $busy }
@@ -6119,15 +6161,6 @@ function Start-Game($s, $hw, [string]$TuneInput, [switch]$Review, [switch]$Repla
     if ((Set-Addons $s $viseDeployed) -eq $false -or $script:closing) { return }
     if (-not (Get-Agility)) { Show-Msg "bin\D3D12 is not the DirectX 12 Agility SDK $AgilityVer this build runs with. The game may not start. Check your connection and folder permissions, then retry Tools > Update DirectX." 'OK' 'Warning' | Out-Null }
     if (-not $TuneInput) { Initialize-Cache }
-    # Reading the Play form would overwrite the benchmark preset, custom drive or Tune step.
-    if (!$TuneInput -and !$Replay -and !$s.Contains('_Bench')) { [void](Sync-FromGame) }
-    $engineHash = try { (Get-FileHash -LiteralPath $Exe -Algorithm SHA256 -ErrorAction Stop).Hash } catch { 'unknown' }
-    $plan = $null
-    if (!$Replay -and !$TuneInput -and !$s.Contains('_Bench') -and !$NoGui -and $Exe -eq $ExeMain -and
-        !$script:Rx6700Test -and !$script:MeshLaneTest -and !$script:MeshGuardTest) {
-        $plan = Get-PlayRecovery $s $hw $engineHash
-        if ($plan.Retry) { $s = $plan.Retry }
-    }
     # As in Start-Compile, clear the previous child's switches before resolving
     # this launch. Otherwise Set-StreamPolicy sees stale values as overrides.
     Get-ChildItem env: | Where-Object Name -match '^JAXE_' | ForEach-Object { Remove-Item "env:$($_.Name)" -ErrorAction SilentlyContinue }
