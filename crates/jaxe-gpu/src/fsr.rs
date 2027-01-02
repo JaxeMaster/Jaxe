@@ -449,6 +449,7 @@ pub(crate) fn create(desc: *const u8) -> (Context, u32) {
         "FSR: the title's upscaler context made"
     );
     let fsr4 = running.as_deref().is_some_and(|v| v.starts_with("4."));
+    crate::headlights::prepare();
     let highlights = highlights::Pass::for_provider(running.as_deref(), title.flags);
     *RUNNING.lock().unwrap_or_else(|e| e.into_inner()) = running;
     (
@@ -752,6 +753,18 @@ fn copied_masks_without_layout_changes_record_on_device() {
     unsafe { host.device.GetDeviceRemovedReason() }.unwrap();
 }
 
+#[cfg(test)]
+pub(crate) fn test_context(width: u32) -> (Context, u32) {
+    let desc = CreateUpscale {
+        header: Header::new(ffx::CREATE_UPSCALE),
+        flags: ffx::AUTO_EXPOSURE,
+        max_render: [width, 360],
+        max_upscale: [1280, 720],
+        message: None,
+    };
+    create((&raw const desc).cast())
+}
+
 /// The runtime ended this process with 0xC0000005 where the title makes its
 /// context on a removed device.
 #[test]
@@ -760,17 +773,7 @@ fn a_removed_device_is_not_given_to_the_runtime() {
     use windows::Win32::Graphics::Direct3D12::ID3D12Device5;
     use windows::core::Interface;
     prepare().unwrap();
-    let make = |width| {
-        let desc = CreateUpscale {
-            header: Header::new(ffx::CREATE_UPSCALE),
-            flags: ffx::AUTO_EXPOSURE,
-            max_render: [width, 360],
-            max_upscale: [1280, 720],
-            message: None,
-        };
-        create((&raw const desc).cast())
-    };
-    let (live, code) = make(640);
+    let (live, code) = test_context(640);
     assert_eq!((live.runtime.is_some(), code), (true, ffx::OK));
     let cached = ffx::api().unwrap();
     let mut calls = 0;
@@ -783,7 +786,7 @@ fn a_removed_device_is_not_given_to_the_runtime() {
     // SAFETY: this process's own device; nothing of the test runs on it.
     unsafe { device.cast::<ID3D12Device5>().unwrap().RemoveDevice() };
     // (Another size: the first context's runtime is not taken back for it.)
-    let (refused, code) = make(320);
+    let (refused, code) = test_context(320);
     assert_eq!((refused.runtime.is_some(), code), (false, ffx::ERROR));
     assert!(ffx::api().is_none());
     assert!(ffx::versions(ffx::CREATE_UPSCALE).is_empty());

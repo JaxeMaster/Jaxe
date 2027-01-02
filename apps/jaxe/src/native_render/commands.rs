@@ -242,25 +242,51 @@ fn valid(size: usize, matches: impl Fn(usize, &[u8]) -> bool) -> bool {
         })
 }
 
+// Only an automatic request may keep the existing command path on a
+// failed preflight. Never recover after the first replacement starts.
+fn preflight(
+    automatic: bool,
+    integrations: bool,
+    entries_match: impl FnOnce() -> bool,
+) -> anyhow::Result<Option<Group>> {
+    let unavailable = if !integrations {
+        Some("native commands require heap, video, view and BVH integration")
+    } else if !entries_match() {
+        Some("native command entry mismatch")
+    } else {
+        None
+    };
+    if let Some(reason) = unavailable {
+        anyhow::ensure!(automatic, reason);
+        tracing::warn!(reason, "native engine commands inactive");
+        return Ok(None);
+    }
+    // A group alone has never opted in to partial command recording.
+    if automatic {
+        Ok(Some(Group::All))
+    } else {
+        Group::requested().map(Some)
+    }
+}
+
 /// # Safety
 /// The supported image is mapped and its required hooks are in place.
 /// No game thread may run before the last replacement succeeds.
 pub(super) unsafe fn install(base: usize, size: usize) -> anyhow::Result<()> {
-    anyhow::ensure!(
+    anyhow::ensure!(INSTALLED.get().is_none(), "native commands already installed");
+    let automatic = std::env::var("JAXE_NATIVE_COMMANDS").is_ok_and(|v| v.trim() == "auto");
+    let Some(group) = preflight(
+        automatic,
         crate::heap_events::writeback_ready()
             && crate::hooks::native_recycling_ready()
             && native::builder_ready(),
-        "native commands require heap, video, view and BVH integration"
-    );
-    anyhow::ensure!(
-        valid(size, |off, bytes| {
+        || valid(size, |off, bytes| {
             // SAFETY: checked image span, matching build and no running threads.
             unsafe { std::slice::from_raw_parts((base + off) as *const u8, bytes.len()) == bytes }
         }),
-        "native command entry mismatch"
-    );
-    let group = Group::requested()?;
-    anyhow::ensure!(INSTALLED.get().is_none(), "native commands already installed");
+    )? else {
+        return Ok(());
+    };
     let count = group.apply(
         |_, offset, bytes, handler| {
             // SAFETY: all sites were checked before the first replacement.
@@ -283,6 +309,24 @@ pub(super) unsafe fn install(base: usize, size: usize) -> anyhow::Result<()> {
 #[inline]
 fn record(site: Site) {
     native::command_recorded(site as usize);
+}
+
+// Draws and indirect async dispatches already have the context. When
+// Jaxe owns the flush, go straight to the same recorder as the external
+// entry. A requested group is insufficient until installation succeeds.
+#[inline]
+pub(super) fn flush_before_draw(ctx: Context, image: Context, compute: bool) {
+    let (site, block, entry) = if compute {
+        (Site::FlushAsync, abi::ASYNC_BLOCK, abi::FLUSH_ASYNC)
+    } else {
+        (Site::FlushGraphics, abi::GRAPHICS_BLOCK, abi::FLUSH_BARRIERS)
+    };
+    if INSTALLED.get().is_some_and(|group| group.includes(site)) {
+        record(site);
+        Block::new(ctx.0 + block, compute).flush(false);
+    } else {
+        ctx.call(image, block, entry);
+    }
 }
 
 extern "system" fn flush_graphics(block: usize) {

@@ -472,7 +472,7 @@ sw.manual|Elle eklenen Extra anahtar\u0131.
 sw.JAXE_LEGACY_AVX|Eski i\u015flemciler i\u00e7in otomatik AVX uyumlulu\u011fu. 0 ile kapatmak oyunun ba\u015flamas\u0131n\u0131 engelleyebilir.
 sw.JAXE_LEGACY_BMI|AVX uyumluluk modunda otomatik BMI deste\u011fi. Test i\u00e7in 0 ile kapat\u0131n.
 sw.JAXE_BORG_TRACE|Radeon ye\u015fil leke tan\u0131lamas\u0131. \u00d6rnek konumlar\u0131n\u0131 ve renkleri kaydeder. Varsay\u0131lan olarak kapal\u0131d\u0131r. FPS d\u00fc\u015febilir.
-sw.JAXE_NATIVE_RENDER|Yerel i\u015fleme. Test i\u00e7in 0 ile kapat\u0131n. Varsay\u0131lan de\u011fer workers-callbacks.
+sw.JAXE_NATIVE_RENDER|Uyumlu sistemlerde tam yerel kay\u0131t (full) otomatik olarak a\xe7\u0131l\u0131r. \xd6nceki mod i\xe7in workers-callbacks, kapatmak i\xe7in 0 kullan\u0131n.
 sw.title|Anahtarlar - JAXE_ ba\u015fvurusu
 sw.note|Geli\u015fmi\u015f anahtarlar, ';' ile ayr\u0131lm\u0131\u015f ANAHTAR=de\u011fer \u00e7iftleridir (yaln\u0131zca JAXE_ adlar\u0131) ve her \u015feyin \u00fczerine en son uygulan\u0131r. Stock = her se\u00e7im varsay\u0131landayken ba\u015flat\u0131c\u0131n\u0131n ayarlad\u0131\u011f\u0131 de\u011fer; Active = se\u00e7imlerinle bir sonraki a\u00e7\u0131l\u0131\u015fta ayarlanacak de\u011fer (farkl\u0131 bir de\u011fer vurgu renginde g\u00f6r\u00fcn\u00fcr). Bir sat\u0131r se\u00e7, de\u011feri d\u00fczenle, sonra Anahtar Ekle'ye bas.
 sw.colName|Anahtar Ad\u0131

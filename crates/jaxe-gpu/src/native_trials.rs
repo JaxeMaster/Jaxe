@@ -91,7 +91,8 @@ pub(crate) fn start() {
             retire: experiment("JAXE_NATIVE_RETIRE"),
             fixed: experiment("JAXE_NATIVE_FIXED"),
             slots: experiment("JAXE_NATIVE_SLOTS"),
-            commands: experiment("JAXE_NATIVE_COMMANDS"),
+            commands: std::env::var("JAXE_NATIVE_COMMANDS")
+                .is_ok_and(|v| matches!(v.trim(), "1" | "auto")),
             submit: experiment("JAXE_NATIVE_SUBMIT"),
             uploads: experiment("JAXE_NATIVE_UPLOADS"),
             recover: experiment("JAXE_NATIVE_RECOVER"),

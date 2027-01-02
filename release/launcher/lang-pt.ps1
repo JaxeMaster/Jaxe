@@ -452,7 +452,7 @@ sw.manual|Op\u00e7\u00e3o manual de Extra.
 sw.JAXE_LEGACY_AVX|Compatibilidade AVX autom\u00e1tica em CPUs antigas. Desativar com 0 pode impedir a inicializa\u00e7\u00e3o.
 sw.JAXE_LEGACY_BMI|Suporte autom\u00e1tico a BMI no modo de compatibilidade AVX. Use 0 para desativar em testes.
 sw.JAXE_BORG_TRACE|Diagn\u00f3stico de manchas verdes em placas Radeon. Registra posi\u00e7\u00f5es e cores. Desativado por padr\u00e3o. Pode reduzir o FPS.
-sw.JAXE_NATIVE_RENDER|Renderiza\u00e7\u00e3o nativa. Use 0 para desativar em testes ou workers-callbacks para o padr\u00e3o.
+sw.JAXE_NATIVE_RENDER|A grava\xe7\xe3o nativa completa (full) \xe9 ativada automaticamente em sistemas compat\xedveis. Use workers-callbacks para o modo anterior ou 0 para desativar.
 sw.title|Vari\u00e1veis - refer\u00eancia JAXE_
 sw.note|Vari\u00e1veis avan\u00e7adas s\u00e3o pares CHAVE=valor separados por ';' (s\u00f3 nomes JAXE_), aplicados por \u00faltimo sobre tudo o mais. Stock = o que o launcher define com cada op\u00e7\u00e3o no padr\u00e3o; Active = o que a pr\u00f3xima inicializa\u00e7\u00e3o vai definir com as suas escolhas (um valor diferente aparece na cor de destaque). Escolha uma linha, edite o valor e clique em Inserir vari\u00e1vel.
 sw.colName|Nome

@@ -299,6 +299,11 @@ fn launch_defaults(command: &Command) {
     };
     default("JAXE_SMEM_VEC", "1");
     if play {
+        // Preserve the original explicit recorder modes and command
+        // overrides. Auto checks all prerequisites before replacing a site.
+        if native_render::full_by_default(std::env::var_os("JAXE_NATIVE_RENDER").as_deref()) {
+            default("JAXE_NATIVE_COMMANDS", "auto");
+        }
         // JAXE_NATIVE_BINDINGS inherits the native group. An explicit
         // group opt-out must also turn off bindings unless overridden.
         for key in [

@@ -147,6 +147,14 @@ try {
         }
         try {
             # Pasting a copy of Extra must preserve the overrides through Play.
+            $s.Extra = 'JAXE_NATIVE_COMMANDS=0'
+            Save-Settings $s
+            $next = (Get-Launch $hw (Load-Settings) -ForGame).Env
+            if ($next.JAXE_NATIVE_COMMANDS -cne '0' -or $next.Contains('JAXE_NATIVE_RENDER')) { throw 'Command opt-out changed recorder mode' }
+            $s.Extra = 'JAXE_NATIVE_RENDER=full'
+            Save-Settings $s
+            $next = (Get-Launch $hw (Load-Settings) -ForGame).Env
+            if ($next.JAXE_NATIVE_RENDER -cne 'full') { throw 'Lost native command selection' }
             $s.Extra = 'JAXE_LEGACY_AVX=0;JAXE_LEGACY_BMI=0;JAXE_NATIVE_RENDER=0'
             Save-Settings $s
             $restored = Load-Settings
@@ -156,7 +164,7 @@ try {
             $s.Extra = ''
             Save-Settings $s
             $next = (Get-Launch $hw (Load-Settings) -ForGame).Env
-            foreach ($key in 'JAXE_LEGACY_AVX','JAXE_LEGACY_BMI','JAXE_NATIVE_RENDER') {
+            foreach ($key in 'JAXE_LEGACY_AVX','JAXE_LEGACY_BMI','JAXE_NATIVE_RENDER','JAXE_NATIVE_COMMANDS') {
                 if ($next.Contains($key)) { throw "Stale override $key" }
             }
             Test-F10Launch '1.5' 'medium'

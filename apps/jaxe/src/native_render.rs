@@ -332,7 +332,7 @@ impl Context {
         let selected = self.flush_draw(
             mesh,
             list,
-            || self.call(image, abi::GRAPHICS_BLOCK, abi::FLUSH_BARRIERS),
+            || commands::flush_before_draw(self, image, false),
             || self.call(image, abi::GRAPHICS_BLOCK, abi::ACQUIRE_GRAPHICS),
         );
         if selected.is_none() {
@@ -450,7 +450,7 @@ impl Context {
                 site,
                 matches!(call, Call::Indirect(_, Source::Buffer(..))),
                 || {
-                    self.call(image, abi::ASYNC_BLOCK, abi::FLUSH_ASYNC);
+                    commands::flush_before_draw(self, image, true);
                 },
             )?;
             Binding {
@@ -556,6 +556,12 @@ fn fits(size: usize) -> bool {
             .all(|(at, code)| *at < size && code.len() <= size - *at)
 }
 
+const FULL: &str = "full";
+
+pub(super) fn full_by_default(value: Option<&OsStr>) -> bool {
+    value.is_none_or(|v| v.to_str().is_some_and(|s| s.trim() == FULL))
+}
+
 fn mode(value: Option<&OsStr>) -> Option<Mode> {
     let Some(value) = value else {
         return Some(Mode::WorkerCallbacks);
@@ -563,7 +569,7 @@ fn mode(value: Option<&OsStr>) -> Option<Mode> {
     match value.to_str()?.trim() {
         "1" => Some(Mode::Direct),
         "workers" => Some(Mode::Workers),
-        "workers-callbacks" => Some(Mode::WorkerCallbacks),
+        "workers-callbacks" | FULL => Some(Mode::WorkerCallbacks),
         _ => None,
     }
 }
@@ -761,6 +767,17 @@ mod tests {
         assert_eq!(mismatched_entry(&hooks, |_, _| true), None);
         for (i, &(bad, _)) in abi::SITES.iter().enumerate() {
             assert_eq!(mismatched_entry(&hooks, |at, _| at != bad), Some(i));
+        }
+    }
+
+    #[test]
+    fn default_and_full_enable_commands_without_overriding_explicit_legacy_modes() {
+        for value in [None, Some(OsStr::new(" full "))] {
+            assert!(full_by_default(value));
+            assert_eq!(mode(value), Some(Mode::WorkerCallbacks));
+        }
+        for value in ["workers-callbacks", "workers", "1", "0", "off", "", "invalid"] {
+            assert!(!full_by_default(Some(OsStr::new(value))));
         }
     }
 
