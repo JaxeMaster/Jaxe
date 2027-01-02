@@ -667,6 +667,28 @@ try {
         Complete-PlayRecovery $plan ($prefix + $detail.Replace('device removed: GPU hung','note: GPU hung')) 1
         if ((Get-PlayRecovery $s $hw $hash).Retry) { throw 'A command note triggered recovery' }
     }
+    $relay = '2026-12-19T15:00:10.000Z ERROR jaxe_gpu::host: relay: GetDeviceRemovedReason returned 0x887A0006 at submission 84'
+    Complete-PlayRecovery $plan $relay 1
+    if (!(Get-PlayRecovery $s $hw $hash).Retry) { throw 'Relay hang did not offer recovery' }
+    foreach ($pair in 'UINT64_MAX (removal signal), compute 11','10, compute UINT64_MAX (removal signal)') {
+        $signal = "2026-12-19T15:00:10.000Z WARN jaxe_gpu::stall:   stall: relay: 258 lists, completed before landing graphics $pair"
+        $probe = $plan.Clone()
+        $probe.Good = $null
+        Complete-PlayRecovery $probe ((@($boot,$world) + $frames + $signal) -join "`n") 1
+        if ($probe.Good -or (Get-PlayRecovery $s $hw $hash).Retry) { throw 'Removal fence became a baseline or a hang' }
+    }
+    $probe.Good = [ordered]@{}
+    foreach ($key in $probe.Picks.Keys) { $probe.Good[$key] = $probe.Picks[$key] }
+    $probe.Good.FrameRate = '30'
+    Complete-PlayRecovery $probe $signal 1
+    $previous = Get-PlayRecovery $s $hw $hash
+    if (!$previous.Retry -or $previous.Retry.FrameRate -ne '30' -or
+        $previous.Retry.FrameGen -ne $s.FrameGen) { throw 'Removal signal lost the last working profile' }
+    if ((Get-PlayRecovery $s $hw $hash).Retry) { throw 'Repeated removal recovery' }
+    foreach ($case in @(@($relay,0),@(($relay -replace '887A0006','887A0005'),1),@("note: $relay",1))) {
+        Complete-PlayRecovery $plan $case[0] $case[1]
+        if ((Get-PlayRecovery $s $hw $hash).Retry) { throw 'False relay hang recovery' }
+    }
     foreach ($case in @(@($badLog,0),@(($badLog -replace '887A0006','887A0005'),1),@('GPU hung (0x887A0006)',1))) {
         Complete-PlayRecovery $plan $case[0] $case[1]
         if ((Get-PlayRecovery $s $hw $hash).Retry) { throw 'False GPU recovery' }
