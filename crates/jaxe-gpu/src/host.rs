@@ -9121,7 +9121,7 @@ fn relay_worker() {
                         .SetEventOnCompletion(target, event)
                         .map(|()| {
                             let registered = crate::queue_trace::begin();
-                            wait_card(event, "the relay");
+                            wait_card_target(event, "the relay", Some((&host.fences[queue], target)));
                             if let Some(registered) = registered {
                                 let (arm, wait) = if queue == crate::queues::GRAPHICS {
                                     ("graphics_register", "graphics_wait")
@@ -15463,7 +15463,7 @@ impl Host {
                                     );
                                 }
                             }
-                            wait_long(self.event, "a host submission");
+                            wait_long(self.event, "a host submission", None);
                             tracing::warn!(
                                 ms = started.elapsed().as_millis(),
                                 submission = this_submission,
@@ -19131,15 +19131,46 @@ fn card_event_ready(event: HANDLE, timeout_ms: u32, what: &str) -> bool {
     }
 }
 
+/// The relay owns its auto-reset event and always re-reads both fences
+/// before draining the line. A late signal from a prior registration can
+/// therefore only cause an extra poll. Other waits must consume their event.
+type RelayTarget<'a> = Option<(&'a ID3D12Fence, u64)>;
+
+fn relay_target_reached(completed: u64, target: u64) -> bool {
+    completed != u64::MAX && completed >= target
+}
+
+fn card_wakeup(event: HANDLE, timeout_ms: u32, what: &str, relay: RelayTarget<'_>) -> bool {
+    if card_event_ready(event, timeout_ms, what) {
+        return true;
+    }
+    let Some((fence, target)) = relay else { return false };
+    // SAFETY: the relay holds its host and this queue fence across the wait.
+    let completed = unsafe { fence.GetCompletedValue() };
+    if !relay_target_reached(completed, target) {
+        return false;
+    }
+    tracing::warn!(target, completed, "relay: fence reached during event timeout, rechecking queued work");
+    true
+}
+
+#[test]
+fn relay_timeout_rechecks_completed_work_but_never_accepts_removal() {
+    assert!(!relay_target_reached(40, 41));
+    assert!(relay_target_reached(41, 41));
+    assert!(relay_target_reached(42, 41));
+    assert!(!relay_target_reached(u64::MAX, 41));
+}
+
 /// Diagnostics: the rest of a wait for the card that already took long, in
 /// 1 s slices; a removed host device ends the run here. With vkd3d-proton's
 /// fault report or breadcrumbs on (`VKD3D_CONFIG=fault`, `breadcrumbs`) a
 /// removed device's fences stay where they were (its `command.c`,
 /// `d3d12_device_removed_unblocks_fences`), so the wait would never end.
 #[cfg(feature = "diagnostics")]
-fn wait_long(event: HANDLE, what: &str) {
+fn wait_long(event: HANDLE, what: &str, relay: RelayTarget<'_>) {
     loop {
-        if card_event_ready(event, 1000, what) {
+        if card_wakeup(event, 1000, what, relay) {
             return;
         }
         if let Some(host) = host() {
@@ -19165,26 +19196,30 @@ fn check_wait_device(host: &Host, what: &str) {
 /// does not end, a fence nothing signals) or not; a removed device found
 /// after that ends the run ([`wait_long`]).
 fn wait_card(event: HANDLE, what: &'static str) {
+    wait_card_target(event, what, None);
+}
+
+fn wait_card_target(event: HANDLE, what: &'static str, relay: RelayTarget<'_>) {
     // Includes relay and synchronous submission waits. A slow GPU alone
     // cannot identify paging. The controller also requires memory pressure.
     let start = crate::cardmem::auto::enabled().then(std::time::Instant::now);
-    wait_card_inner(event, what);
+    wait_card_inner(event, what, relay);
     if start.is_some_and(|t| t.elapsed() >= std::time::Duration::from_millis(100)) {
         crate::cardmem::auto::stall();
     }
 }
 
-fn wait_card_inner(event: HANDLE, what: &'static str) {
+fn wait_card_inner(event: HANDLE, what: &'static str, relay: RelayTarget<'_>) {
     #[cfg(feature = "diagnostics")]
     {
         let started = std::time::Instant::now();
-        if card_event_ready(event, 10_000, what) {
+        if card_wakeup(event, 10_000, what, relay) {
             return;
         }
         tracing::warn!(what, "card wait: not ended after 10 s");
         let hang_said = host().is_some_and(|host| say_hang(host, what));
         unfinished_flights();
-        wait_long(event, what);
+        wait_long(event, what, relay);
         let ms = started.elapsed().as_millis() as u64;
         tracing::warn!(what, ms, "card wait: ended after all");
         if hang_said {
@@ -19199,7 +19234,7 @@ fn wait_card_inner(event: HANDLE, what: &'static str) {
         let mut said = false;
         let mut hang_said = false;
         loop {
-            if card_event_ready(event, 1000, what) {
+            if card_wakeup(event, 1000, what, relay) {
                 if said {
                     let ms = started.elapsed().as_millis() as u64;
                     tracing::warn!(what, ms, "card wait: ended after all");
