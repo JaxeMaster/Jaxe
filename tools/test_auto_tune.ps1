@@ -13,7 +13,7 @@ $functions = 'Invoke-Tune','Wait-TuneStep','Set-RadeonLighting','Test-RadeonLigh
     'Set-UploadPolicy','Set-StreamPolicy','Set-RadeonLighting','Write-LauncherSettings','Protect-ReportSecrets','Set-StoryQuicksave','Read-ViseMenuProfile'
 $functions += 'Get-FlickerPlan','Set-FlickerPlan','Get-ViseInfo','Get-ViseMenuKey','Get-Sha256','Write-PlayHistory'
 $functions += 'Get-DriverEngine','Initialize-DriverEngine','Sync-RadvRuntimeFile','Get-RadvFsrProvider'
-$functions += 'Get-PlayRecovery','Complete-PlayRecovery','Save-PlayRecovery'
+$functions += 'Get-ManagedWinmmStamp','Get-PlayRecovery','Complete-PlayRecovery','Save-PlayRecovery'
 $functions += 'Get-CrashContext','Protect-ReportText','Resolve-NativeFsrPath'
 $functions += 'Get-RecipeId','Get-RecipeKeys','Save-PlayRecipe','Restore-PlayRecipe','Get-LaunchPreview',
     'Get-SaveIdentities','Get-ActiveIdentity','Set-SaveIdentity','Get-IdentityList','New-SaveIdentity','Copy-IdentityFolder','Write-ProfileRecord'
@@ -666,6 +666,27 @@ try {
         if (!(Get-PlayRecovery $s $hw $hash).Retry) { throw 'Long device removal lost the hang retry' }
         Complete-PlayRecovery $plan ($prefix + $detail.Replace('device removed: GPU hung','note: GPU hung')) 1
         if ((Get-PlayRecovery $s $hw $hash).Retry) { throw 'A command note triggered recovery' }
+    }
+    & {
+        $Bin = Join-Path $Root 'proxy-test'
+        $Root = $Bin
+        [void][IO.Directory]::CreateDirectory("$Bin\optiscaler")
+        [IO.File]::WriteAllText("$Bin\optiscaler\OptiScaler.dll",'managed')
+        [IO.File]::WriteAllText("$Bin\winmm.dll",'managed')
+        [IO.File]::WriteAllText("$Bin\OptiScaler.ini",'config')
+        $stamp = (Get-FileHash -LiteralPath "$Bin\OptiScaler.ini").Hash
+        [IO.File]::WriteAllText("$Bin\OptiScaler.jaxe",$stamp)
+        $sample = @('jaxe: unhandled exception 0xe06d7363 at KERNELBASE.dll+0x11 (C++ bad_optional_access thrown)',
+            '  #0  KERNELBASE.dll+0x11','  #1  VCRUNTIME140.dll+0x22','  #2  winmm.dll+0x4e21e') -join [Environment]::NewLine
+        $probe = Get-PlayRecovery $s $hw $hash
+        Complete-PlayRecovery $probe $sample 1
+        $once = Get-PlayRecovery $s $hw $hash
+        if ($once.Retry.FrameGen -ne 'Off' -or $once.Retry.Upscaler -ne 'FSR' -or
+            $once.Retry.AmdNrEnabled -ne 'Off' -or $s.FrameGen -ne 'FSR 2x' -or
+            (Get-PlayRecovery $s $hw $hash).Retry) { throw 'Proxy recovery was not isolated to one launch' }
+        Complete-PlayRecovery $probe $sample 1
+        [IO.File]::WriteAllText("$Bin\winmm.dll",'manual')
+        if ((Get-PlayRecovery $s $hw $hash).Retry) { throw 'Replacement DLL triggered proxy recovery' }
     }
     $relay = '2026-12-19T15:00:10.000Z ERROR jaxe_gpu::host: relay: GetDeviceRemovedReason returned 0x887A0006 at submission 84'
     Complete-PlayRecovery $plan $relay 1

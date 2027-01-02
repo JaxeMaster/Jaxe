@@ -22,6 +22,8 @@ For an isolated comparison, `JAXE_DRIVING_TRIALS=detail,reads` selects only the 
 
 When a normal single-player Play session exits with an error and the host records a GPU hang, the next matching launch within 24 hours can offer 30 FPS with frame generation and the driving trials off. This uses the existing temporary recovery profile. It leaves the original settings and diagnostic log in place. Declining consumes the offer too. Changed profiles, explicit frame rate or generation switches, successful exits, and recovery sessions are excluded.
 
+If Play reports the known bad_optional_access stack in winmm.dll, the launcher can offer one start with standard FSR, default TAA and frame generation off. This requires the same managed OptiScaler or AMD-NR proxy and unedited configuration. The offer expires after 24 hours and follows the same recovery opt-out. Manual installations are excluded.
+
 This only affects the next start. It cannot restore unsaved progress. To disable both groups and restart with the previous behavior, set `JAXE_DRIVING_TRIALS=0;JAXE_GPU_RECOVERY=0` in Extra switches.
 
 ## Checking the shaders

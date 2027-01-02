@@ -5593,6 +5593,26 @@ function Set-FlickerPlan($hw, $s, $launch) {
     "shadowTest=$($plan.Key) $($plan.State)"
 }
 
+# A stack frame alone does not identify a managed installation.
+function Get-ManagedWinmmStamp {
+    $mark = Join-Path $Bin 'OptiScaler.jaxe'
+    $ini = Join-Path $Bin 'OptiScaler.ini'
+    $dll = Join-Path $Bin 'winmm.dll'
+    try {
+        foreach ($file in $mark,$ini,$dll) {
+            if (![IO.File]::Exists($file) -or ([IO.File]::GetAttributes($file) -band [IO.FileAttributes]::ReparsePoint)) { return }
+        }
+        $stamp = [string](Get-Content -LiteralPath $mark -TotalCount 1)
+        if ($stamp -notmatch '^([a-f0-9]{64})(\|winmm\.dll)?$') { return }
+        $hash = $Matches[1]
+        $source = if ($Matches[2]) { 'amdnr\OptiScaler.dll' } else { 'optiscaler\OptiScaler.dll' }
+        $package = Join-Path $Root $source
+        if (![IO.File]::Exists($package) -or (Get-FileHash -LiteralPath $ini).Hash -ne $hash) { return }
+        $proxy = (Get-FileHash -LiteralPath $dll).Hash
+        if ($proxy -and $proxy -eq (Get-FileHash -LiteralPath $package).Hash) { return "$stamp/$proxy" }
+    } catch { Write-Verbose $_ }
+}
+
 # Local, bounded Play history. Index by the unique run log, even if a different
 # game starts before the launcher observes the exit. Never store Extra or paths.
 # Only ordinary Play on a matching engine, game, GPU and save profile.
@@ -5643,6 +5663,23 @@ function Get-PlayRecovery($settings, $hw, $engineHash) {
             foreach ($k in $picks.Keys) {
                 if ($prior.Failed.$k -isnot [string] -or $picks[$k] -ne $prior.Failed.$k) { return $plan }
             }
+            if ($null -ne $prior.Winmm) {
+                if ($prior.Winmm -isnot [string] -or !$prior.Winmm -or
+                    $settings.Extra -match '(?:^|;)\s*JAXE_(UPSCALER|FG_MODULE|FSR_PATH|NATIVE_NR|ANR)' -or
+                    (Get-ManagedWinmmStamp) -ne $prior.Winmm) { return $plan }
+                $message = TL 'msg.winmmRetry' 'Play stopped with winmm.dll on the stack. Try standard FSR without the managed proxy or frame generation once? Saved settings stay unchanged.'
+                if ((Show-Msg $message 'YesNo' 'Question') -eq 'Yes' -and (Get-ManagedWinmmStamp) -eq $prior.Winmm) {
+                    $copy = @{}
+                    foreach ($k in $settings.Keys) { $copy[$k] = $settings[$k] }
+                    $copy.Upscaler = 'FSR'
+                    $copy.Taa = 'Default'
+                    $copy.FsrVersion = 'Auto'
+                    $copy.FrameGen = $copy.AmdNrEnabled = $copy.AmdNrFgMode = $copy.AmdNrQuickNr = 'Off'
+                    if ($copy.FrameRate -eq '30 game, 60 shown') { $copy.FrameRate = '30' }
+                    $plan.Retry = $copy
+                }
+                return $plan
+            }
             if ('30' -notin $choices.FrameRate -or 'Off' -notin $choices.FrameGen) { return $plan }
             $copy = @{}
             foreach ($k in $settings.Keys) { $copy[$k] = $settings[$k] }
@@ -5685,13 +5722,14 @@ function Get-PlayRecovery($settings, $hw, $engineHash) {
     } catch { Write-Verbose $_; return $plan }
 }
 
-function Save-PlayRecovery($plan, $failed, $hangUtc = $null) {
+function Save-PlayRecovery($plan, $failed, $hangUtc = $null, $winmm = $null) {
     $path = $plan.Path
     [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($path))
     $tmp = "$path.$([guid]::NewGuid().ToString('N')).tmp"
     try {
         $snapshot = @{Good=$plan.Good; Failed=$failed}
         if ($null -ne $hangUtc) { $snapshot.HangUtc = $hangUtc }
+        if ($winmm) { $snapshot.Winmm = $winmm }
         $text = $snapshot | ConvertTo-Json -Depth 3 -Compress
         [IO.File]::WriteAllText($tmp,$text)
         if ([IO.File]::Exists($path)) { [IO.File]::Replace($tmp,$path,[NullString]::Value) }
@@ -5716,6 +5754,14 @@ function Complete-PlayRecovery($plan, [string]$text, $code) {
         # consumes the offer before prompting.
         if ($hang -or $text -match '(?im)^[0-9T:.-]+Z +WARN jaxe_gpu::stall: +stall: relay: [^\r\n]*completed before landing graphics (?:[0-9]+, compute )?UINT64_MAX \(removal signal\)') {
             if ($plan.GpuRetry -and $plan.Good) { Save-PlayRecovery $plan $plan.Picks }
+            return
+        }
+        # Match the exception and the third stack frame in the same report.
+        if ($text -match '(?im)^jaxe: unhandled exception 0xe06d7363 at KERNELBASE\.dll\+0x[0-9a-f]+ [^\r\n]*bad_optional_access[^\r\n]*\r?\n(?: [^\r\n]*\r?\n){0,12} +#2 +winmm\.dll\+0x4e21e\r?$') {
+            if ($plan.GpuRetry) {
+                $winmm = Get-ManagedWinmmStamp
+                if ($winmm) { Save-PlayRecovery $plan $plan.Picks ([DateTimeOffset]::UtcNow.ToUnixTimeSeconds()) $winmm }
+            }
             return
         }
     }

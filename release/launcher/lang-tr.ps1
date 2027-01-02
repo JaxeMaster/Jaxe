@@ -390,6 +390,7 @@ tooldesc.Repair Pipelines|S\u00fcr\u00fcc\u00fc \u00f6nbelle\u011findeki bozuk d
 msg.repairBusy|\u00d6nce oyunu ve g\u00f6lgelendirici derleyicisini kapat\u0131n.
 msg.repairError|\u00d6nbellek denetlenemedi. Oyun dosyalar\u0131n\u0131 ve \u00f6nbellek klas\u00f6r\u00fcn\u00fc kontrol edin.
 msg.repairDone|{0} i\u015flem hatt\u0131 denetlendi. Yeniden olu\u015fturmak i\u00e7in {1} \u00f6\u011fe ayr\u0131ld\u0131. {2} \u00f6\u011fe atland\u0131.
+msg.winmmRetry|Oyun durdu\u011funda \u00e7a\u011fr\u0131 y\u0131\u011f\u0131n\u0131nda winmm.dll vard\u0131. Bu kez y\u00f6netilen proxy ve kare \u00fcretimi olmadan standart FSR denensin mi? Kay\u0131tl\u0131 ayarlar de\u011fi\u015fmez.
 msg.gpuRetry|GPU yan\u0131t vermedi. Bu kez kare \u00fcretimi ve s\u00fcr\u00fc\u015f denemeleri kapal\u0131 olarak 30 FPS ile ba\u015flat\u0131ls\u0131n m\u0131? Kay\u0131tl\u0131 ayarlar de\u011fi\u015fmez.
 msg.playRecovery|Son ba\u015flatma ba\u015far\u0131s\u0131z oldu. Son \u00e7al\u0131\u015fan grafik ayarlar\u0131 yaln\u0131zca bu kez kullan\u0131ls\u0131n m\u0131? Kay\u0131tl\u0131 ayarlar de\u011fi\u015fmez.
 tooldesc.Fix Shaders|G\u00f6r\u00fcnt\u00fc bozulursa veya oyun y\u00fcklenirken \u00e7\u00f6kerse t\u00fcm \u00f6nbelle\u011fi yedek klas\u00f6r\u00fcne ta\u015f\u0131r. Yeniden olu\u015fturmak daha fazla disk alan\u0131 gerektirebilir.
