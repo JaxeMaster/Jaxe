@@ -59,6 +59,16 @@ try {
         [IO.File]::WriteAllLines($advice,@('Recommended FSR scale 0.62 (current 0.67, target 60 FPS)',$e.JAXE_FSR_LEARN_PROFILE))
         Set-LearnedFsrScale $e $settings $hw 1080 'Quality' 60 $false $Root
         if ($e.JAXE_UPSCALER_SCALE -cne '0.62') { throw 'Advice was not applied' }
+        $floors = @{'Ultra Quality'='0.72';Quality='0.62';Balanced='0.53';Performance='0.45';'Ultra Performance'='0.33'}
+        foreach ($quality in $floors.Keys) {
+            $learn = @{JAXE_UPSCALER='fsr'}
+            Set-LearnedFsrScale $learn $settings $hw 1440 $quality 60 $false $Root
+            [IO.File]::WriteAllLines($advice,@('Recommended FSR scale 0.33 (current 0.38, target 60 FPS)',$learn.JAXE_FSR_LEARN_PROFILE))
+            $again = @{JAXE_UPSCALER='fsr'}
+            Set-LearnedFsrScale $again $settings $hw 1440 $quality 60 $false $Root
+            if ($again.JAXE_UPSCALER_SCALE -cne $floors[$quality]) { throw "Cumulative FSR drop for $quality" }
+        }
+        [IO.File]::WriteAllLines($advice,@('Recommended FSR scale 0.62 (current 0.67, target 60 FPS)',$e.JAXE_FSR_LEARN_PROFILE))
         $generic = @{JAXE_UPSCALER='fsr'}
         $settings.GenericProfile = 'On'
         Set-LearnedFsrScale $generic $settings $hw 1080 'Quality' 60 $false $Root
