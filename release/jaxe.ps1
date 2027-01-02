@@ -5701,14 +5701,23 @@ function Save-PlayRecovery($plan, $failed, $hangUtc = $null) {
 
 function Complete-PlayRecovery($plan, [string]$text, $code) {
     if (!$plan -or $plan.Retry -or $null -eq $code) { return }
-    # The terminal host error must carry DXGI_ERROR_DEVICE_HUNG. Check
-    # before the world marker can promote a failed session to known good.
-    # The host adds the removal reason after DRED and list notes. A busy
-    # transition can put it far beyond byte 512 on the same error line.
-    if ($plan.GpuRetry -and $code -ne 0 -and
-        $text -match '(?im)^(?:jaxe: host GPU failure:(?:[^\r\n]*?; device removed:)?|[0-9T:.-]+Z +ERROR jaxe_gpu::host: [^\r\n]*?device removed:)[^\r\n;]{0,512}?\b0x887A0006\b') {
-        Save-PlayRecovery $plan $plan.Picks ([DateTimeOffset]::UtcNow.ToUnixTimeSeconds())
-        return
+    # The relay can get the hang code before collecting the flight dump.
+    # A watchdog exit can cut off the longer terminal report entirely.
+    if ($code -ne 0) {
+        $hang = $text -match '(?im)^(?:jaxe: host GPU failure:(?:[^\r\n]*?; device removed:)?|[0-9T:.-]+Z +ERROR jaxe_gpu::host: [^\r\n]*?device removed:)[^\r\n;]{0,512}?\b0x887A0006\b' -or
+            $text -match '(?im)^[0-9T:.-]+Z +ERROR jaxe_gpu::host: relay: GetDeviceRemovedReason returned 0x887A0006 at submission [0-9]+\r?$'
+        if ($hang -and $plan.GpuRetry) {
+            Save-PlayRecovery $plan $plan.Picks ([DateTimeOffset]::UtcNow.ToUnixTimeSeconds())
+            return
+        }
+        # A removal fence is sufficient to reject this run as a baseline.
+        # It does not identify a hang. Use only a previous good profile
+        # when available. Get-PlayRecovery requires changed settings and
+        # consumes the offer before prompting.
+        if ($hang -or $text -match '(?im)^[0-9T:.-]+Z +WARN jaxe_gpu::stall: +stall: relay: [^\r\n]*completed before landing graphics (?:[0-9]+, compute )?UINT64_MAX \(removal signal\)') {
+            if ($plan.GpuRetry -and $plan.Good) { Save-PlayRecovery $plan $plan.Picks }
+            return
+        }
     }
     $world = $text -match '(?m)^[0-9T:.-]+Z +INFO jaxe_hle::benchfly: play world confirmed\r?$'
     # Use the same rendering threshold as Tune. First Present and a single
