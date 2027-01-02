@@ -304,7 +304,7 @@ struct Running {
     flags: u32,
     enabled: bool,
     tagged: bool,
-    last_present: Option<std::time::Instant>,
+    history: History,
 }
 
 // SAFETY: used under the presenter's lock, one thread at a time.
@@ -435,11 +435,71 @@ pub(crate) fn swap_chain(
         flags,
         enabled: false,
         tagged: false,
-        last_present: None,
+        history: History::default(),
     });
     CHAIN_PRESENTS.store(true, Relaxed);
     SHOWN_EACH.store(0, Relaxed);
     Some(chain)
+}
+
+pub(crate) fn continuity_guard() -> bool {
+    static GUARD: OnceLock<bool> = OnceLock::new();
+    *GUARD.get_or_init(|| std::env::var("JAXE_XESS_CONTINUITY").as_deref() == Ok("1"))
+}
+
+#[derive(Default)]
+struct History {
+    last: Option<(std::time::Instant, u32, [u32; 2], bool)>,
+    interval_ms: Option<f32>,
+}
+
+impl History {
+    // The constants belong to a pair of tagged frames. Time spent in a
+    // loading screen or paused FG is not the render time of the next pair.
+    fn next(
+        &mut self,
+        now: std::time::Instant,
+        id: u32,
+        output: [u32; 2],
+        camera: bool,
+        reset: bool,
+        guard: bool,
+    ) -> (f32, bool) {
+        let last = self.last.replace((now, id, output, camera));
+        let Some((then, previous, size, had_camera)) = last else {
+            return (16.667, reset || guard);
+        };
+        let ms = now.duration_since(then).as_secs_f32() * 1000.0;
+        if guard && (reset || ms > 200.0 || id != previous.wrapping_add(1)
+            || output != size || camera != had_camera)
+        {
+            return (self.interval_ms.unwrap_or(16.667), true);
+        }
+        let interval = ms.clamp(1.0, 200.0);
+        self.interval_ms = Some(interval);
+        (interval, reset)
+    }
+}
+
+#[test]
+fn xess_history_restarts_after_a_pause_or_skipped_present_and_resumes() {
+    use std::time::{Duration, Instant};
+    let start = Instant::now();
+    for guard in [false, true] {
+        let mut history = History::default();
+        let mut tag = |ms, id, width, camera, reset| history.next(
+            start + Duration::from_millis(ms), id, [width, 1080], camera, reset, guard,
+        );
+        assert_eq!(tag(0, u32::MAX, 1920, true, true), (16.667, true));
+        assert_eq!(tag(20, 0, 1920, true, false), (20.0, false));
+        assert_eq!(tag(2020, 1, 1920, true, false), if guard { (20.0, true) } else { (200.0, false) });
+        assert_eq!(tag(2050, 2, 1920, true, false), (30.0, false));
+        assert_eq!(tag(2120, 4, 1920, true, true), (if guard { 30.0 } else { 70.0 }, true));
+        assert_eq!(tag(2150, 6, 1920, true, false).1, guard);
+        assert_eq!(tag(2180, 7, 2560, true, false).1, guard);
+        assert_eq!(tag(2210, 8, 2560, false, false).1, guard);
+        assert_eq!(tag(2240, 9, 2560, false, false), (30.0, false));
+    }
 }
 
 fn flat(m: [[f32; 4]; 4]) -> [f32; 16] {
@@ -536,13 +596,10 @@ pub(crate) fn tag(
         }
     };
     let rest = crate::dlssfg::XEFG_INPUT_STATE;
-    let now = std::time::Instant::now();
-    let frame_render_time = r
-        .last_present
-        .replace(now)
-        .map_or(16.667, |prev| {
-            (now.duration_since(prev).as_secs_f32() * 1000.0).clamp(1.0, 200.0)
-        });
+    let (frame_render_time, reset_history) = r.history.next(
+        std::time::Instant::now(), id, size, input.camera.is_some(),
+        input.reset || !r.enabled, continuity_guard(),
+    );
     let (view, projection) = input
         .camera
         .map_or((IDENTITY, IDENTITY), |(v, p)| (flat(v), flat(p)));
@@ -551,7 +608,7 @@ pub(crate) fn tag(
         projection,
         jitter: input.jitter,
         motion_scale: input.vectors_scale.map(|v| if v == 0.0 { 1.0 } else { v }),
-        reset_history: u32::from(input.reset || !r.enabled),
+        reset_history: u32::from(reset_history),
         frame_render_time,
     };
     let raw = list.as_raw();

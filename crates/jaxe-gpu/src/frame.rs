@@ -450,7 +450,10 @@ pub(crate) extern "system" fn wait(
     // tick that passed: sleeping on to the next one cost 17 ms of every
     // 730 ms frame (one run: "2.0 frame waits sleeping 16.8 ms"). Polls (a
     // time-out shorter than a tick) answer as before.
-    let even = origin && even_pacing() && limit >= clock_interval();
+    // XeLL paces the live XeSS chain. Do not add a second minimum
+    // interval on a switch from another generator. Keep the title cap.
+    let even = origin && even_pacing() && limit >= clock_interval()
+        && !(crate::xefg::active() && crate::xefg::continuity_guard());
     if even {
         // Even pacing: a frame begins one interval after the last one began,
         // or at once if it is late, but never sooner. On the grid a late frame
