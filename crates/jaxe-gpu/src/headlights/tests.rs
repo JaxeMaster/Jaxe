@@ -305,6 +305,16 @@ fn alternating_lamps_keep_their_glow_and_leave_road_and_occlusion_intact() {
 #[test]
 #[ignore = "requires D3D12"]
 fn a_second_signal_color_stops_correction_during_the_switch() {
+    signal_transition(1);
+}
+
+#[test]
+#[ignore = "requires D3D12"]
+fn stationary_signals_smooth_alternating_glow_and_release_on_color_change() {
+    signal_transition(0);
+}
+
+fn signal_transition(step: usize) {
     let pass = super::Pass::new(&host().unwrap().device).unwrap();
     let mut adjusted = [false; 2];
     let bytes = |values: &[u32]| {
@@ -316,10 +326,9 @@ fn a_second_signal_color_stops_correction_during_the_switch() {
     for f in 0..18usize {
         let mut hdr = vec![0u32; (SOURCE_BYTES / 4) as usize];
         let mut bloom = vec![0u32; (W * H) as usize];
-        let flow = vec![0xbc00u32; hdr.len()];
-        // Move two signals one pixel per frame. Green fades as the red
-        // lens lights up ten pixels to its left.
-        for x in [188 + f, 232 + f] {
+        let flow = vec![if step == 0 { 0 } else { 0xbc00u32 }; hdr.len()];
+        // Green fades as the red lens lights up ten pixels to its left.
+        for x in [188 + step * f, 232 + step * f] {
             let e: u32 = if f % 2 == 0 { 20 } else { 22 };
             if f < 10 {
                 hdr[66 * 768 + x] = (31 << 27) | (150 << 18) | (384 << 9);

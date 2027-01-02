@@ -272,8 +272,12 @@ float4 track(int2 cell, float4 lamp) {
     float value = recover ? total : balance(p/2,total);
     float limit = recover ? 40 : 9;
     float slow = value, lag = value, gain = 1;
+    // A fixed camera can still alternate bloom samples on a traffic light.
+    // With no motion to confirm the match, require a pair on both frames
+    // and the same colored peak at the same pixel. Never borrow a mate's glow.
+    bool fixedSignal = k >= 2 && pair && history.w > 0 && all(position(history.x) == p);
     if (history.x != 0 && value > history.y/limit && value < limit*history.y &&
-        dot(delta,delta) > 0.0004) {
+        (dot(delta,delta) > 0.0004 || fixedSignal)) {
         float target;
         if (recover) {
             // Use the mate for identification only. Suppress alternating
