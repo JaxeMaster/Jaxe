@@ -830,6 +830,13 @@ fn pro_detail_default(def: &Setting) -> Option<f64> {
 }
 
 pub fn load(path: PathBuf) {
+    let external = std::env::var_os("JAXE_ULTRAWIDE_DLL").is_some_and(|p| !p.is_empty());
+    load_for_output(path, external);
+}
+
+/// At startup use the actual loader result so a stale DLL path cannot
+/// suppress the ordinary display mode when no ultrawide output is active.
+pub fn load_for_output(path: PathBuf, external_ultrawide: bool) {
     activity::start(&path);
     let text = match std::fs::read_to_string(&path) {
         Ok(text) => text,
@@ -978,7 +985,7 @@ pub fn load(path: PathBuf) {
     });
     // The size the file asks for (F10's or the launcher's, which no longer passes JAXE_RESOLUTION) is the display's
     // mode the title is told, as the switch's was; not under the ultrawide output, which sizes the output itself.
-    if !ultrawide_on()
+    if !external_ultrawide && ultrawide_requested().is_none()
         && let Some((width, height)) = requested_resolution()
     {
         jaxe_gpu::dxgi::ask_display_size(width, height);

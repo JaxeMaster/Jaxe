@@ -80,7 +80,7 @@ pub fn run(
     jaxe_hle::runtime::set_main_image(image.base());
     jaxe_hle::runtime::set_image_size(image.base(), image.info().size_of_image as usize);
     jaxe_hle::runtime::set_image_path(image.base(), exe);
-    let ultrawide = load_ultrawide_mod();
+    let external_ultrawide = load_ultrawide_mod();
     jaxe_gpu_close_hook();
     jaxe_hle::settings::reset_test_thread();
     // Game speed above 30 frames a second: the title's timers step at least 1/rate of its own frame-rate setting
@@ -242,15 +242,22 @@ pub fn run(
     // SAFETY: the mapped, bound image; no title thread runs yet.
     unsafe { jaxe_hle::screenfx::install(&hash, image.base()) };
     // The settings file before the hooks that read it.
-    jaxe_hle::settings::load(jaxe_hle::runtime::title().settings_file());
+    jaxe_hle::settings::load_for_output(
+        jaxe_hle::runtime::title().settings_file(),
+        external_ultrawide,
+    );
     // SAFETY: mapped image before the title starts.
     unsafe { crate::no_rt::install(&hash, image.base(), image.info().size_of_image as usize) }
         .map_err(anyhow::Error::msg)?;
-    // The ultrawide output built in (`jaxe-ultrawide`), when asked and the community mod's dll is not given. Its
+    // The ultrawide output built in (`jaxe-ultrawide`), when asked and the community mod did not load. Its
     // options, when it patched the title, are for the capacities hook below (the alias pool its size needs).
-    // SAFETY: the mapped, bound image; no title thread runs yet.
-    let native = unsafe { native_ultrawide(&hash, image.base(), exe) };
-    let ultrawide = ultrawide || native.is_some();
+    let native = if external_ultrawide {
+        None
+    } else {
+        // SAFETY: mapped image before the title starts, no external patcher active.
+        unsafe { native_ultrawide(&hash, image.base(), exe) }
+    };
+    let ultrawide = external_ultrawide || native.is_some();
     // Under the ultrawide output the title keeps its own output size and its stock UI pool: the patches size the
     // picture and its UI themselves, and a settings file's resolution other than 3840x2160 made the title assert at
     // System Init (measured with the mod: 1920x1080 crashed every time, 3840x2160 ran).
@@ -685,7 +692,7 @@ impl LoaderLock {
 /// The ultrawide output built in: VI-Ultrawide's patches (`jaxe-ultrawide`, MIT, PicaroDL) at the title's image, for
 /// the size `jaxe_hle::settings::ultrawide_requested` gives (`JAXE_ULTRAWIDE`, else the settings file's `ultrawide`).
 /// Its other options (field of view, HUD scale, safe zone, loading art) are its options file's: `JAXE_ULTRAWIDE_OPTIONS`,
-/// else `uw-options.ini` beside jaxe.exe. Not when the launcher gives the mod's dll (`JAXE_ULTRAWIDE_DLL`), which
+/// else `uw-options.ini` beside jaxe.exe. Called only when the external DLL did not load, since it
 /// patches the same code. What the capacities hook sizes for this build (`hash`: the write-combined heap, the alias
 /// pool) is left to it (`crate::hooks::ultrawide_sizes`). Returns the options the title was patched for, if it was.
 ///
@@ -693,9 +700,6 @@ impl LoaderLock {
 /// `base` is the title's mapped image, and no thread runs its code yet.
 #[cfg(windows)]
 unsafe fn native_ultrawide(hash: &str, base: usize, exe: &Path) -> Option<jaxe_ultrawide::Options> {
-    if std::env::var_os("JAXE_ULTRAWIDE_DLL").is_some_and(|p| !p.is_empty()) {
-        return None;
-    }
     let Some(size) = jaxe_hle::settings::ultrawide_requested() else {
         // SAFETY: the caller's image, before the first title thread.
         unsafe { jaxe_hle::fov::install(hash, base, None) };
@@ -747,6 +751,21 @@ unsafe fn native_ultrawide(
     None
 }
 
+// A current launcher supplies both the native size and the options file.
+// Old profiles can still carry a legacy DLL path. Do not start that loader
+// when the launcher explicitly selected the built-in output.
+fn prefer_native_output(options: bool, requested: bool) -> bool {
+    options && requested
+}
+
+#[test]
+fn legacy_ultrawide_only_yields_to_an_explicit_native_launch() {
+    assert!(prefer_native_output(true, true));
+    assert!(!prefer_native_output(true, false));
+    assert!(!prefer_native_output(false, true));
+    assert!(!prefer_native_output(false, false));
+}
+
 /// `JAXE_ULTRAWIDE_DLL`: the community ultrawide mod (wider output sizes, field of view and HUD for them), loaded
 /// here and not as a `dxgi.dll` beside the exe: its patcher takes the first large program image it finds and gives
 /// up when it is not the title's; as a `dxgi.dll` it starts before the title is mapped and finds the AMD driver's
@@ -757,6 +776,14 @@ fn load_ultrawide_mod() -> bool {
     let Some(path) = std::env::var_os("JAXE_ULTRAWIDE_DLL").filter(|p| !p.is_empty()) else {
         return false;
     };
+    if prefer_native_output(
+        std::env::var_os("JAXE_ULTRAWIDE_OPTIONS").is_some_and(|p| !p.is_empty()),
+        std::env::var("JAXE_ULTRAWIDE").is_ok_and(|s| !s.trim().is_empty())
+            && jaxe_hle::settings::ultrawide_requested().is_some(),
+    ) {
+        tracing::info!("ultrawide: using the built-in output instead of the legacy DLL");
+        return false;
+    }
     #[cfg(windows)]
     {
         use std::os::windows::ffi::OsStrExt;
