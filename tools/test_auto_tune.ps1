@@ -688,6 +688,25 @@ try {
         [IO.File]::WriteAllText("$Bin\winmm.dll",'manual')
         if ((Get-PlayRecovery $s $hw $hash).Retry) { throw 'Replacement DLL triggered proxy recovery' }
     }
+    & {
+        $withMenu = @{}
+        foreach ($k in $s.Keys) { $withMenu[$k] = $s[$k] }
+        $withMenu.ModMenu = 'On'
+        $probe = Get-PlayRecovery $withMenu $hw $hash
+        $radio = @('jaxe: unhandled exception 0xc0000005 at d3d11.dll+0xf94b (read 0x0: unmapped)',
+            '  #0  d3d11.dll+0xf94b','  #1  d3d11.dll+0xea51','  #2  d3d11.dll+0xd899',
+            '  #3  d3d11.dll+0x819be','  #4  gta6-custom-radio.asi+0x10930b') -join [Environment]::NewLine
+        foreach ($other in $radio.Replace('unhandled','first chance'),$radio.Replace('gta6-custom-radio.asi','DiscordHook64.dll')) {
+            Complete-PlayRecovery $probe $other 1
+            if ((Get-PlayRecovery $withMenu $hw $hash).Retry) { throw 'Unrelated stack triggered VISE recovery' }
+        }
+        Complete-PlayRecovery $probe $radio 1
+        $retry = Get-PlayRecovery $withMenu $hw $hash
+        if (!$retry.CleanPlay -or $retry.Retry.ModMenu -ne 'Off' -or $withMenu.ModMenu -ne 'On' -or
+            $retry.Retry.FrameGen -ne $withMenu.FrameGen -or (Get-PlayRecovery $withMenu $hw $hash).Retry) {
+            throw 'Radio recovery should disable only managed VISE once'
+        }
+    }
     $image = 'jaxe-image-0123456789abcdef.dll'
     $bp = @("jaxe: unhandled exception 0x80000003 at $image+0x55aa57a",
         "  #0  $image+0x55aa57a","  #1  $image+0x69dfa","  #2  $image+0x4fac3d7") -join [Environment]::NewLine

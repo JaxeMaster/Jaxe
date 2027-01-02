@@ -5644,7 +5644,7 @@ function Get-PlayRecovery($settings, $hw, $engineHash) {
             }
         }
         $gpuRetry = $gpuRetry -and $settings.Extra -notmatch '(?:^|;)\s*JAXE_(FRAME_RATE|FRAME_GENERATION|FRAME_GENERATOR|XESS_FG)='
-        $plan = @{ Path=$path; Picks=$picks; Retry=$null; Good=$null; GpuRetry=$gpuRetry }
+        $plan = @{ Path=$path; Picks=$picks; Retry=$null; Good=$null; GpuRetry=$gpuRetry; ViseOn=($settings.ModMenu -eq 'On') }
         if (![IO.File]::Exists($path) -or [IO.FileInfo]::new($path).Length -gt 16384) { return $plan }
         $prior = [IO.File]::ReadAllText($path) | ConvertFrom-Json -ErrorAction Stop
         if ($null -ne $prior.HangUtc) {
@@ -5662,6 +5662,19 @@ function Get-PlayRecovery($settings, $hw, $engineHash) {
             if (!$gpuRetry -or $age -lt 0 -or $age -gt 86400) { return $plan }
             foreach ($k in $picks.Keys) {
                 if ($prior.Failed.$k -isnot [string] -or $picks[$k] -ne $prior.Failed.$k) { return $plan }
+            }
+            if ($null -ne $prior.VisePlugin) {
+                if (!$plan.ViseOn -or $prior.VisePlugin -isnot [string] -or
+                    $prior.VisePlugin -ne 'Custom Radio') { return $plan }
+                $message = TL 'msg.viseRetry' 'Play stopped with {0} on the stack. Start once without VISE and its plugins? Settings stay saved. Avoid saving if your progress depends on these mods.'
+                if ((Show-Msg ($message -f $prior.VisePlugin) 'YesNo' 'Warning') -eq 'Yes') {
+                    $copy = @{}
+                    foreach ($k in $settings.Keys) { $copy[$k] = $settings[$k] }
+                    $copy.ModMenu = 'Off'
+                    $plan.Retry = $copy
+                    $plan.CleanPlay = $true
+                }
+                return $plan
             }
             if ($prior.CleanPlay -eq 'breakpoint') {
                 if ($settings.Extra -match '(?:^|;)\s*JAXE_(NO_MODS|FG_MODULE|FG_ROUTE|FSR_FG_SWAPCHAIN)\s*=' -or
@@ -5738,7 +5751,7 @@ function Get-PlayRecovery($settings, $hw, $engineHash) {
     } catch { Write-Verbose $_; return $plan }
 }
 
-function Save-PlayRecovery($plan, $failed, $hangUtc = $null, $winmm = $null, [switch]$CleanPlay) {
+function Save-PlayRecovery($plan, $failed, $hangUtc = $null, $winmm = $null, [switch]$CleanPlay, [string]$VisePlugin) {
     $path = $plan.Path
     [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($path))
     $tmp = "$path.$([guid]::NewGuid().ToString('N')).tmp"
@@ -5747,6 +5760,7 @@ function Save-PlayRecovery($plan, $failed, $hangUtc = $null, $winmm = $null, [sw
         if ($null -ne $hangUtc) { $snapshot.HangUtc = $hangUtc }
         if ($winmm) { $snapshot.Winmm = $winmm }
         if ($CleanPlay) { $snapshot.CleanPlay = 'breakpoint' }
+        if ($VisePlugin) { $snapshot.VisePlugin = $VisePlugin }
         $text = $snapshot | ConvertTo-Json -Depth 3 -Compress
         [IO.File]::WriteAllText($tmp,$text)
         if ([IO.File]::Exists($path)) { [IO.File]::Replace($tmp,$path,[NullString]::Value) }
@@ -5771,6 +5785,17 @@ function Complete-PlayRecovery($plan, [string]$text, $code) {
         # consumes the offer before prompting.
         if ($hang -or $text -match '(?im)^[0-9T:.-]+Z +WARN jaxe_gpu::stall: +stall: relay: [^\r\n]*completed before landing graphics (?:[0-9]+, compute )?UINT64_MAX \(removal signal\)') {
             if ($plan.GpuRetry -and $plan.Good) { Save-PlayRecovery $plan $plan.Picks }
+            return
+        }
+        # The same D3D11 entry appears in overlay crashes. Require the
+        # plugin caller in this stack before offering to leave VISE out.
+        $radio = '(?im)^jaxe: unhandled exception 0xc0000005 at d3d11\.dll\+0xf94b \(read 0x0: [^\r\n]*\)\r?\n' +
+            '(?: [^\r\n]*\r?\n){0,8} +#0 +d3d11\.dll\+0xf94b\r?\n +#1 +d3d11\.dll\+0xea51\r?\n +#2 +d3d11\.dll\+0xd899\r?\n' +
+            '(?: +#\d+ +d3d11\.dll\+0x[0-9a-f]+\r?\n){0,12} +#\d+ +d3d11\.dll\+0x819be\r?\n +#\d+ +gta6-custom-radio\.asi\+0x10930b\r?$'
+        if ($text -match $radio) {
+            if ($plan.GpuRetry -and $plan.ViseOn) {
+                Save-PlayRecovery $plan $plan.Picks ([DateTimeOffset]::UtcNow.ToUnixTimeSeconds()) -VisePlugin 'Custom Radio'
+            }
             return
         }
         # Require the unhandled breakpoint and the two recurring callers.

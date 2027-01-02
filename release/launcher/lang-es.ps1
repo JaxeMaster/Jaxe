@@ -367,6 +367,7 @@ tooldesc.Repair Pipelines|A\u00edsla solo archivos da\u00f1ados de la cach\u00e9
 msg.repairBusy|Cierra el juego y el compilador de shaders.
 msg.repairError|No se pudo revisar la cach\u00e9. Comprueba los archivos del juego y la carpeta de cach\u00e9.
 msg.repairDone|Se revisaron {0} pipelines. Se aislaron {1} para reconstruirlos. Se omitieron {2}.
+msg.viseRetry|Al cerrarse el juego, {0} estaba en la pila de llamadas. \u00bfIniciar una vez sin VISE ni sus complementos? Se conservan los ajustes. Evita guardar si tu partida depende de estos mods.
 msg.breakRetry|Play se detuvo en un punto de interrupci\u00f3n recurrente. \u00bfIniciar una vez sin mods, men\u00fa de mods ni generaci\u00f3n de fotogramas? Se conservan los ajustes. Evita guardar si tu progreso depende de mods.
 msg.breakBusy|Cierra los programas que usan archivos del men\u00fa de mods antes de iniciar sin mods.
 msg.winmmRetry|Play se detuvo con winmm.dll en la pila. \u00bfProbar una vez FSR est\u00e1ndar sin el proxy gestionado ni generaci\u00f3n de fotogramas? Los ajustes guardados se conservan.
