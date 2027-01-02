@@ -181,8 +181,9 @@ mod tests {
         ]);
         place(0x258_E24D, &call);
 
-        // Two walks over a pack, a listing, five searches; then registering
-        // the pack itself, and a reader nobody has looked at.
+        // Two walks over a pack, a listing, five searches,
+        // the optional type-specific reader, then registering the pack
+        // itself and a reader with no established missing-type behavior.
         let take = [
             (0x1DE_F358, REGISTERS),
             (0x1DE_F3D3, REGISTERS),
@@ -192,6 +193,7 @@ mod tests {
             (0x56_F212, GETTER),
             (0x56_F234, GETTER),
             (0x28C_D645, GETTER),
+            (0x3E5_BACB, GETTER),
         ];
         let do_not = [(0x1DE_EAEF, REGISTERS), (0x103_38A3, GETTER)];
         for (back, to) in take.into_iter().chain(do_not) {
