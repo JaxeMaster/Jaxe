@@ -1877,6 +1877,18 @@ fn pressure_limit(used: u64, target: u64) -> u64 {
     used.saturating_sub(target).min(256 << 20)
 }
 
+/// A small positive overage can be smaller than every eligible mirror.
+/// Permit one bounded amount of headroom under pressure so a whole cold
+/// mirror can fit. Keep the existing maximum per sweep and all safety gates.
+fn mirror_budget(used: u64, target: u64, whole: bool) -> u64 {
+    let over = pressure_limit(used, target);
+    if whole && over != 0 {
+        over.max(64 << 20)
+    } else {
+        over
+    }
+}
+
 fn cold_bytes(s: &Arc<Shadow>) -> Option<u64> {
     if s.owned
         || s.taken
@@ -1939,7 +1951,10 @@ pub(crate) fn reclaim_pressure() {
     if pending > 0 {
         crate::frame_work::note(crate::frame_work::Pending);
     }
-    let mut left = pressure_limit(f.used.saturating_sub(pending), target);
+    static WHOLE: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| {
+        std::env::var("JAXE_COLD_MIRROR_TRIM").as_deref() == Ok("1")
+    });
+    let mut left = mirror_budget(f.used.saturating_sub(pending), target, *WHOLE);
     if left == 0 || !crate::host::host_ram_ok() {
         return;
     }
@@ -2032,6 +2047,18 @@ mod pressure_tests {
         assert_eq!(copy_cap(14000 << 20), 2800 << 20);
         assert_eq!(copy_cap(u64::MAX), CARD_MOST);
     }
+    #[test]
+    fn small_positive_overage_can_retire_a_whole_idle_mirror() {
+        let target = 1024 << 20;
+        let used = target + (5 << 20);
+        let picks = vec![(1, 1, 32 << 20), (2, 2, 48 << 20)];
+        assert!(select_cold(picks.clone(), mirror_budget(used, target, false)).is_empty());
+        assert_eq!(select_cold(picks, mirror_budget(used, target, true)), vec![1]);
+        assert_eq!(mirror_budget(used, 0, true), 0);
+        assert_eq!(mirror_budget(target, target, true), 0);
+        assert_eq!(mirror_budget(u64::MAX, target, true), 256 << 20);
+    }
+
     #[test]
     fn bounded_overage() {
         assert_eq!(pressure_limit(100, 0), 0);
