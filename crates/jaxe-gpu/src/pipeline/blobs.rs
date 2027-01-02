@@ -122,11 +122,8 @@ fn vkd3d_host() -> Option<&'static str> {
             tracing::warn!("pipeline blobs: no pipeline of ours to read the host from, the entries are in `blobs`");
             return None;
         };
-        // SAFETY: a live pipeline; the header is copied out before the blob is let go.
-        let header = unsafe { pso.GetCachedBlob() }.ok().and_then(|blob| {
-            // SAFETY: the blob's own bytes, alive until it is released.
-            let bytes =
-                unsafe { std::slice::from_raw_parts(blob.GetBufferPointer().cast::<u8>(), blob.GetBufferSize()) };
+        let header = export_blob(pso).ok().and_then(|blob| {
+            let bytes = blob_bytes(&blob)?;
             // Version, vendor, device (12 bytes), a checksum of the
             // contents (4), then build, interface key and UUID (32).
             (bytes.len() >= 48).then(|| [&bytes[..12], &bytes[16..48]].concat())
@@ -297,33 +294,33 @@ fn module_offset(address: usize) -> String {
 
 /// Return None for a native fault so a cached load cannot trigger an
 /// immediate retry through the same driver. Ordinary cache misses can retry.
-fn guarded<F>(mode: &str, create: F) -> Option<windows::core::Result<ID3D12PipelineState>>
+fn guarded<T, F>(mode: &str, create: F) -> Option<windows::core::Result<T>>
 where
-    F: FnOnce() -> windows::core::Result<ID3D12PipelineState>,
+    F: FnOnce() -> windows::core::Result<T>,
 {
     if !compiler_guard() {
         return Some(create());
     }
-    struct Ctx<F> {
+    struct Ctx<T, F> {
         func: Option<F>,
-        result: Option<windows::core::Result<ID3D12PipelineState>>,
+        result: Option<windows::core::Result<T>>,
     }
-    unsafe extern "C" fn trampoline<F: FnOnce() -> windows::core::Result<ID3D12PipelineState>>(
+    unsafe extern "C" fn trampoline<T, F: FnOnce() -> windows::core::Result<T>>(
         raw: *mut std::ffi::c_void,
     ) {
-        // SAFETY: `raw` is the `Ctx<F>` on `guarded`'s stack, live for the call.
-        let ctx = unsafe { &mut *raw.cast::<Ctx<F>>() };
+        // SAFETY: the matching context lives on the caller's stack.
+        let ctx = unsafe { &mut *raw.cast::<Ctx<T, F>>() };
         if let Some(func) = ctx.func.take() {
             ctx.result = Some(func());
         }
     }
-    let mut ctx = Ctx {
+    let mut ctx: Ctx<T, F> = Ctx {
         func: Some(create),
         result: None,
     };
     let mut fault = SehFault::default();
     // SAFETY: the trampoline runs inside the guard's frame, with `ctx` alive.
-    let ok = unsafe { jaxe_seh_call(trampoline::<F>, (&raw mut ctx).cast(), &raw mut fault) };
+    let ok = unsafe { jaxe_seh_call(trampoline::<T, F>, (&raw mut ctx).cast(), &raw mut fault) };
     if ok != 0 {
         return ctx.result;
     }
@@ -333,9 +330,41 @@ where
         exception = %format_args!("{:#010x}", fault.code),
         at = %module_offset(fault.address as usize),
         access = %format_args!("{:#x}", fault.access_address),
-        "host pipeline: the driver's shader compiler faulted; the pipeline is skipped (JAXE_COMPILER_GUARD)"
+        "host pipeline: the driver's shader compiler faulted during this operation (JAXE_COMPILER_GUARD)"
     );
     None
+}
+
+// Export can re-enter the driver compiler after a successful creation.
+// A failed export is a cache miss. The working pipeline remains usable.
+fn export_blob(
+    pso: &ID3D12PipelineState,
+) -> windows::core::Result<windows::Win32::Graphics::Direct3D::ID3DBlob> {
+    // SAFETY: this live pipeline stays borrowed across the synchronous call.
+    guarded("cache export", || unsafe { pso.GetCachedBlob() })
+        .ok_or_else(|| windows::core::Error::from(windows::Win32::Foundation::E_ABORT))?
+}
+
+fn valid_blob_range(ptr: *const u8, len: usize) -> bool {
+    !ptr.is_null() && len != 0 && len <= isize::MAX as usize && (ptr as usize).checked_add(len).is_some()
+}
+
+fn blob_bytes(blob: &windows::Win32::Graphics::Direct3D::ID3DBlob) -> Option<&[u8]> {
+    // SAFETY: both queries use the same live driver blob.
+    let len = unsafe { blob.GetBufferSize() };
+    let ptr = unsafe { blob.GetBufferPointer() }.cast::<u8>();
+    // SAFETY: ID3DBlob owns these bytes for the lifetime of the borrow.
+    valid_blob_range(ptr, len).then(|| unsafe { std::slice::from_raw_parts(ptr, len) })
+}
+
+#[test]
+fn empty_or_invalid_exports_never_form_a_byte_slice() {
+    let bytes = [1u8, 2, 3];
+    assert!(valid_blob_range(bytes.as_ptr(), bytes.len()));
+    assert!(!valid_blob_range(bytes.as_ptr(), 0));
+    assert!(!valid_blob_range(std::ptr::null(), 8));
+    assert!(!valid_blob_range(bytes.as_ptr(), usize::MAX));
+    assert!(!valid_blob_range(std::ptr::without_provenance(usize::MAX), 2));
 }
 
 /// Inspection variants share the compiler budget and fault handling, but
@@ -794,13 +823,10 @@ pub(crate) fn pipeline(
     let export = super::compile::serial_amd().then(super::compile::driver);
     let asked = Instant::now();
     let getting = jaxe_tracy::zone!("pipeline blob: get from the host");
-    // SAFETY: a live pipeline; the blob is copied out before it is let go.
-    let blob = unsafe { pso.GetCachedBlob() }.map(|blob| {
-        // SAFETY: the blob's own bytes, alive until it is released.
-        let bytes = unsafe {
-            std::slice::from_raw_parts(blob.GetBufferPointer().cast::<u8>(), blob.GetBufferSize())
-        };
-        Arc::<[u8]>::from(bytes)
+    let blob = export_blob(&pso).and_then(|blob| {
+        blob_bytes(&blob)
+            .map(Arc::<[u8]>::from)
+            .ok_or_else(|| windows::core::Error::from(windows::Win32::Foundation::E_FAIL))
     });
     drop(getting);
     drop(export);
