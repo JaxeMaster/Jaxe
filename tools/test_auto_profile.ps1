@@ -206,6 +206,34 @@ if ($Wpf -or $Advice) {
                 $uiLsCard.Child.Children[1].Text -notmatch '4900.*4400' -or $sessionTip.Text -notmatch 'Repeated VRAM') {
                 throw 'Missing repeated pressure or paired historical budget'
             }
+            # A capped run can produce the same busy-area samples as a slowdown.
+            $busyLines = foreach ($second in 10,15,20) {
+                "$($prefix)00:${second}Z  INFO jaxe_gpu::host: 30.0 fps, test, 8000 draws/frame"
+            }
+            [IO.File]::WriteAllLines($log,($lines + $busyLines))
+            $last = Get-LastSession $fixture
+            Set-LastSessionCard $last
+            if ($last.Busy -ne 30 -or $sessionTip.Text -notmatch 'Repeated VRAM') { throw 'Busy tip displaced VRAM warning' }
+            [IO.File]::WriteAllLines($log,$busyLines)
+            $last = Get-LastSession $fixture
+            Set-LastSessionCard $last
+            if ($uiLsCard.Child.Children[2].Children[1].Text -ne '30 fps' -or
+                $sessionTip.Text -notmatch 'frame rate limit' -or $sessionTip.Text -match 'processor|0\.5') {
+                throw "Unexpected busy-area advice: $($sessionTip.Text)"
+            }
+            $englishTip = $sessionTip.Text
+            $language = $s.Language
+            foreach ($lang in $LangShow.Keys) {
+                if ($lang -eq 'English') { continue }
+                $s.Language = $lang
+                Set-LastSessionCard $last
+                if (!$sessionTip.Text -or $sessionTip.Text -eq $englishTip) { throw "Missing busy-area advice in $lang" }
+            }
+            $s.Language = $language
+            [IO.File]::WriteAllLines($log,($busyLines -replace '30\.0 fps','45.0 fps'))
+            Set-LastSessionCard (Get-LastSession $fixture)
+            if ($sessionTip.Text -notmatch 'Ran smoothly') { throw 'Busy tip shown at 45 fps' }
+            'PASS busy-area advice, translations, 45 fps boundary and VRAM priority'
             $recovery = @($lines[0..4]) + "$($prefix)00:45$($sample)3500 of a budget of 5000," + $lines[5]
             [IO.File]::WriteAllLines($log,$recovery)
             if ((Get-LastSession $fixture).RepeatedOver) { throw 'Recovery did not break the pressure sequence' }

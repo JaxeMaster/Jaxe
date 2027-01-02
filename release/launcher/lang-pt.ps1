@@ -11,6 +11,7 @@ advice.size|4K exige buffers maiores. Experimente 1080p para reduzir o uso de me
 advice.fg|A gera\u00e7\u00e3o de quadros precisa de buffers extras. Desativ\u00e1-la pode liberar mem\u00f3ria de v\u00eddeo.
 advice.cap|Este limite ativa a gera\u00e7\u00e3o de quadros. Use 30 para manter a taxa do jogo sem quadros gerados.
 advice.taa|A gera\u00e7\u00e3o de quadros tem prioridade e mant\u00e9m o TAA ativo. O padr\u00e3o corresponde ao valor usado ao iniciar.
+advice.busy|Confira o limite de FPS antes de reduzir o n\u00edvel de detalhe do mundo.
 advice.over|V\u00e1rias leituras excederam o or\u00e7amento de VRAM. Experimente Auto na mem\u00f3ria de streaming ou reduza o detalhe das texturas.
 advice.sample|Maior uso relativo de VRAM registrado na GPU de {0} GB   {1} MiB usados / {2} MiB de or\u00e7amento
 opt.Focused|Focado

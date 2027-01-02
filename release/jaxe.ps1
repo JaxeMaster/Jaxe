@@ -12177,7 +12177,7 @@ function Set-LastSessionCard($ls) {
         return
     }
     $tip = if ($ls.RepeatedOver) { TL 'advice.over' 'Repeated VRAM readings exceeded the budget. Try Auto for streaming memory or lower texture detail.' }
-        elseif ($ls.Busy -and $ls.Busy -lt 45) { TL 'ui.lsTipCpu' 'Busy areas are limited by the processor, not the card. Detail > World detail (LOD) 0.5 helps there most.' }
+        elseif ($ls.Busy -and $ls.Busy -lt 45) { TL 'advice.busy' 'Check your frame rate limit before lowering world detail.' }
         elseif ($ls.Freezes -gt 2) { TL 'ui.lsTipFreeze' 'Several freezes: if they keep coming, run Tools > Compile Shaders before playing.' }
         else { TL 'ui.lsTipOk' 'Ran smoothly. Nothing to change.' }
     $tipT = New-Tb $tip 12.5 'MutedBrush' -Wrap; $tipT.VerticalAlignment = 'Center'; $tipT.LineHeight = 18

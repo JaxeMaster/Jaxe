@@ -11,6 +11,7 @@ advice.size|4K ben\u00f6tigt gr\u00f6\u00dfere Bildpuffer. Versuche 1080p, um Sp
 advice.fg|Die Bilderzeugung ben\u00f6tigt zus\u00e4tzliche Puffer. Ausschalten kann Grafikspeicher freigeben.
 advice.cap|Dieses Limit aktiviert die Bilderzeugung. Mit 30 bleibt die Spielrate gleich und die Zusatzbilder entfallen.
 advice.taa|Die Bilderzeugung hat Vorrang und l\u00e4sst TAA aktiv. Standard entspricht dem Startwert.
+advice.busy|Pr\u00fcfe das Bildratenlimit, bevor du den Detailgrad der Spielwelt verringerst.
 advice.over|Mehrere Messwerte lagen \u00fcber dem VRAM-Budget. Versuche Auto f\u00fcr den Streaming-Speicher oder weniger Texturdetails.
 advice.sample|H\u00f6chste gemessene VRAM-Auslastung der {0}-GB-GPU   {1} MiB genutzt / {2} MiB Budget
 opt.Focused|Fokussiert

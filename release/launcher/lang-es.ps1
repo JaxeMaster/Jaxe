@@ -11,6 +11,7 @@ advice.size|4K requiere b\u00faferes m\u00e1s grandes. Prueba 1080p para reducir
 advice.fg|La generaci\u00f3n de fotogramas necesita b\u00faferes adicionales. Desactivarla puede liberar memoria de v\u00eddeo.
 advice.cap|Este l\u00edmite activa la generaci\u00f3n de fotogramas. Elige 30 para mantener la misma tasa de juego sin generar fotogramas.
 advice.taa|La generaci\u00f3n de fotogramas tiene prioridad y mantiene TAA activo. El valor predeterminado coincide con el de inicio.
+advice.busy|Comprueba el l\u00edmite de FPS antes de reducir el nivel de detalle del mundo.
 advice.over|Varias lecturas superaron el presupuesto de VRAM. Prueba Auto para la memoria de carga o reduce el detalle de las texturas.
 advice.sample|Mayor uso relativo de VRAM registrado en la GPU de {0} GB   {1} MiB usados / {2} MiB de presupuesto
 opt.Focused|Enfocado
