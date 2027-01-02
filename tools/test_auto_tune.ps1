@@ -753,6 +753,62 @@ try {
     $launch = Get-Launch $hw $s
     if ($launch.Env.JAXE_UPSCALER -ne 'fsr' -or $launch.Game.fsr_version -ne '3.1' -or $launch.Game.taa -ne 'default') { throw 'F10 FSR did not restore upscaling' }
     'PASS launcher and F10 upscaler changes respect the latest edit'
+    & {
+        # The old executable lacks the Series S upscaler fallback. Exercise the
+        # actual launch resolver with an inert engine and no settings import.
+        $s = @{} + $s
+        $hw = @{ Gen='RDNA2'; Gpu='RX 6600'; VramGB=8; RamGB=16; Threads=8; IsAMD=$true }
+        $ExeRx6000 = Join-Path $Bin 'jaxe-rx6000.exe'
+        $Rx6000Stamp = Join-Path $Bin 'jaxe-rx6000.ver'
+        [IO.File]::WriteAllText($ExeRx6000, 'old test engine')
+        $Exe = $ExeRx6000
+        function Test-OldEngine { $Exe -eq $ExeRx6000 }
+        function Sync-FromGame {}
+        function Update-PlayPackages {}
+        $s.Console = 'Series S'
+        $s.Ultrawide = 'Off'
+        $s.Upscaler = 'FSR'
+        $s.FrameGen = 'Off'
+        $s.Multiplayer = 'Off'
+        $s.GraphicsDriver = 'DirectX 12'
+        $s.Extra = 'JAXE_DS_TRIGGERS=0;JAXE_RADEON_LIGHTING=0'
+        $s.Engine = 'RX 6000 build'
+        $NoGui = $false
+        foreach ($size in '936p','1440p') {
+            $s.Resolution = $size
+            $s.Taa = if ($size -eq '936p') { 'Off' } else { 'Native TAA (no upscaler)' }
+            $started = $runs.Count
+            $script:messages = @()
+            Start-Game $s $hw | Out-Null
+            if ($runs.Count -ne $started -or !($script:messages -match 'Series S.*1080p') -or $s.Resolution -ne $size) {
+                throw "Missing legacy Series S warning at $size ($($script:messages))"
+            }
+        }
+        $NoGui = $true
+        try { Start-Game $s $hw | Out-Null; throw 'Headless legacy Play continued' }
+        catch { if ($_.Exception.Message -notmatch 'Series S.*1080p') { throw } }
+        foreach ($override in '1664 X 936','invalid','1x1') {
+            $pick = $s.Clone()
+            if ($override -eq '1664 X 936') { $pick.Resolution = '1080p' }
+            $pick.Extra += ";JAXE_RESOLUTION=$override"
+            try { Start-Game $pick $hw | Out-Null; throw "Unsafe override passed: $override" }
+            catch { if ($_.Exception.Message -notmatch 'Series S.*1080p') { throw } }
+        }
+        foreach ($case in '1080p','Override','Series X','FSR','Newest') {
+            $pick = $s.Clone()
+            switch ($case) {
+                '1080p' { $pick.Resolution = '1080p' }
+                'Override' { $pick.Extra += ';JAXE_RESOLUTION=1920x1080' }
+                'Series X' { $pick.Console = 'Series X' }
+                'FSR' { $pick.Taa = 'Default' }
+                'Newest' { $pick.Engine = 'Newest'; $Exe = $ExeMain }
+            }
+            $started = $runs.Count
+            Start-Game $pick $hw | Out-Null
+            if ($runs.Count -ne $started + 1 -or $script:lastEngine -ne $Exe) { throw "Blocked $case control" }
+        }
+    }
+    'PASS legacy Series S native size warning, headless launch and compatible controls'
     # Use the real Play and proxy paths with inert files. Start-Process still captures the child settings.
     & {
         foreach ($fn in $ast.EndBlock.Statements) {

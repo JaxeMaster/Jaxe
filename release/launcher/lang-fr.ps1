@@ -600,6 +600,7 @@ msg.launchInfoCopied|Infos de lancement copi\u00e9es dans le presse-papiers !
 msg.image32|Jaxe n\u00e9cessite une image de jeu 64 bits compatible. V\u00e9rifiez le dossier de jeu choisi. Le fichier est en 32 bits.
 msg.cacheFull|Le disque du cache est plein (erreur Windows 112). Lib\u00e9rez de l\u2019espace sur le disque contenant le cache de Jaxe et r\u00e9essayez.
 msg.cacheDenied|Jaxe ne peut pas cr\u00e9er le dossier {0} dans le cache (erreur Windows 5, acc\u00e8s refus\u00e9). V\u00e9rifiez les droits d\u2019\u00e9criture sur le dossier du cache ou choisissez-en un autre avec {1}, puis r\u00e9essayez.
+msg.rx6000SeriesS|Le moteur RX 6000 risque de planter \u00e0 cette r\u00e9solution sur Series S si la mise \u00e0 l\u2019\u00e9chelle de Jaxe est d\u00e9sactiv\u00e9e. S\u00e9lectionnez 1080p ou le moteur le plus r\u00e9cent.
 msg.rx6000Package|Le paquet RX 6000 est incomplet. Jaxe utilisera le dernier moteur avec les shaders standard. V\u00e9rifiez la connexion et l\u2019espace libre. Le t\u00e9l\u00e9chargement sera relanc\u00e9 au prochain d\u00e9marrage du jeu.
 lbl.Kerosene|Menu Kerosene
 help.Kerosene|N\xe9cessite les mods. La version Jaxe s\u2019ouvre avec F12 puis se contr\xf4le \xe0 la manette. Les raccourcis de la version originale peuvent diff\xe9rer.

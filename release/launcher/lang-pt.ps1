@@ -600,6 +600,7 @@ msg.launchInfoCopied|Informa\u00e7\u00f5es de in\u00edcio copiadas para a \u00e1
 msg.image32|O Jaxe requer uma imagem de jogo de 64 bits compat\u00edvel. Confira a pasta do jogo selecionada. O arquivo \u00e9 de 32 bits.
 msg.cacheFull|A unidade do cache est\u00e1 cheia (erro 112 do Windows). Libere espa\u00e7o na unidade que cont\u00e9m o cache do Jaxe e tente novamente.
 msg.cacheDenied|O Jaxe n\u00e3o consegue criar a pasta {0} no cache (erro 5 do Windows, acesso negado). Verifique a permiss\u00e3o de grava\u00e7\u00e3o na pasta do cache ou escolha outra com {1} e tente novamente.
+msg.rx6000SeriesS|O motor RX 6000 pode travar nesta resolu\u00e7\u00e3o no Series S com o upscaling do Jaxe desativado. Selecione 1080p ou use o motor mais recente.
 msg.rx6000Package|O pacote RX 6000 est\u00e1 incompleto. O Jaxe usar\u00e1 o motor mais recente com os shaders padr\u00e3o. Confira a conex\u00e3o e o espa\u00e7o livre em disco. O download ser\u00e1 tentado novamente ao iniciar o jogo.
 lbl.Kerosene|Menu Kerosene
 help.Kerosene|Requer Mods. A vers\xe3o do Jaxe abre com F12 e permite navegar com o controle. Os atalhos da vers\xe3o original podem mudar.
