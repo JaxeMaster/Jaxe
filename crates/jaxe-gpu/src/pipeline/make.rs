@@ -361,13 +361,10 @@ pub(crate) struct Pending {
     /// first and the last frame ([`note_dropped`]).
     #[cfg(feature = "diagnostics")]
     dropped: Mutex<Option<(u64, u64, u64)>>,
-    /// A budgeted wait already dropped a draw or dispatch with this
-    /// pipeline: never budget-drop it again (`ready` waits in full), so a
-    /// one-time draw unknown to [`Pending::lasting`] can only be lost once
-    /// per pipeline, not forever (#335).
-    dropped_once: AtomicBool,
+    /// A later frame has already asked for this missing pipeline to move up.
+    promoted: AtomicBool,
     /// When a budgeted wait first dropped a draw with it ([`may_drop`]'s window starts there).
-    dropped_since: OnceLock<Instant>,
+    dropped_since: OnceLock<(Instant, u64)>,
     /// The quad mask variant of this one's pipeline ([`Pending::quad_of`]),
     /// made with its graphics state.
     base: Option<Arc<Pending>>,
@@ -427,7 +424,7 @@ impl Pending {
             lazy: AtomicBool::new(false),
             #[cfg(feature = "diagnostics")]
             dropped: Mutex::new(None),
-            dropped_once: AtomicBool::new(false),
+            promoted: AtomicBool::new(false),
             dropped_since: OnceLock::new(),
             base: None,
             preload_resident: AtomicBool::new(false),
@@ -465,7 +462,7 @@ impl Pending {
             lazy: AtomicBool::new(false),
             #[cfg(feature = "diagnostics")]
             dropped: Mutex::new(None),
-            dropped_once: AtomicBool::new(false),
+            promoted: AtomicBool::new(false),
             dropped_since: OnceLock::new(),
             base: Some(base.clone()),
             preload_resident: AtomicBool::new(false),
@@ -931,13 +928,20 @@ pub(crate) fn ready(p: &Arc<Pending>) -> Option<&HostPipeline> {
             && let Some(budget) = pipeline_wait_budget()
         {
             start(p, REQUESTED);
+            // Repeated requests normally keep their original place behind the
+            // entire burst. Promote a still-visible draw once, never per draw.
+            if p.queue_state.load(Ordering::Relaxed) == REQUESTED
+                && promote_repeated_enabled()
+                && first_repeat(p, frame)
+            {
+                bump(p);
+            }
             wait_budgeted(p, frame, budget);
             if p.made.get().is_none() {
                 // This pipeline has now lost a draw to the budget; past the
                 // drop window, if one is set ([`may_drop`]), the next ask
                 // waits in full (below).
-                p.dropped_once.store(true, Ordering::Relaxed);
-                let _ = p.dropped_since.get_or_init(Instant::now);
+                p.dropped_since.get_or_init(|| (Instant::now(), frame));
             }
         } else if waits_for_all() {
             // Work the title does once (bakes, skin, ray-tracing structures) always waits, smooth compiles or not:
@@ -1003,10 +1007,19 @@ fn may_drop(p: &Pending) -> bool {
         }
         ms.map(Duration::from_millis)
     });
-    !p.dropped_once.load(Ordering::Relaxed)
-        || p.dropped_since
-            .get()
-            .is_some_and(|t| window.is_none_or(|w| t.elapsed() < w))
+    p.dropped_since
+        .get()
+        .is_none_or(|(t, _)| window.is_none_or(|w| t.elapsed() < w))
+}
+
+fn promote_repeated_enabled() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| std::env::var("JAXE_PIPELINE_REPEAT").as_deref() == Ok("1"))
+}
+
+fn first_repeat(p: &Pending, frame: u64) -> bool {
+    p.dropped_since.get().is_some_and(|&(_, first)| frame > first)
+        && !p.promoted.swap(true, Ordering::Relaxed)
 }
 
 /// `JAXE_PIPELINE_SMOOTH=1`: draws the title repeats every frame wait at most the frame budget (8 ms unless
@@ -4045,6 +4058,17 @@ mod tests {
         assert!(q.queued.is_empty());
         assert_eq!(q.push(&p, REQUESTED), Some(true));
         assert!(matches!(q.pop(0), Some(Work::Pipeline(x)) if Arc::ptr_eq(&x, &p)));
+    }
+
+    #[test]
+    fn only_a_later_frame_can_promote_a_dropped_pipeline_once() {
+        let p = Pending::new(vec![super::super::shader("pixel", b"repeat")], None);
+        assert!(!first_repeat(&p, 41));
+        p.dropped_since.get_or_init(|| (Instant::now(), 41));
+        assert!(!first_repeat(&p, 41));
+        assert!(first_repeat(&p, 42));
+        assert!(!first_repeat(&p, 42));
+        assert!(!first_repeat(&p, 43));
     }
 
     #[test]
