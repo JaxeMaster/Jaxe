@@ -357,6 +357,39 @@ static STANDS_AT_VALUE: (std::sync::Mutex<bool>, std::sync::Condvar) =
 /// How often the memory of a value wait a queue stands at is read.
 const VALUE_WATCH: std::time::Duration = std::time::Duration::from_micros(100);
 
+// A CPU gate can be cleared again before release_held gets the queue.
+// Consume only the observed front wait while its identity is protected.
+// A real memory hit supplies no extra GPU fence dependency (see value_met).
+fn observe_gate(held: &mut Vec<Held>) -> bool {
+    let Some(Held::Value(wait)) = held.first() else {
+        return false;
+    };
+    let Some(value) = wait.now() else {
+        // Leave the normal unreadable-memory policy to release_held.
+        return true;
+    };
+    if !wait.holds_for(value) {
+        return false;
+    }
+    held.remove(0);
+    true
+}
+
+#[test]
+fn observed_gate_does_not_rearm_or_consume_the_next_wait() {
+    let mut word = 0u32;
+    let gate = crate::list::ValueWait::test_gate(&word);
+    let mut held = vec![Held::Value(gate), Held::Value(gate), Held::Run(vec![], vec![], [3, 5])];
+    assert!(!observe_gate(&mut held));
+    word = 1;
+    std::hint::black_box(&word);
+    assert!(observe_gate(&mut held));
+    word = 0;
+    std::hint::black_box(&word);
+    assert!(!observe_gate(&mut held));
+    assert!(matches!(held.as_slice(), [Held::Value(_), Held::Run(_, _, [3, 5])]));
+}
+
 /// The thread that reads the memory value a queue stands at, while one
 /// does, and has the queues looked at once it is met.
 ///
@@ -388,12 +421,15 @@ fn watch_values() {
         std::thread::sleep(VALUE_WATCH);
         // Without a wait for a lock a looker holds: it looks itself.
         let met = WAITING.try_lock().is_ok_and(|waiting| {
-            waiting.iter().any(|&q| {
-                // SAFETY: a live queue: one is freed and taken off the list with the list locked ([`release`]).
+            let mut progress = false;
+            for &q in waiting.iter() {
+                // SAFETY: release needs WAITING before it can free the queue.
                 let held = unsafe { &(*(q as *const Queue)).held };
-                held.try_lock()
-                    .is_ok_and(|held| matches!(held.first(), Some(Held::Value(wait)) if wait.met()))
-            })
+                if let Ok(mut held) = held.try_lock() {
+                    progress |= observe_gate(&mut held);
+                }
+            }
+            progress
         });
         if met {
             static SEEN: AtomicU64 = AtomicU64::new(0);
