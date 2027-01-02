@@ -137,6 +137,20 @@ pub(crate) use demand::stall_scope;
 /// Streams' memory, to be used again.
 static SPARE: Mutex<Vec<Vec<u64>>> = Mutex::new(Vec::new());
 
+fn recording_buffer() -> Vec<u64> {
+    // Drop the pool lock before a miss allocates on the recording thread.
+    let available = lock(&SPARE).pop();
+    available.unwrap_or_else(|| Vec::with_capacity(CHUNK + 256))
+}
+
+fn recycle_words(mut words: Vec<u64>) {
+    words.clear();
+    let mut spare = lock(&SPARE);
+    if spare.len() < 1024 {
+        spare.push(words);
+    }
+}
+
 /// Calls made, streams a submission ran itself, and submissions' waits in
 /// microseconds, since the last report.
 static COUNTS: [AtomicU64; 3] = [const { AtomicU64::new(0) }; 3];
@@ -163,7 +177,7 @@ fn note(this: This, run: Run, fill: impl FnOnce(&mut Vec<u64>)) {
     // SAFETY: the recording thread's own ([`Stream::open`]).
     let open = unsafe { &mut *s.open.get() };
     if open.capacity() == 0 {
-        *open = lock(&SPARE).pop().unwrap_or_else(|| Vec::with_capacity(CHUNK + 256));
+        *open = recording_buffer();
     }
     append(open, run, fill);
     if full(s, open.len()) {
@@ -243,6 +257,9 @@ fn translate(
             activity
         });
     }
+    // Check for completion before recycling the last buffer. For a
+    // continuing stream, return the previous buffer outside the line lock.
+    let mut previous = None;
     while !line.chunks.is_empty() {
         if background && demand::paused(s) {
             // Release ownership before requeueing. A racing drain may
@@ -256,23 +273,61 @@ fn translate(
             }
             lock(&JOBS).push_back(Job::new(this as usize, s.clone()));
             GIVEN.notify_one();
+            if let Some(words) = previous {
+                recycle_words(words);
+            }
             return false;
         }
         let mut words = line.chunks.pop_front().unwrap();
         drop(line);
-        make(this, &mut words);
-        words.clear();
-        let mut spare = lock(&SPARE);
-        if spare.len() < 1024 {
-            spare.push(words);
+        if let Some(finished) = previous {
+            recycle_words(finished);
         }
-        drop(spare);
+        make(this, &mut words);
+        previous = Some(words);
         line = lock(&s.line);
     }
     line.running = false;
     // (Told under the lock: a drained list may be freed right after.)
     s.ended.notify_all();
+    drop(line);
+    #[cfg(feature = "bench")]
+    drop(_activity);
+    // The submitter may already have freed the list. Only touch the
+    // detached words from here on.
+    if let Some(words) = previous {
+        recycle_words(words);
+    }
     true
+}
+
+#[test]
+fn completed_list_wakes_the_submitter_even_when_the_spare_pool_is_busy() {
+    use std::sync::mpsc::channel;
+    use std::time::Duration;
+
+    unsafe fn signal(this: This, _: *mut u64) {
+        // SAFETY: the worker owns this sender through the entire replay.
+        let tx = unsafe { &*this.cast::<std::sync::mpsc::Sender<()>>() };
+        tx.send(()).unwrap();
+    }
+    let stream = Arc::new(Stream::default());
+    let (tx, rx) = channel::<()>();
+    let mut words = Vec::new();
+    append(&mut words, signal, |_| {});
+    lock(&stream.line).chunks.push_back(words);
+    let pool = lock(&SPARE);
+    let work = stream.clone();
+    let worker = std::thread::spawn(move || run_line(std::ptr::from_ref(&tx).cast(), &work));
+    rx.recv_timeout(Duration::from_secs(3)).unwrap();
+    let (line, _) = stream.ended
+        .wait_timeout_while(lock(&stream.line), Duration::from_secs(3), |line| line.running)
+        .unwrap();
+    let completed = !line.running && line.chunks.is_empty();
+    drop(line);
+    drop(pool);
+    assert!(worker.join().unwrap());
+    assert!(completed);
 }
 
 /// Makes the calls in `words`, in order.
