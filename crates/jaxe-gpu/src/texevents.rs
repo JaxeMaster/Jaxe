@@ -790,6 +790,12 @@ impl Hosted {
         self.made.get()?.as_ref().map(|t| &t.resource)
     }
 
+    /// Replaying a discarded graphics recording cannot repeat the tile
+    /// mapping's one-time clear. Exclude all such textures from replay.
+    pub(crate) fn has_mapped_tiles(&self) -> bool {
+        self.made.get().is_some_and(|t| t.as_ref().is_some_and(|t| t.tiles.is_some()))
+    }
+
     /// Its bytes on the card, if it was made.
     pub(crate) fn bytes(&self) -> Option<u64> {
         self.made

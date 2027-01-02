@@ -534,6 +534,28 @@ fn texture_list_limit() -> usize {
     })
 }
 
+// Only a failed, unsubmitted graphics recording can be rebuilt. A tiled
+// texture may have recorded its one-time clear on the discarded list.
+fn retry_texture_close(
+    code: windows::core::HRESULT,
+    retrying: bool,
+    copy_sent: bool,
+    tiled: bool,
+) -> bool {
+    code == windows::Win32::Foundation::E_OUTOFMEMORY && !retrying && !copy_sent && !tiled
+}
+
+#[test]
+fn texture_close_retries_only_an_unpublished_graphics_oom_once() {
+    use windows::Win32::Foundation::{E_FAIL, E_OUTOFMEMORY};
+
+    assert!(retry_texture_close(E_OUTOFMEMORY, false, false, false));
+    assert!(!retry_texture_close(E_FAIL, false, false, false));
+    assert!(!retry_texture_close(E_OUTOFMEMORY, true, false, false));
+    assert!(!retry_texture_close(E_OUTOFMEMORY, false, true, false));
+    assert!(!retry_texture_close(E_OUTOFMEMORY, false, false, true));
+}
+
 fn texture_boundary(index: usize, limit: usize) -> bool {
     index >= limit && index.is_multiple_of(limit)
 }
@@ -11398,11 +11420,14 @@ impl Host {
                 to_read: Vec::new(),
             });
         }
-        let send = |sc: &mut Scratch, drained: Option<crate::texevents::Drained>, mips_take_us: u64| {
+        let attempt = |sc: &mut Scratch,
+                       drained: Option<crate::texevents::Drained>,
+                       mips_take_us: u64,
+                       retrying: bool| {
             let t2 = std::time::Instant::now();
             #[cfg(feature = "bench")]
             let _send = crate::producer_trace::activity("texture_batch", None);
-            if crate::stream_work::copy_waits() {
+            if !retrying && crate::stream_work::copy_waits() {
                 stream_copy::resolve(self, number, readers, &sc.ops, drained.as_ref())
                     .unwrap_or_else(|e| fail(format_args!("pending texture copies: {e}")));
             }
@@ -11418,18 +11443,21 @@ impl Host {
                 // may read it in.
                 let refills =
                     drained.as_ref().is_some_and(|d| d.uploads.iter().any(|u| u.hosted.ready()));
-                self.graphics_send(
-                    if has_mips {
-                        crate::queues::SEND_MIP_HANDLES
-                    } else {
-                        crate::queues::SEND_EVENT_TEXTURES
-                    },
-                    |_| refills,
-                );
+                if !retrying {
+                    self.graphics_send(
+                        if has_mips {
+                            crate::queues::SEND_MIP_HANDLES
+                        } else {
+                            crate::queues::SEND_EVENT_TEXTURES
+                        },
+                        |_| refills,
+                    );
+                }
                 // A fresh COPY batch that can wait for its first reader has
                 // no graphics work. Allocate and instrument a list only when
                 // a mip operation, graphics copy or transition needs it.
-                let limit = texture_list_limit();
+                let limit = if retrying { 64 } else { texture_list_limit() };
+                let mut copy_sent = false;
                 let mut graphics = std::cell::OnceCell::<Small>::new();
                 let mut prefix = Vec::<Option<ID3D12CommandList>>::new();
                 let mut held_chunks = Vec::<Small>::new();
@@ -11452,17 +11480,19 @@ impl Host {
                 };
                 let close = |list: &ID3D12GraphicsCommandList| {
                     crate::cardzones::layer_close(list);
-                    let command = crate::submitzones::host(|| {
+                    crate::submitzones::host(|| -> windows::core::Result<_> {
                         // SAFETY: this is the current open list and its lease
                         // remains live through the entire numbered submission.
-                        if let Err(e) = unsafe { list.Close() } {
-                            fail(format_args!("the texture sends could not be executed (Close, {e})"));
-                        }
-                        list.cast::<ID3D12CommandList>().unwrap_or_else(|e| {
+                        unsafe { list.Close() }?;
+                        Ok(Some(list.cast::<ID3D12CommandList>().unwrap_or_else(|e| {
                             fail(format_args!("the texture sends could not be executed (command interface, {e})"))
-                        })
-                    });
-                    Some(command)
+                        })))
+                    })
+                };
+                let close_chunk = |list: &ID3D12GraphicsCommandList| {
+                    close(list).unwrap_or_else(|e| {
+                        fail(format_args!("the texture sends could not be executed (chunk Close, {e})"))
+                    })
                 };
 
                 // Record mip handle copies/uploads first.
@@ -11479,7 +11509,9 @@ impl Host {
                 let mut mips_exec_us = 0u64;
                 if has_mips {
                     let _ = graphics.get_or_init(&open);
-                    MIPS_STATS[0].fetch_add(sc.ops.len() as u64, Ordering::Relaxed);
+                    if !retrying {
+                        MIPS_STATS[0].fetch_add(sc.ops.len() as u64, Ordering::Relaxed);
+                    }
                     let mut find = |list: &ID3D12GraphicsCommandList,
                                     seen: &mut Vec<Seen>,
                                     seen_idx: &mut FastMap<usize, usize>,
@@ -11630,7 +11662,7 @@ impl Host {
                                     &mut mips_rec_us,
                                 );
                             }
-                            prefix.push(close(&previous.1));
+                            prefix.push(close_chunk(&previous.1));
                             held_chunks.push(previous);
                             batch_gen = batch_gen.wrapping_add(1).max(1);
                         }
@@ -11768,7 +11800,9 @@ impl Host {
                     } else {
                         0
                     };
-                    let dedicated = crate::frame_lab::policy("queue", true) && stream_copy::admits(bytes);
+                    let dedicated = !retrying
+                        && crate::frame_lab::policy("queue", true)
+                        && stream_copy::admits(bytes);
                     if !dedicated {
                         static FIRST: std::sync::Once = std::sync::Once::new();
                         FIRST.call_once(|| {
@@ -11836,7 +11870,7 @@ impl Host {
                                 } else {
                                     if on_graphics == limit {
                                         let previous = graphics.take().unwrap();
-                                        prefix.push(close(&previous.1));
+                                        prefix.push(close_chunk(&previous.1));
                                         held_chunks.push(previous);
                                         on_graphics = 0;
                                     }
@@ -11863,6 +11897,7 @@ impl Host {
                             }
                             let defer = defer && d.uploads.iter().all(|u| u.hosted.made().is_some());
                             if let Some((value, copy)) = stream.finish(self, bytes, defer)? {
+                                copy_sent = true;
                                 if defer {
                                     stream_copy::park(value, copy, d);
                                     // The new upload itself is not a refill dependency. The
@@ -11890,7 +11925,25 @@ impl Host {
                 // implicit state decay keep the same boundaries as one list.
                 if let Some(last) = graphics.into_inner() {
                     let t_exec = std::time::Instant::now();
-                    let command = close(&last.1);
+                    let command = match close(&last.1) {
+                        Ok(command) => command,
+                        Err(e) => {
+                            // No graphics lists have executed or been published.
+                            // The ordinary combined path has no earlier chunks.
+                            if prefix.is_empty()
+                                && retry_texture_close(
+                                    e.code(),
+                                    retrying,
+                                    copy_sent,
+                                    sc.seen.iter().any(|s| s.hosted.has_mapped_tiles()),
+                                )
+                            {
+                                tracing::warn!("texture list Close ran out of memory, retrying in smaller lists");
+                                return Err((drained, last));
+                            }
+                            fail(format_args!("the texture sends could not be executed (Close, {e})"));
+                        }
+                    };
                     crate::submitzones::host(|| {
                         if prefix.is_empty() {
                             self.layer_execute(&[command]);
@@ -12037,6 +12090,19 @@ impl Host {
             } else {
                 TEX_PARTS[0].fetch_add(mips_take_us + tail_us / 2, Ordering::Relaxed);
                 TEX_PARTS[2].fetch_add(tail_us - tail_us / 2, Ordering::Relaxed);
+            }
+            Ok(())
+        };
+        let send = |sc: &mut Scratch, drained, mips_take_us| {
+            if let Err((pending, (lease, failed))) = attempt(sc, drained, mips_take_us, false) {
+                // A failed Close poisons the list. Never put it in the pool.
+                // Keep its recording lease busy so the retry gets a different
+                // allocator. The original operations and buffers are still live.
+                drop(failed);
+                if attempt(sc, pending, mips_take_us, true).is_err() {
+                    unreachable!("only the first recording can request a retry");
+                }
+                drop(lease);
             }
         };
         TEX_SCRATCH.with_borrow_mut(|sc| {
