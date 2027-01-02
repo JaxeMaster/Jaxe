@@ -22,6 +22,7 @@ mod phase_order;
 mod pieces;
 mod rain;
 mod readiness;
+mod resource_slots;
 mod run;
 mod script_fixes;
 mod shader;
