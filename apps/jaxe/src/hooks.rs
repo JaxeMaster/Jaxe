@@ -4,6 +4,7 @@
 
 pub(crate) mod entry_types;
 mod free_blocks;
+mod packed_vectors;
 mod relocation;
 pub(crate) mod loading_stream;
 pub(crate) mod script_objects;
@@ -660,6 +661,7 @@ extern "system" fn slot_ensuring(owner: u64, size: u64, slot: u64) -> u64 {
 /// `base`, if it is a build we have it for. Call before the title runs.
 pub fn range_allocator(blake3_hex: &str, base: usize) {
     free_blocks::install(blake3_hex, base);
+    packed_vectors::install(blake3_hex, base);
     relocation::install(blake3_hex, base);
     let Some(r) = jaxe_game::hooks::hooks(blake3_hex).and_then(|h| h.range_allocator) else {
         return;
