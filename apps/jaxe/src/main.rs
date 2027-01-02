@@ -21,6 +21,7 @@ mod nvprofile;
 mod phase_order;
 mod pieces;
 mod rain;
+mod optional_flags;
 mod readiness;
 mod resource_slots;
 mod run;
