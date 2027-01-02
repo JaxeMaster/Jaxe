@@ -10397,7 +10397,9 @@ impl State {
                 && crate::indirect::guard_rt(&stage.shader.hash, stage.heap_structures || stage.plan.structures)
             {
                 let count = counter.as_ref().map(|(s, at)| (&s.buffer, s.offset(*at)));
-                let checked = crate::indirect::bound_rt(list, (&args.buffer, offset), stride, max, count);
+                let checked = crate::indirect::bound_rt(
+                    list, &stage.shader.hash, (&args.buffer, offset), stride, max, count,
+                );
                 dispatch_checked = checked.is_some();
                 if dispatch_checked {
                     static FIRST: std::sync::Once = std::sync::Once::new();

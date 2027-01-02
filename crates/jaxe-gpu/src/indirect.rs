@@ -56,6 +56,7 @@ cbuffer Record : register(b0) {
     // and pixel pair (telemetry only). Bit 2: one dispatch,
     // written as SPLIT records of at most 65,535 groups in x each. Bit 3:
     // the check below. Bits 4 and 5: teleport and wind/fire pairs (telemetry).
+    // Bit 6: reject invalid unsplit reflection dimensions before charging.
     uint has_count;
     // (In the check: the program's tag.)
     uint count_offset;
@@ -149,6 +150,11 @@ void main(uint3 id : SV_DispatchThreadID, uint gi : SV_GroupIndex) {
         uint3 given = uint3(src_args[src_at], src_args[src_at + 1u], src_args[src_at + 2u]);
         orig = given;
         uint3 g = min(given, uint3(65535u, 65535u, 65535u));
+        // Truncating [UINT_MAX,1,1] would still launch 65,535 groups.
+        // Leave the split path free to distribute a legitimate wide input.
+        if (!split && (has_count & 64u) != 0 && any(g != given)) {
+            g = uint3(0, 0, 0);
+        }
         // In parts: one dimension, and not the garbage of an argument
         // nothing wrote.
         if (split && g.y <= 1u && g.z <= 1u && given.x <= SPLIT * 65535u) {
@@ -711,8 +717,11 @@ pub(crate) fn guard_rt(hash: &str, reads_structures: bool) -> bool {
     reads_structures || matches!(hash, "6d7fe7745ab9c6d8" | "f22a76fcb967ee59")
 }
 
+const REJECT_OVERSIZE: u32 = 64;
+
 pub(crate) fn bound_rt(
     list: &HostList,
+    hash: &str,
     src: (&ID3D12Resource, u64),
     stride: u32,
     records: u32,
@@ -724,7 +733,14 @@ pub(crate) fn bound_rt(
     let shader = clamp()?;
     let budget = list.budget()?;
     let (buffer, at) = list.indirect_slot(bytes)?;
-    if !clamp_into_at(list, shader, (&buffer, at), budget, src, count, layout, 0) {
+    // The RT path takes precedence over the generic dimension guard in
+    // draw.rs. Keep the existing per-list budget and avoid a second pass.
+    let flags = if hash == "6d7fe7745ab9c6d8" && guard_dispatch(stride, records, count.is_some()) {
+        REJECT_OVERSIZE
+    } else {
+        0
+    };
+    if !clamp_into_at(list, shader, (&buffer, at), budget, src, count, layout, flags) {
         return None;
     }
     Some((buffer, at))
@@ -1433,6 +1449,16 @@ mod clamp_shader_tests {
             }
             states.use_buffer(&list, &output, Who::CopySource);
             list.CopyBufferRegion(&back, 0, &output, 0, 256);
+            // Exercise the same list-budget shader used for reflection
+            // dispatches. Put the results in unused readback words 3..15.
+            states.use_buffer(&list, &args, Who::RootUav);
+            list.ResourceBarrier(&[crate::barriers::legacy::uav()]);
+            assert!(record_clamp_at(
+                &clamp, &list, (&args, 0), budget.GetGPUVirtualAddress(),
+                (&upload, 192), None, (2, 12, 4), super::REJECT_OVERSIZE,
+            ));
+            states.use_buffer(&list, &args, Who::CopySource);
+            list.CopyBufferRegion(&back, 12, &args, 0, 48);
             states.finish(&list);
             list.Close().unwrap();
             queue.ExecuteCommandLists(&[Some(list.cast().unwrap())]);
@@ -1460,6 +1486,9 @@ mod clamp_shader_tests {
             }
             back.Map(0, None, Some(&mut ptr)).unwrap();
             let words = std::slice::from_raw_parts(ptr.cast::<u32>(), 64);
+            assert_eq!(&words[3..6], &records[0]);
+            assert_eq!(&words[6..9], &records[1]);
+            assert_eq!(&words[9..15], &[0; 6]);
             assert_eq!(&words[52..55], &records[0]);
             assert_eq!(&words[55..58], &records[1]);
             assert_eq!(&words[58..64], &[0; 6]);
