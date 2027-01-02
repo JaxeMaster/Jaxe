@@ -534,6 +534,43 @@ void main() {
 }
 "#;
 
+// Only for an ordinary, unsplit Dispatch record. Preserve multidimensional
+// work and empty axes. An out-of-range dimension cannot be submitted to
+// D3D12 as-is. Truncating it could still launch a huge partial workload.
+const DISPATCH_DIMENSIONS: &str = r#"
+StructuredBuffer<uint> args : register(t0);
+RWStructuredBuffer<uint> checked_args : register(u0);
+[numthreads(1, 1, 1)]
+void main() {
+    uint3 g = uint3(args[0], args[1], args[2]);
+    if (any(g > 65535u)) g = 0u;
+    checked_args[0] = g.x;
+    checked_args[1] = g.y;
+    checked_args[2] = g.z;
+}
+"#;
+
+pub(crate) fn guard_dispatch(stride: u32, records: u32, counted: bool) -> bool {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    single_mesh_record(stride, records, counted)
+        && *ENABLED.get_or_init(|| std::env::var("JAXE_DISPATCH_DIMENSIONS").as_deref() == Ok("1"))
+}
+
+pub(crate) fn checked_dispatch(
+    list: &HostList,
+    src: (&ID3D12Resource, u64),
+) -> Option<(ID3D12Resource, u64)> {
+    static CHECK: std::sync::OnceLock<Option<Clamp>> = std::sync::OnceLock::new();
+    let check = CHECK.get_or_init(|| {
+        make_from(&host()?.device, DISPATCH_DIMENSIONS)
+            .map_err(|e| tracing::warn!(%e, "indirect dispatch dimensions check unavailable"))
+            .ok()
+    }).as_ref()?;
+    let (dst, at) = list.indirect_slot(12)?;
+    ordered_clamp(list, &dst, || record_dimensions(check, &list.list, (&dst, at), src))
+        .then_some((dst, at))
+}
+
 fn mesh_lite() -> Option<&'static Clamp> {
     static LITE: std::sync::OnceLock<Option<Clamp>> = std::sync::OnceLock::new();
     LITE.get_or_init(|| {
@@ -544,7 +581,7 @@ fn mesh_lite() -> Option<&'static Clamp> {
     .as_ref()
 }
 
-fn record_mesh_lite(
+fn record_dimensions(
     c: &Clamp,
     list: &ID3D12GraphicsCommandList,
     (dst, at): (&ID3D12Resource, u64),
@@ -718,7 +755,7 @@ pub(crate) fn bound_mesh(
         && let Some(c) = mesh_lite()
     {
         let (dst, at) = list.indirect_slot(bytes)?;
-        return ordered_clamp(list, &dst, || record_mesh_lite(c, &list.list, (&dst, at), src))
+        return ordered_clamp(list, &dst, || record_dimensions(c, &list.list, (&dst, at), src))
             .then_some((dst, at, MeshCheck::Dimensions));
     }
     let (c, budget) = (clamp()?, list.budget()?);
@@ -1311,6 +1348,8 @@ mod clamp_shader_tests {
             upload.Map(0, None, Some(&mut ptr)).unwrap();
             std::ptr::write_bytes(ptr.cast::<u8>(), 0, 256);
             std::ptr::copy_nonoverlapping([1u32, 1, 1].as_ptr(), ptr.cast::<u32>(), 3);
+            let records = [[65535u32, 3, 4], [2, 0, 9], [65536, 1, 1], [1, 2, u32::MAX]];
+            std::ptr::copy_nonoverlapping(records.as_ptr().cast::<u32>(), ptr.cast::<u32>().add(48), 12);
             upload.Unmap(0, None);
             let mut states = Buffers::default();
             states.use_buffer(&list, &budget, Who::CopyDest);
@@ -1380,13 +1419,20 @@ mod clamp_shader_tests {
             let lite = super::make_from(&device, super::MESH_LITE).unwrap();
             assert!(super::with_clamp_access(
                 |who| states.use_buffer(&list, &args, who),
-                || super::record_mesh_lite(&lite, &list, (&args, 192), (&upload, 0)),
+                || super::record_dimensions(&lite, &list, (&args, 192), (&upload, 0)),
             ));
             list.ResourceBarrier(&[crate::barriers::legacy::uav()]);
             list.SetComputeRootUnorderedAccessView(3, output.GetGPUVirtualAddress() + 192);
             list.ExecuteIndirect(&signature, 1, &args, 192, None, 0);
+            list.ResourceBarrier(&[crate::barriers::legacy::uav()]);
+            let dimensions = super::make_from(&device, super::DISPATCH_DIMENSIONS).unwrap();
+            for index in 0..4 {
+                assert!(super::record_dimensions(
+                    &dimensions, &list, (&output, 208 + 12 * index), (&upload, 192 + 12 * index)
+                ));
+            }
             states.use_buffer(&list, &output, Who::CopySource);
-            list.CopyBufferRegion(&back, 0, &output, 0, 204);
+            list.CopyBufferRegion(&back, 0, &output, 0, 256);
             states.finish(&list);
             list.Close().unwrap();
             queue.ExecuteCommandLists(&[Some(list.cast().unwrap())]);
@@ -1413,7 +1459,10 @@ mod clamp_shader_tests {
                 );
             }
             back.Map(0, None, Some(&mut ptr)).unwrap();
-            let words = std::slice::from_raw_parts(ptr.cast::<u32>(), 51);
+            let words = std::slice::from_raw_parts(ptr.cast::<u32>(), 64);
+            assert_eq!(&words[52..55], &records[0]);
+            assert_eq!(&words[55..58], &records[1]);
+            assert_eq!(&words[58..64], &[0; 6]);
             assert_eq!(&words[48..51], &[1, 1, 1]);
             assert_eq!(&words[0..3], &[1, 1, 1]);
             assert_eq!(&words[24..27], &[1, 1, 1]);
@@ -1879,9 +1928,9 @@ mod clamp_shader_tests {
                 MeshWatch::Original as u32,
             ));
             let lite = super::make_from(&device, super::MESH_LITE).unwrap();
-            assert!(!super::record_mesh_lite(&lite, &list, (&one_dst, 0), (&one_src, 2)));
+            assert!(!super::record_dimensions(&lite, &list, (&one_dst, 0), (&one_src, 2)));
             for i in 0..singles.len() as u64 {
-                assert!(super::record_mesh_lite(
+                assert!(super::record_dimensions(
                     &lite,
                     &list,
                     (&one_dst, 16 * i),

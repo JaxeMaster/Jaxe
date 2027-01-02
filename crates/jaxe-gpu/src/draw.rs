@@ -10388,7 +10388,7 @@ impl State {
             // `cut`). Split work, guarded RT and guarded mesh draws use scratch.
             use jaxe_shader::emit::rdna4;
             let mut mesh_check = None;
-            let mut rt_checked = false;
+            let mut dispatch_checked = false;
             let bounded = if parts.is_some() {
                 crate::indirect::bound_split(list, (&args.buffer, offset))
                     .map(|(scratch, at)| (Cow::Owned(scratch), at))
@@ -10398,13 +10398,28 @@ impl State {
             {
                 let count = counter.as_ref().map(|(s, at)| (&s.buffer, s.offset(*at)));
                 let checked = crate::indirect::bound_rt(list, (&args.buffer, offset), stride, max, count);
-                rt_checked = checked.is_some();
-                if rt_checked {
+                dispatch_checked = checked.is_some();
+                if dispatch_checked {
                     static FIRST: std::sync::Once = std::sync::Once::new();
                     FIRST.call_once(|| tracing::info!(hash = %stage.shader.hash, stride, max,
                         "RDNA4: recorded indirect RT argument guard"));
                 }
                 checked.map(|(scratch, at)| (Cow::Owned(scratch), at))
+            } else if kind == DISPATCH && rdna4::enabled(rdna4::DISPATCH)
+                && crate::indirect::guard_dispatch(stride, max, counter.is_some())
+            {
+                // Leave split work and the existing RT clamp above untouched.
+                let checked = crate::indirect::checked_dispatch(list, (&args.buffer, offset));
+                if let Some((scratch, at)) = checked {
+                    dispatch_checked = true;
+                    static FIRST: std::sync::Once = std::sync::Once::new();
+                    FIRST.call_once(|| tracing::info!("RDNA4: checking single indirect dispatch dimensions"));
+                    Some((Cow::Owned(scratch), at))
+                } else {
+                    static FAILED: std::sync::Once = std::sync::Once::new();
+                    FAILED.call_once(|| tracing::warn!("dispatch dimensions check unavailable, using original arguments"));
+                    Some((Cow::Borrowed(&args.buffer), offset))
+                }
             } else if kind == MESH
                 && max != 0
                 && crate::indirect::mesh_guard_enabled()
@@ -10475,7 +10490,7 @@ impl State {
             // Diagnostics: whether a record executed as made by its count's
             // bound asks more than the host runs.
             #[cfg(feature = "diagnostics")]
-            let checked = !rt_checked && exempt.is_some() && {
+            let checked = !dispatch_checked && exempt.is_some() && {
                 let tag = p
                     .stages
                     .first()
@@ -10485,7 +10500,7 @@ impl State {
             #[cfg(not(feature = "diagnostics"))]
             let checked = false;
             // (A clamp or a check bound its own compute pipeline and root.)
-            if parts.is_some() || mesh_check.is_some() || rt_checked || checked {
+            if parts.is_some() || mesh_check.is_some() || dispatch_checked || checked {
                 self.host_pipeline = 0;
                 self.host_depth_bias = None;
                 self.host_roots[1] = 0;

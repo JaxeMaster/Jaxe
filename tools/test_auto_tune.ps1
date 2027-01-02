@@ -657,6 +657,16 @@ try {
     if ($normal.JaxeRecovery.Retry -or $env:JAXE_DRIVING_TRIALS -or
         'game: frame_rate = 60' -notin $runs[-1]) { throw 'GPU recovery loop' }
     $plan = $normal.JaxeRecovery
+    # The host appends the removal reason after the command notes, which
+    # can span hundreds of outstanding lists in a single log line.
+    $detail = 'host GPU device removed after 38 submissions sent ahead of 263 lists' +
+        ('; list 1 of 263, of its 8: dispatch' * 40) + '; device removed: GPU hung (0x887A0006)'
+    foreach ($prefix in '2026-12-19T15:00:10.000Z ERROR jaxe_gpu::host: ','jaxe: host GPU failure: ') {
+        Complete-PlayRecovery $plan ($prefix + $detail) 1
+        if (!(Get-PlayRecovery $s $hw $hash).Retry) { throw 'Long device removal lost the hang retry' }
+        Complete-PlayRecovery $plan ($prefix + $detail.Replace('device removed: GPU hung','note: GPU hung')) 1
+        if ((Get-PlayRecovery $s $hw $hash).Retry) { throw 'A command note triggered recovery' }
+    }
     foreach ($case in @(@($badLog,0),@(($badLog -replace '887A0006','887A0005'),1),@('GPU hung (0x887A0006)',1))) {
         Complete-PlayRecovery $plan $case[0] $case[1]
         if ((Get-PlayRecovery $s $hw $hash).Retry) { throw 'False GPU recovery' }
