@@ -51,10 +51,31 @@ pub(super) fn leading(
             (ip, prev.mnemonic(), a.mnemonic()),
             (0x147e9f2, Mnemonic::Xor, Mnemonic::Tzcnt)
                 | (
-                    0x7f0ae8 | 0x7f0c04 | 0x329b220 | 0x35b479b | 0x4eacd0a | 0x5099da1,
+                    0x6658a
+                        | 0x667b7
+                        | 0x35a6d27
+                        | 0x7f0ae8
+                        | 0x7f0c04
+                        | 0x329b220
+                        | 0x35b479b
+                        | 0x4eacd0a
+                        | 0x5099da1,
                     Mnemonic::And,
                     Mnemonic::Tzcnt
                 )
+                | (
+                    0x5018026
+                        | 0x5018037
+                        | 0x5018706
+                        | 0x5018717
+                        | 0x5018ec6
+                        | 0x5018ed7
+                        | 0x5019596
+                        | 0x50195a7,
+                    Mnemonic::Vpandn,
+                    Mnemonic::Vpsllq
+                )
+                | (0x7f0b56, Mnemonic::Movzx, Mnemonic::Tzcnt)
                 | (0x50c0334, Mnemonic::Sete, Mnemonic::Tzcnt)
                 | (0xa7511d, Mnemonic::Shr, Mnemonic::Lzcnt)
                 | (0x55095dd, Mnemonic::Xor, Mnemonic::Vpcmpeqd)
@@ -97,9 +118,11 @@ pub(super) fn leading(
     let old = &code[from..mid];
     let new = &expected[from..mid];
     let mut stub = if old != new {
-        if ip != 0x504cc91
+        let prepared_shift = playback_pair
+            && a.code() == VEX_Vpsllq_ymm_ymm_xmmm128
+            && prev.code() == VEX_Vpandn_ymm_ymm_ymmm256;
+        if !(prepared_shift || (ip == 0x504cc91 && prev.mnemonic() == Mnemonic::Vpxor))
             || !registers(prev)
-            || prev.mnemonic() != Mnemonic::Vpxor
             || !super::super::native::replacement(prev, old).is_some_and(|s| &s[..old.len()] == new)
         {
             return None;
@@ -110,6 +133,9 @@ pub(super) fn leading(
         && prev.memory_base() == Register::RIP
     {
         super::super::memory::load(prev, address + from, prev.code(), prev.op0_register(), 8)?
+    } else if prev.mnemonic() == Mnemonic::Vpandn {
+        // Never replay an unconverted 256-bit integer instruction on AVX1.
+        return None;
     } else if playback_pair || plain(prev) {
         old.to_vec()
     } else {
@@ -118,7 +144,7 @@ pub(super) fn leading(
     stub.extend(match a.mnemonic() {
         Mnemonic::Tzcnt => integer::lower(a, m)?,
         Mnemonic::Lzcnt if playback_pair => integer::lower(a, m)?,
-        Mnemonic::Vpaddd if playback_pair => vector_native::register_op(a)?,
+        Mnemonic::Vpaddd | Mnemonic::Vpsllq if playback_pair => vector_native::register_op(a)?,
         Mnemonic::Vpcmpeqd => vector_native::register_op(a)?,
         _ => return None,
     });
@@ -220,7 +246,11 @@ pub(super) fn lower(
                 | Vpacksswb
                 | Vpsadbw
                 | Vpmovmskb
-        ) || (playback() && ip == 0x55d4a03 && a.mnemonic() == Vpsubd))
+        ) || (playback() && matches!(ip, 0x55d4a03 | 0x7d167f) && a.mnemonic() == Vpsubd)
+            || (playback()
+                && matches!(ip, 0x5018015 | 0x50186f5 | 0x5018eb5 | 0x5019585)
+                && a.code() == VEX_Vpsllq_ymm_ymm_xmmm128)
+            || (playback() && ip == 0x53f92d2 && a.code() == VEX_Vpackuswb_ymm_ymm_ymmm256))
         || ops.iter().any(|i| {
             i.op0_kind() == OpKind::NearBranch64
                 && (a.ip() + 1..b.next_ip()).contains(&i.near_branch_target())
@@ -264,14 +294,56 @@ pub(super) fn lower(
     };
     let old = &code[mid..end];
     let new = &expected[mid..end];
+    // Keep the existing pair of adds together. Taking just the first
+    // would leave another untranslatable four-byte instruction behind.
+    if a.mnemonic() == Vpackuswb {
+        let c = ops.get(idx + 2)?;
+        let limit = c.next_ip() as usize;
+        if limit - a.ip() as usize > 15
+            || code[mid..limit] != expected[mid..limit]
+            || ops.iter().any(|i| {
+                i.op0_kind() == OpKind::NearBranch64
+                    && (c.ip()..c.next_ip()).contains(&i.near_branch_target())
+            })
+        {
+            return None;
+        }
+        for add in [b, c] {
+            if add.code() != VEX_Vpaddd_ymm_ymm_ymmm256
+                || !registers(add)
+                || allowed.binary_search(&(rva + add.ip() as u32)).is_err()
+            {
+                return None;
+            }
+            stub.extend(vector_native::register_op(add)?);
+        }
+        stub.push(0xc3);
+        return Some((limit, stub));
+    }
+    // The first shift in each loop precedes a four-byte sign-extending
+    // read. Decode the read at its original PC and keep its width and order.
+    if a.mnemonic() == Vpsllq {
+        if b.code() != VEX_Vpmovsxbq_ymm_xmmm32
+            || b.memory_base() != Register::RIP
+            || old != new
+            || allowed.binary_search(&(rva + mid as u32)).is_err()
+        {
+            return None;
+        }
+        stub.extend(super::super::memory::lower(b, address + mid, m)?);
+        return Some((end, stub));
+    }
     // The sound mask starts with a four-byte all-ones vector. Its
     // successor reads exactly 32 unaligned bytes and observes that vector.
     // Lower both in order, sharing the return in the memory stub.
     if playback()
-        && matches!(ip, 0x545033f | 0x6abb68 | 0x43d5460 | 0xfbe210)
+        && matches!(
+            (ip, b.memory_base()),
+            (0x545033f | 0x6abb68 | 0x43d5460 | 0xfbe210, Register::RSI)
+                | (0x5768de, Register::RDI)
+        )
         && a.code() == VEX_Vpcmpeqd_ymm_ymm_ymmm256
         && b.code() == VEX_Vpcmpeqw_ymm_ymm_ymmm256
-        && b.memory_base() == Register::RSI
         && b.memory_index() == Register::None
         && b.memory_displacement64() == 0xb4
         && old == new
@@ -310,32 +382,55 @@ pub(super) fn lower(
             return None;
         }
         stub.extend_from_slice(new);
+    } else if playback()
+        && matches!(ip, 0x1355335 | 0x53f91f3)
+        && a.mnemonic() == Vpaddb
+        && b.code() == VEX_Vpunpckhdq_ymm_ymm_ymmm256
+        && registers(b)
+        && allowed.binary_search(&(rva + mid as u32)).is_ok()
+    {
+        stub.extend(vector_native::unpack(b, old)?);
+    } else if playback() && ip == 0x55d4fd1 && a.mnemonic() == Vpcmpeqd && b.mnemonic() == Nop {
+        // The entire alignment NOP is consumed by the call and its padding.
     } else if ip == 0x576491f
         && b.code() == VEX_Shrx_r32_rm32_r32
         && registers(b)
         && allowed.binary_search(&(rva + mid as u32)).is_ok()
     {
         stub.extend(integer::lower(b, m)?);
-    } else if ip == 0x13f58df
+    } else if ((ip == 0x13f58df
+        && b.op0_register() == Register::RAX
+        && b.memory_displacement64() == 0xae0)
+        || (playback()
+            && ip == 0x3783df
+            && a.mnemonic() == Vpcmpeqd
+            && b.op0_register() == Register::R14
+            && b.memory_displacement64() == 0x90))
         && b.code() == Lea_r64_m
         && b.memory_base() == Register::RSP
         && b.memory_index() == Register::None
-        && b.op0_register() == Register::RAX
-        && b.memory_displacement64() == 0xae0
+        && !b.has_segment_prefix()
     {
         // Account for the return address pushed by CALL.
         let mut op = *b;
-        op.set_memory_displacement64(0xae8);
+        op.set_memory_displacement64(b.memory_displacement64() + 8);
         let mut enc = Encoder::new(64);
         enc.encode(&op, 0).ok()?;
         stub.extend(enc.take_buffer());
     } else if playback()
         && matches!(
-            (ip, b.code(), b.memory_index_scale()),
-            (0x24f9ae5 | 0x5136608 | 0x554f8ff, Cmp_rm32_r32, 8) | (0x4e89a48, Cmp_rm8_r8, 2)
+            (ip, b.code(), b.memory_base(), b.memory_index_scale()),
+            (
+                0x24f9ae5 | 0x5136608 | 0x554f8ff | 0x31a243,
+                Cmp_rm32_r32,
+                Register::RDI,
+                8
+            ) | (0x4e89a48, Cmp_rm8_r8, Register::RDI, 2)
+                | (0x2a58f25, Cmp_rm32_r32, Register::R11, 4)
+                | (0x4f80d8c, Cmp_rm32_r32, Register::R11, 8)
+                | (0x68b1fa, Cmp_rm32_r32, Register::RSI, 8)
         )
         && a.mnemonic() == Tzcnt
-        && b.memory_base() == Register::RDI
         && b.memory_index() == a.op0_register().full_register()
         && b.memory_displacement64() == 16
         && !b.has_segment_prefix()
@@ -462,6 +557,37 @@ mod tests {
         assert!(!emits(&changed, &changed, ip, &sites));
         let mut branch = bytes.to_vec();
         branch.extend([0x75, 0xf6]);
+        assert!(!emits(&branch, &branch, ip, &sites));
+    }
+
+    #[test]
+    fn short_shift_needs_the_original_read_and_no_jump_into_it() {
+        let ip = 0x5018015;
+        let sites = [ip, ip + 4];
+        let bytes = [
+            0xc5, 0xf5, 0xf3, 0xec, 0xc4, 0xe2, 0x7d, 0x22, 0x0d, 0, 0, 0, 0,
+        ];
+        assert_eq!(emits(&bytes, &bytes, ip, &sites), playback());
+        assert!(!emits(&bytes, &bytes, ip, &sites[..1]));
+        let mut changed = bytes;
+        changed[10] = 1;
+        assert!(!emits(&bytes, &changed, ip, &sites));
+        let mut branch = bytes.to_vec();
+        branch.extend([0x75, 0xf5]);
+        assert!(!emits(&branch, &branch, ip, &sites));
+    }
+
+    #[test]
+    fn packed_bytes_keep_both_adds_and_decline_a_branch_to_the_last() {
+        let ip = 0x53f92d2;
+        let sites = [ip, ip + 4, ip + 8];
+        let bytes = [
+            0xc5, 0xfd, 0x67, 0xc1, 0xc5, 0xfd, 0xfe, 0xc4, 0xc5, 0xd5, 0xfe, 0xc0,
+        ];
+        assert_eq!(emits(&bytes, &bytes, ip, &sites), playback());
+        assert!(!emits(&bytes, &bytes, ip, &sites[..2]));
+        let mut branch = bytes.to_vec();
+        branch.extend([0x75, 0xfa]);
         assert!(!emits(&branch, &branch, ip, &sites));
     }
 

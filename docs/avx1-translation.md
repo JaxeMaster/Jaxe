@@ -40,9 +40,17 @@ The table describes a replay of Test 19 samples against the historical mappings.
 
 A multiply followed by an add can round twice. In binary32, `(1 + 2^-23) × (1 − 2^-23) − 1` is exactly `−2^-46` when fused but can round to zero when split. Compare against native instructions, including the status flags. [Issue #1120](https://github.com/JaxeMaster/Jaxe/issues/1120) showed that a quiet NaN could give the right result bits and still raise a spurious invalid flag. Both translated paths now inspect the original exponent bits before arithmetic.
 
-### Current draft checks
+### Test 22 mapping checks
 
 A separate check mapped an expanded set of 177 locations without executing the title. Automatic AVX1 translation redirected 145. Disabling only the region pass left 77, and disabling all additional translation left zero. AVX2 also left zero. Simulating native BMI1, BMI2, FMA or F16C separately left 72, 130, 113 and 143 redirects respectively, with native sites unchanged. Keep this expanded set separate from the 160-site historical table.
+
+### Test 23 and the remaining fallback sites
+
+[Two Test 22 runs](https://github.com/JaxeMaster/Jaxe/issues/861#issuecomment-8304833193) still averaged 19,481 and 25,907 handled exceptions per observed second after scene entry. The runs used different settings. The earlier mapping check missed 219 distinct locations in these samples.
+
+Test 23 handles register byte blends in two halves, preserves a shared shift count across both halves and checks neighboring instructions before replacing short sequences. It also covers 74 more reviewed regions. A branch into the middle of a sequence or a mismatch in the expected bytes keeps that sequence on fallback.
+
+On the same 219 locations, the Windows mapping check redirected zero with Test 22 and 94 with Test 23. Disabling the region pass left 17. AVX2 and the playback opt-out each redirected zero. The 94 locations accounted for 4,122 of 4,300 retained frequent-site observations. The lists are truncated, so these results cannot predict the reduction in exceptions during gameplay. One location appeared on a sound thread. Audio recovery and frame times still need a matched drive.
 
 ## How to verify this draft
 

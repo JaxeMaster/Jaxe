@@ -146,6 +146,10 @@ impl Candidates {
                     self.vectors
                         && (ins.len() >= 5
                             || (blocks() && ins.mnemonic() == Mnemonic::Vpmovmskb)
+                            || (playback()
+                                && (ins.code() == VEX_Vpsllq_ymm_ymm_xmmm128
+                                    || (ins.ip() == 0x53f92d2
+                                        && ins.code() == VEX_Vpackuswb_ymm_ymm_ymmm256)))
                             || (play()
                                 && matches!(
                                     ins.mnemonic(),
@@ -1257,13 +1261,15 @@ unsafe fn translate(
         };
         stub.extend_from_slice(&tail);
         stub.push(0xc3);
-        // Eight independent dword shifts can exceed the direct call's
+        // Byte blends and independent dword shifts can exceed the direct call's
         // three slots. Use the same variable-size code buffer as memory
         // operands, retaining the exact original bytes for installation.
         if play()
             && matches!(
                 ins.code(),
-                VEX_Vpsllvd_ymm_ymm_ymmm256 | VEX_Vpsrlvd_ymm_ymm_ymmm256
+                VEX_Vpsllvd_ymm_ymm_ymmm256
+                    | VEX_Vpsrlvd_ymm_ymm_ymmm256
+                    | VEX_Vpblendvb_ymm_ymm_ymmm256_ymm
             )
             && prefix.is_empty()
             && ins.op2_kind() == OpKind::Register

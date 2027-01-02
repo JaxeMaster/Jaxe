@@ -312,7 +312,7 @@ pub(super) fn verify(base: usize, image: &crate::LoadedImage) {
         copies.push((block_ops, translated(base, image, block_ops, 8)));
     }
     if functions::playback() {
-        copies.push(play_tests::playback_copy(base, image));
+        copies.extend(play_tests::playback_copies(base, image));
     }
     if functions::play() && std::is_x86_feature_detected!("movbe") {
         copies.extend(play_tests::copies(base, image));

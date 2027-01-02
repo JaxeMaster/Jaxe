@@ -156,6 +156,77 @@ unsafe extern "system" fn playback(_input: *const u32, _output: *mut u32) {
     )
 }
 
+// The parent varies the shared shift count through zero, 63, 64 and
+// larger values. The mask and second source alias destinations in turn.
+#[unsafe(naked)]
+unsafe extern "system" fn blends(_input: *const u32, _output: *mut u32) {
+    std::arch::naked_asm!(
+        "vmovups ymm0,[rcx]",
+        "vmovups ymm1,[rcx+32]",
+        "vmovups ymm2,[rcx+64]",
+        "vmovups ymm3,ymm1",
+        "vmovups ymm4,ymm2",
+        "vmovups ymm5,ymm0",
+        "mov eax,0x80000000",
+        "add eax,eax",
+        "vpblendvb ymm1,ymm2,ymm1,ymm0",
+        "vmovups [rdx],ymm1",
+        "vpblendvb ymm0,ymm1,ymm2,ymm0",
+        "vmovups [rdx+32],ymm0",
+        "vpblendvb ymm2,ymm2,ymm0,ymm1",
+        "vmovups [rdx+64],ymm2",
+        "vpblendvb ymm3,ymm0,ymm1,ymm2",
+        "vmovups [rdx+96],ymm3",
+        "vmovups [rdx+128],ymm4",
+        "vmovups [rdx+160],ymm5",
+        "pushfq",
+        "pop rax",
+        "and eax,0x8d5",
+        "mov [rdx+192],eax",
+        "vzeroupper",
+        "ret"
+    )
+}
+
+#[unsafe(naked)]
+unsafe extern "system" fn masks(_input: *const u32, _output: *mut u32) {
+    std::arch::naked_asm!(
+        "push rdi",
+        "vmovups ymm0,[rcx]",
+        "vmovups ymm1,[rcx+32]",
+        "vmovups ymm4,[rcx+64]",
+        "mov eax,0x80000000",
+        "add eax,eax",
+        "vpsllq ymm5,ymm1,xmm4",
+        "vpmovsxbq ymm1,dword ptr [rip+2f]",
+        "vmovups [rdx],ymm5",
+        "vmovups [rdx+32],ymm1",
+        "vpandn ymm5,ymm5,ymm0",
+        "vpsllq ymm4,ymm1,xmm4",
+        "vmovups [rdx+64],ymm5",
+        "vmovups [rdx+96],ymm4",
+        "vpaddb ymm1,ymm1,ymm0",
+        "vpunpckhdq ymm0,ymm1,ymm5",
+        "vmovups [rdx+128],ymm0",
+        "vmovups [rdx+160],ymm1",
+        "lea rdi,[rcx-116]",
+        "vpcmpeqd ymm0,ymm0,ymm0",
+        "vpcmpeqw ymm1,ymm0,[rdi+180]",
+        "vmovups [rdx+192],ymm0",
+        "vmovups [rdx+224],ymm1",
+        "pushfq",
+        "pop rax",
+        "and eax,0x8d5",
+        "mov [rdx+256],eax",
+        "pop rdi",
+        "vzeroupper",
+        "ret",
+        "2:",
+        ".byte 0x7f,0x00,0x80,0xff",
+        ".fill 256,1,0x90"
+    )
+}
+
 fn translated_pairs(base: usize, image: &crate::LoadedImage, probe: Probe, count: usize) -> Probe {
     let source = probe as usize;
     let at = image.base() + (source - base);
@@ -176,6 +247,10 @@ fn translated_pairs(base: usize, image: &crate::LoadedImage, probe: Probe, count
             (Vpxor, Vpsubq) => 0x189600e - ab[0].len() as u32,
             (And, Tzcnt) if ab[1].op0_register() == iced_x86::Register::EDX => 0x7f0c01,
             (And, Tzcnt) => 0x50932c5 - ab[0].len() as u32,
+            (Vpsllq, Vpmovsxbq) => 0x5018015,
+            (Vpandn, Vpsllq) => 0x5018022,
+            (Vpaddb, Vpunpckhdq) => 0x1355335,
+            (Vpcmpeqd, Vpcmpeqw) if ab[1].memory_base() == iced_x86::Register::RDI => 0x5768de,
             (Vpcmpeqd, Vpcmpeqw) => 0x545033f,
             (Blsr, Mov) => 0x28f7358,
             _ => continue,
@@ -202,8 +277,12 @@ fn translated_pairs(base: usize, image: &crate::LoadedImage, probe: Probe, count
     unsafe { std::mem::transmute::<usize, Probe>(at) }
 }
 
-pub(super) fn playback_copy(base: usize, image: &crate::LoadedImage) -> (Probe, Probe) {
-    (playback, translated_pairs(base, image, playback, 3))
+pub(super) fn playback_copies(base: usize, image: &crate::LoadedImage) -> [(Probe, Probe); 3] {
+    [
+        (playback, translated_pairs(base, image, playback, 3)),
+        (blends, translated(base, image, blends, 4)),
+        (masks, translated_pairs(base, image, masks, 4)),
+    ]
 }
 
 pub(super) fn copies(base: usize, image: &crate::LoadedImage) -> [(Probe, Probe); 2] {

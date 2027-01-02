@@ -497,7 +497,59 @@ fn shift_dwords(ins: &Ins) -> Option<Vec<u8>> {
     Some(enc.take_buffer())
 }
 
+// AVX1 has a byte blend only at 128 bits. The mask is a fourth
+// register, and can itself be the destination. Consume all three upper
+// halves before the first write to the destination. No arithmetic on
+// data, so arbitrary bit patterns leave MXCSR and integer flags alone.
+fn blend_bytes(ins: &Ins) -> Option<Vec<u8>> {
+    if (0..4).any(|n| ins.op_kind(n) != OpKind::Register) {
+        return None;
+    }
+    let regs = [
+        ins.op0_register(),
+        ins.op1_register(),
+        ins.op2_register(),
+        ins.op3_register(),
+    ];
+    let [dst, a, b, mask] = regs;
+    let mut free = (0..6)
+        .filter_map(|n| Register::try_from(YMM0 as usize + n).ok())
+        .filter(|r| !regs.contains(r));
+    let hi = free.next()?;
+    let bits = free.next()?;
+    let mut enc = Encoder::new(64);
+    let mut emit = |i: Ins| enc.encode(&i, 0).ok();
+    let mem = |n| MemoryOperand::with_base_displ(RSP, n);
+    emit(Ins::with2(Lea_r64_m, RSP, mem(-80)).ok()?)?;
+    emit(Ins::with2(VEX_Vmovups_ymmm256_ymm, mem(0), hi).ok()?)?;
+    emit(Ins::with2(VEX_Vmovups_ymmm256_ymm, mem(32), bits).ok()?)?;
+    let extract = VEX_Vextractf128_xmmm128_ymm_imm8;
+    emit(Ins::with3(extract, xmm(hi), a, 1u32).ok()?)?;
+    emit(Ins::with3(extract, xmm(bits), mask, 1u32).ok()?)?;
+    emit(Ins::with3(extract, mem(64), b, 1u32).ok()?)?;
+    let blend = VEX_Vpblendvb_xmm_xmm_xmmm128_xmm;
+    emit(Ins::with4(blend, xmm(hi), xmm(hi), mem(64), xmm(bits)).ok()?)?;
+    emit(Ins::with4(blend, xmm(dst), xmm(a), xmm(b), xmm(mask)).ok()?)?;
+    emit(
+        Ins::with4(
+            VEX_Vinsertf128_ymm_ymm_xmmm128_imm8,
+            dst,
+            dst,
+            xmm(hi),
+            1u32,
+        )
+        .ok()?,
+    )?;
+    emit(Ins::with2(VEX_Vmovups_ymm_ymmm256, hi, mem(0)).ok()?)?;
+    emit(Ins::with2(VEX_Vmovups_ymm_ymmm256, bits, mem(32)).ok()?)?;
+    emit(Ins::with2(Lea_r64_m, RSP, mem(80)).ok()?)?;
+    Some(enc.take_buffer())
+}
+
 pub(super) fn register_op(ins: &Ins) -> Option<Vec<u8>> {
+    if ins.code() == VEX_Vpblendvb_ymm_ymm_ymmm256_ymm && super::functions::playback() {
+        return blend_bytes(ins);
+    }
     if super::functions::play()
         && matches!(
             ins.code(),
@@ -634,6 +686,7 @@ pub(super) fn register_op(ins: &Ins) -> Option<Vec<u8>> {
         VEX_Vpsrld_ymm_ymm_xmmm128 if super::functions::scene() => VEX_Vpsrld_xmm_xmm_xmmm128,
         VEX_Vpslld_ymm_ymm_xmmm128 if super::functions::scene() => VEX_Vpslld_xmm_xmm_xmmm128,
         VEX_Vpshufb_ymm_ymm_ymmm256 => VEX_Vpshufb_xmm_xmm_xmmm128,
+        VEX_Vpsllq_ymm_ymm_xmmm128 if super::functions::playback() => VEX_Vpsllq_xmm_xmm_xmmm128,
         VEX_Vpsllq_ymm_ymm_imm8 if super::functions::scene() => VEX_Vpsllq_xmm_xmm_imm8,
         VEX_Vpshuflw_ymm_ymmm256_imm8 if super::functions::scene() => VEX_Vpshuflw_xmm_xmmm128_imm8,
         VEX_Vpsrlq_ymm_ymm_imm8 => VEX_Vpsrlq_xmm_xmm_imm8,
@@ -737,7 +790,10 @@ pub(super) fn register_op(ins: &Ins) -> Option<Vec<u8>> {
             let count = u32::from(ins.immediate8());
             emit(Ins::with3(op, t, t, count).ok()?)?;
             emit(Ins::with3(op, d, xmm(a), count).ok()?)?;
-        } else if matches!(op, VEX_Vpslld_xmm_xmm_xmmm128 | VEX_Vpsrld_xmm_xmm_xmmm128) {
+        } else if matches!(
+            op,
+            VEX_Vpslld_xmm_xmm_xmmm128 | VEX_Vpsrld_xmm_xmm_xmmm128 | VEX_Vpsllq_xmm_xmm_xmmm128
+        ) {
             // The low 64 bits of a single XMM supply both halves' count.
             // Finish reading that count before an aliased destination clears it.
             emit(Ins::with3(op, t, t, b).ok()?)?;
