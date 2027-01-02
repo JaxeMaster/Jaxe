@@ -5644,7 +5644,8 @@ function Get-PlayRecovery($settings, $hw, $engineHash) {
             }
         }
         $gpuRetry = $gpuRetry -and $settings.Extra -notmatch '(?:^|;)\s*JAXE_(FRAME_RATE|FRAME_GENERATION|FRAME_GENERATOR|XESS_FG)='
-        $plan = @{ Path=$path; Picks=$picks; Retry=$null; Good=$null; GpuRetry=$gpuRetry; ViseOn=($settings.ModMenu -eq 'On') }
+        $plan = @{ Path=$path; Picks=$picks; Retry=$null; Good=$null; GpuRetry=$gpuRetry; ViseOn=($settings.ModMenu -eq 'On')
+            Radv=($settings.GraphicsDriver -eq 'RADV (Experimental)') }
         if (![IO.File]::Exists($path) -or [IO.FileInfo]::new($path).Length -gt 16384) { return $plan }
         $prior = [IO.File]::ReadAllText($path) | ConvertFrom-Json -ErrorAction Stop
         if ($null -ne $prior.HangUtc) {
@@ -5662,6 +5663,17 @@ function Get-PlayRecovery($settings, $hw, $engineHash) {
             if (!$gpuRetry -or $age -lt 0 -or $age -gt 86400) { return $plan }
             foreach ($k in $picks.Keys) {
                 if ($prior.Failed.$k -isnot [string] -or $picks[$k] -ne $prior.Failed.$k) { return $plan }
+            }
+            if ($null -ne $prior.RadvOverlay) {
+                if (!$plan.Radv -or $prior.RadvOverlay -isnot [bool] -or !$prior.RadvOverlay) { return $plan }
+                $message = TL 'msg.radvOverlayRetry' 'Play stopped with the Discord overlay on RADV. Try DX12 once? Your saved settings and Discord stay unchanged.'
+                if ((Show-Msg $message 'YesNo' 'Question') -eq 'Yes') {
+                    $copy = @{}
+                    foreach ($k in $settings.Keys) { $copy[$k] = $settings[$k] }
+                    $copy.GraphicsDriver = 'DX12 (Default)'
+                    $plan.Retry = $copy
+                }
+                return $plan
             }
             if ($null -ne $prior.VisePlugin) {
                 if (!$plan.ViseOn -or $prior.VisePlugin -isnot [string] -or
@@ -5751,7 +5763,7 @@ function Get-PlayRecovery($settings, $hw, $engineHash) {
     } catch { Write-Verbose $_; return $plan }
 }
 
-function Save-PlayRecovery($plan, $failed, $hangUtc = $null, $winmm = $null, [switch]$CleanPlay, [string]$VisePlugin) {
+function Save-PlayRecovery($plan, $failed, $hangUtc = $null, $winmm = $null, [switch]$CleanPlay, [string]$VisePlugin, [switch]$RadvOverlay) {
     $path = $plan.Path
     [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($path))
     $tmp = "$path.$([guid]::NewGuid().ToString('N')).tmp"
@@ -5761,6 +5773,7 @@ function Save-PlayRecovery($plan, $failed, $hangUtc = $null, $winmm = $null, [sw
         if ($winmm) { $snapshot.Winmm = $winmm }
         if ($CleanPlay) { $snapshot.CleanPlay = 'breakpoint' }
         if ($VisePlugin) { $snapshot.VisePlugin = $VisePlugin }
+        if ($RadvOverlay) { $snapshot.RadvOverlay = $true }
         $text = $snapshot | ConvertTo-Json -Depth 3 -Compress
         [IO.File]::WriteAllText($tmp,$text)
         if ([IO.File]::Exists($path)) { [IO.File]::Replace($tmp,$path,[NullString]::Value) }
@@ -5785,6 +5798,18 @@ function Complete-PlayRecovery($plan, [string]$text, $code) {
         # consumes the offer before prompting.
         if ($hang -or $text -match '(?im)^[0-9T:.-]+Z +WARN jaxe_gpu::stall: +stall: relay: [^\r\n]*completed before landing graphics (?:[0-9]+, compute )?UINT64_MAX \(removal signal\)') {
             if ($plan.GpuRetry -and $plan.Good) { Save-PlayRecovery $plan $plan.Picks }
+            return
+        }
+        # The Discord and radio reports share three D3D11 frames. Only
+        # offer the native backend for the complete overlay-to-RADV chain.
+        $overlay = '(?im)^jaxe: unhandled exception 0xc0000005 at d3d11\.dll\+0xf94b \(read 0x0: [^\r\n]*\)\r?\n' +
+            '(?: [^\r\n]*\r?\n){0,8} +#0 +d3d11\.dll\+0xf94b\r?\n +#1 +d3d11\.dll\+0xea51\r?\n +#2 +d3d11\.dll\+0xd899\r?\n' +
+            '(?: +#\d+ +d3d11\.dll\+0x[0-9a-f]+\r?\n){0,12} +#\d+ +d3d11\.dll\+0x83226\r?\n' +
+            ' +#\d+ +DiscordHook64\.dll\+0x13c00\r?\n +#\d+ +DiscordHook64\.dll\+0x2064b\r?\n +#\d+ +vulkan_radeon\.dll\+0x1810a4\r?$'
+        if ($plan.Radv -and $text -match $overlay) {
+            if ($plan.GpuRetry) {
+                Save-PlayRecovery $plan $plan.Picks ([DateTimeOffset]::UtcNow.ToUnixTimeSeconds()) -RadvOverlay
+            }
             return
         }
         # The same D3D11 entry appears in overlay crashes. Require the

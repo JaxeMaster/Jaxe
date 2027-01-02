@@ -390,6 +390,7 @@ tooldesc.Repair Pipelines|S\u00fcr\u00fcc\u00fc \u00f6nbelle\u011findeki bozuk d
 msg.repairBusy|\u00d6nce oyunu ve g\u00f6lgelendirici derleyicisini kapat\u0131n.
 msg.repairError|\u00d6nbellek denetlenemedi. Oyun dosyalar\u0131n\u0131 ve \u00f6nbellek klas\u00f6r\u00fcn\u00fc kontrol edin.
 msg.repairDone|{0} i\u015flem hatt\u0131 denetlendi. Yeniden olu\u015fturmak i\u00e7in {1} \u00f6\u011fe ayr\u0131ld\u0131. {2} \u00f6\u011fe atland\u0131.
+msg.radvOverlayRetry|RADV \u00fczerinde Discord katman\u0131 a\u00e7\u0131kken oyun durdu. DX12 bir kez denensin mi? Kay\u0131tl\u0131 ayarlar ve Discord de\u011fi\u015fmeyecek.
 msg.viseRetry|Oyun durdu\u011funda \u00e7a\u011fr\u0131 y\u0131\u011f\u0131n\u0131nda {0} vard\u0131. Bu kez VISE ve eklentileri olmadan ba\u015flat\u0131ls\u0131n m\u0131? Ayarlar korunur. \u0130lerlemeniz bu modlara ba\u011fl\u0131ysa oyunu kaydetmeyin.
 msg.breakRetry|Oyun ayn\u0131 kesme noktas\u0131nda durdu. Bu kez modlar, mod men\u00fcs\u00fc ve kare \u00fcretimi kapal\u0131 ba\u015flat\u0131ls\u0131n m\u0131? Ayarlar korunur. \u0130lerlemeniz modlara ba\u011fl\u0131ysa oyunu kaydetmeyin.
 msg.breakBusy|Modsuz ba\u015flatmadan \u00f6nce mod men\u00fcs\u00fc dosyalar\u0131n\u0131 kullanan programlar\u0131 kapat\u0131n.
