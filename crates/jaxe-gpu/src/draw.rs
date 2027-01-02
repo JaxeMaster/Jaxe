@@ -10363,11 +10363,14 @@ impl State {
         if max == 0 {
             return Ok(());
         }
-        let offset = args.offset(arguments);
+        let Some(offset) = args.offset_in(arguments) else {
+            return dropped("indirect arguments outside shadow");
+        };
         if !valid_indirect_layout(kind, stride, list.kind)
-            || offset % 4 != 0
-            || args.room(arguments) < len
-            || counter.as_ref().is_some_and(|(s, at)| s.offset(*at) % 4 != 0 || s.room(*at) < 4)
+            || !indirect_span(offset, len, args.left(arguments), args.host_shape().0)
+            || counter.as_ref().is_some_and(|(s, at)| {
+                !s.offset_in(*at).is_some_and(|off| indirect_span(off, 4, s.left(*at), s.host_shape().0))
+            })
         {
             return dropped("invalid host indirect layout, range or command list type");
         }
@@ -11069,6 +11072,26 @@ fn group_base(p: &crate::pipeline::host::HostPipeline) -> Option<(u32, u32)> {
         .iter()
         .find(|u| u.root == base)?;
     Some((param, word.index))
+}
+
+// Upload padding may be valid for a shader view, but it does not hold a
+// command record. Check both the logical span and the actual host width.
+fn indirect_span(offset: u64, bytes: u64, logical_left: u64, width: u64) -> bool {
+    offset % 4 == 0
+        && bytes != 0
+        && bytes <= logical_left
+        && offset.checked_add(bytes).is_some_and(|end| end <= width)
+}
+
+#[test]
+fn indirect_records_and_counts_cannot_use_padding_or_cross_host_end() {
+    assert!(indirect_span(4, 12, 12, 16));
+    assert!(indirect_span(12, 4, 4, 16));
+    assert!(!indirect_span(4, 12, 8, 256));
+    assert!(!indirect_span(4, 12, 32, 12));
+    assert!(!indirect_span(12, 4, 3, 256));
+    assert!(!indirect_span(2, 4, 8, 16));
+    assert!(!indirect_span(u64::MAX - 3, 4, 4, u64::MAX));
 }
 
 fn valid_indirect_layout(kind: u32, stride: u32, queue: usize) -> bool {
