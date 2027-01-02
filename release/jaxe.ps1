@@ -5675,9 +5675,24 @@ function Get-PlayRecovery($settings, $hw, $engineHash) {
                 }
                 return $plan
             }
+            # Older recovery records assumed all ASIs belonged to VISE.
+            # The built-in loader can also own this plugin directly.
+            if ($prior.VisePlugin -is [string] -and $prior.VisePlugin -eq 'mgv_voice.asi') {
+                if ((!$plan.ViseOn -and $settings.Mods -eq 'Off') -or
+                    $settings.Extra -match '(?:^|;)\s*JAXE_NO_MODS\s*=') { return $plan }
+                $message = TL 'msg.voiceRetry' 'Play stopped in mgv_voice.asi. Start once without Mods or VISE? Your settings stay saved. Avoid saving if your progress depends on mods.'
+                if ((Show-Msg $message 'YesNo' 'Warning') -eq 'Yes') {
+                    $copy = @{}
+                    foreach ($k in $settings.Keys) { $copy[$k] = $settings[$k] }
+                    $copy.Mods = $copy.ModMenu = $copy.Kerosene = 'Off'
+                    $plan.Retry = $copy
+                    $plan.CleanPlay = $true
+                }
+                return $plan
+            }
             if ($null -ne $prior.VisePlugin) {
                 if (!$plan.ViseOn -or $prior.VisePlugin -isnot [string] -or
-                    $prior.VisePlugin -notin 'Custom Radio','mgv_voice.asi') { return $plan }
+                    $prior.VisePlugin -ne 'Custom Radio') { return $plan }
                 $message = TL 'msg.viseRetry' 'Play stopped with {0} on the stack. Start once without VISE and its plugins? Settings stay saved. Avoid saving if your progress depends on these mods.'
                 if ((Show-Msg ($message -f $prior.VisePlugin) 'YesNo' 'Warning') -eq 'Yes') {
                     $copy = @{}
@@ -5822,7 +5837,7 @@ function Complete-PlayRecovery($plan, [string]$text, $code) {
         $failedPlugin = if ($text -match $radio) { 'Custom Radio' }
                         elseif ($text -match $voice) { 'mgv_voice.asi' }
         if ($failedPlugin) {
-            if ($plan.GpuRetry -and $plan.ViseOn) {
+            if ($plan.GpuRetry -and ($plan.ViseOn -or $failedPlugin -eq 'mgv_voice.asi')) {
                 Save-PlayRecovery $plan $plan.Picks ([DateTimeOffset]::UtcNow.ToUnixTimeSeconds()) -VisePlugin $failedPlugin
             }
             return

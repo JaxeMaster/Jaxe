@@ -125,9 +125,9 @@ pub fn load_mfg() {
 }
 
 /// Loads `.dll` and `.asi` mods from `<jaxe-root>\mods`, `<exe-dir>\mods`, and `%LOCALAPPDATA%\jaxe\mods`.
-pub fn load_mods() {
+pub(crate) fn load_mods() -> Option<PendingMods> {
     if std::env::var("JAXE_NO_MODS").is_ok_and(|v| v.trim() == "1") {
-        return;
+        return None;
     }
     let mut dirs = Vec::new();
     if let Ok(exe) = std::env::current_exe() {
@@ -142,27 +142,42 @@ pub fn load_mods() {
         dirs.push(local.join("jaxe").join("mods"));
     }
 
-    load_mod_dirs(dirs, load_library, |path, status| {
-        let plugin = path.file_name().unwrap_or_default().to_string_lossy();
-        match status {
-            Some(Ok(())) => tracing::info!(
-                %plugin, "ASI left to ViceHook.dll in this folder, plugin initialization unknown"
-            ),
-            Some(Err(error)) => tracing::warn!(
-                %plugin, error, "ASI skipped because ViceHook.dll in this folder failed to load"
-            ),
-            None => tracing::warn!(
-                %plugin, "ASI skipped because ViceHook.dll in this folder was not selected for loading"
-            ),
-        }
-    });
+    load_mod_dirs(dirs, load_library, report_asi_status)
+}
+
+fn report_asi_status(path: &Path, status: Option<Result<(), u32>>) {
+    let plugin = path.file_name().unwrap_or_default().to_string_lossy();
+    match status {
+        Some(Ok(())) => tracing::info!(
+            %plugin, "ASI left to ViceHook.dll in this folder, plugin initialization unknown"
+        ),
+        Some(Err(error)) => tracing::warn!(
+            %plugin, error, "ASI skipped because ViceHook.dll in this folder failed to load"
+        ),
+        None => tracing::warn!(
+            %plugin, "ASI skipped because ViceHook.dll in this folder was not selected for loading"
+        ),
+    }
+}
+
+pub(crate) struct PendingMods {
+    files: Vec<PathBuf>,
+    rules: String,
+    delegated: Vec<PathBuf>,
+    attempts: std::collections::HashMap<PathBuf, Result<(), u32>>,
+}
+
+impl PendingMods {
+    pub(crate) fn after_mapping(mut self) {
+        self.run(true, load_library, report_asi_status);
+    }
 }
 
 fn load_mod_dirs(
     dirs: Vec<PathBuf>,
-    mut load: impl FnMut(&Path) -> Result<(), u32>,
-    mut report_asi: impl FnMut(&Path, Option<Result<(), u32>>),
-) {
+    load: impl FnMut(&Path) -> Result<(), u32>,
+    report_asi: impl FnMut(&Path, Option<Result<(), u32>>),
+) -> Option<PendingMods> {
     let mut delegated = Vec::new();
     let mut seen_names: HashSet<String> = HashSet::new();
     let mut dlls: Vec<PathBuf> = Vec::new();
@@ -211,43 +226,109 @@ fn load_mod_dirs(
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
         Err(e) => {
             tracing::warn!(%e,"mod order unreadable, skipping mods");
-            return;
+            return None;
         }
     };
-    let mut host = None;
-    load_ordered(&dlls, &rules, |dll| {
-        let name = dll
-            .file_stem()
-            .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_default();
-        let result = load(dll);
-        if dll
-            .file_name()
-            .is_some_and(|n| n.eq_ignore_ascii_case("ViceHook.dll"))
-        {
-            host = Some((dll.to_path_buf(), result));
-        }
-        match result {
-            Ok(()) => {
-                tracing::info!(mod_name = %name, path = %dll.display(), "mod loaded");
-                eprintln!("Mod {name} loaded ({}).", dll.display());
-                true
+    let mut batch = PendingMods {
+        files: dlls,
+        rules,
+        delegated,
+        attempts: Default::default(),
+    };
+    batch.run(false, load, report_asi).then_some(batch)
+}
+
+impl PendingMods {
+    // Defer only direct voice loads and their dependents. Replay the same
+    // dependency graph after mapping, reusing earlier successes and failures.
+    fn run(
+        &mut self,
+        mapped: bool,
+        mut load: impl FnMut(&Path) -> Result<(), u32>,
+        mut report_asi: impl FnMut(&Path, Option<Result<(), u32>>),
+    ) -> bool {
+        let cache_results = !mapped && self.files.iter().any(|dll| {
+            dll.file_name().is_some_and(|n| n.eq_ignore_ascii_case("mgv_voice.asi"))
+        });
+        let mut host = None;
+        let mut pending = false;
+        load_ordered(&self.files, &self.rules, |dll| {
+            if !mapped && dll.file_name().is_some_and(|n| n.eq_ignore_ascii_case("mgv_voice.asi")) {
+                pending = true;
+                return false;
             }
-            Err(code) => {
-                tracing::warn!(mod_name = %name, path = %dll.display(), error = code, "mod failed to load");
-                eprintln!("Mod {name} did not load (Windows error {code}): running without it.");
-                false
+            let cached = self.attempts.get(dll).copied();
+            let result = cached.unwrap_or_else(|| load(dll));
+            if !mapped && cache_results {
+                self.attempts.insert(dll.to_owned(), result);
             }
+            let name = dll
+                .file_stem()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            if dll
+                .file_name()
+                .is_some_and(|n| n.eq_ignore_ascii_case("ViceHook.dll"))
+            {
+                host = Some((dll.to_path_buf(), result));
+            }
+            if cached.is_some() {
+                return result.is_ok();
+            }
+            match result {
+                Ok(()) => {
+                    tracing::info!(mod_name = %name, path = %dll.display(), "mod loaded");
+                    eprintln!("Mod {name} loaded ({}).", dll.display());
+                    true
+                }
+                Err(code) => {
+                    tracing::warn!(mod_name = %name, path = %dll.display(), error = code, "mod failed to load");
+                    eprintln!("Mod {name} did not load (Windows error {code}): running without it.");
+                    false
+                }
+            }
+        });
+        if pending {
+            return true;
         }
-    });
-    // The host filename is deduplicated across folders. A host in another
-    // folder tells us nothing about the plugin beside this copy.
-    for plugin in delegated {
-        let status = host
-            .as_ref()
-            .filter(|(path, _)| path.parent() == plugin.parent())
-            .map(|(_, result)| *result);
-        report_asi(&plugin, status);
+        // The host filename is deduplicated across folders. A host in another
+        // folder tells us nothing about the plugin beside this copy.
+        for plugin in &self.delegated {
+            let status = host
+                .as_ref()
+                .filter(|(path, _)| path.parent() == plugin.parent())
+                .map(|(_, result)| *result);
+            report_asi(plugin, status);
+        }
+        false
+    }
+}
+
+#[test]
+fn direct_voice_waits_for_mapping_without_retrying_early_mods() {
+    for success in [true, false] {
+        let mut batch = PendingMods {
+            files: ["MGV_Voice.asi", "consumer.dll", "early.dll", "bad.dll"].map(PathBuf::from).to_vec(),
+            rules: "consumer.dll=on,mgv_voice.asi".into(),
+            delegated: vec![],
+            attempts: Default::default(),
+        };
+        let mut early = Vec::new();
+        assert!(batch.run(false, |p| {
+            early.push(p.to_owned());
+            if p.ends_with("bad.dll") { Err(126) } else { Ok(()) }
+        }, |_, _| {}));
+        assert_eq!(early, ["early.dll", "bad.dll"].map(PathBuf::from));
+        let mut late = Vec::new();
+        assert!(!batch.run(true, |p| {
+            late.push(p.to_owned());
+            if success { Ok(()) } else { Err(126) }
+        }, |_, _| {}));
+        assert_eq!(late[0], PathBuf::from("MGV_Voice.asi"));
+        assert_eq!(late.len(), if success { 2 } else { 1 });
+        if success {
+            assert_eq!(late[1], PathBuf::from("consumer.dll"));
+        }
     }
 }
 
@@ -344,7 +425,7 @@ fn asi_status_tracks_the_local_host_without_retrying_or_double_loading() {
     let run = |result| {
         let mut attempts = Vec::new();
         let mut reports = Vec::new();
-        load_mod_dirs(
+        let _ = load_mod_dirs(
             vec![root.clone(), other.clone()],
             |path| {
                 attempts.push(path.to_owned());

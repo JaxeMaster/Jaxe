@@ -368,6 +368,7 @@ msg.repairBusy|Cierra el juego y el compilador de shaders.
 msg.repairError|No se pudo revisar la cach\u00e9. Comprueba los archivos del juego y la carpeta de cach\u00e9.
 msg.repairDone|Se revisaron {0} pipelines. Se aislaron {1} para reconstruirlos. Se omitieron {2}.
 msg.radvOverlayRetry|Play se detuvo con la superposici\u00f3n de Discord en RADV. \u00bfProbar DX12 una vez? Los ajustes guardados y Discord no cambiar\u00e1n.
+msg.voiceRetry|Play se detuvo en mgv_voice.asi. \u00bfIniciar una vez sin mods ni VISE? Se conservan tus ajustes. No guardes si tu progreso depende de los mods.
 msg.viseRetry|Al cerrarse el juego, {0} estaba en la pila de llamadas. \u00bfIniciar una vez sin VISE ni sus complementos? Se conservan los ajustes. Evita guardar si tu partida depende de estos mods.
 msg.breakRetry|Play se detuvo en un punto de interrupci\u00f3n recurrente. \u00bfIniciar una vez sin mods, men\u00fa de mods ni generaci\u00f3n de fotogramas? Se conservan los ajustes. Evita guardar si tu progreso depende de mods.
 msg.breakBusy|Cierra los programas que usan archivos del men\u00fa de mods antes de iniciar sin mods.

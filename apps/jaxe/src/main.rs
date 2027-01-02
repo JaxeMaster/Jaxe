@@ -484,7 +484,6 @@ fn main() -> Result<()> {
                 }
                 advisor::check();
                 mods::load_mfg();
-                mods::load_mods();
             }
             run::run(
                 &exe,
