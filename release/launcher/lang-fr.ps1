@@ -11,6 +11,7 @@ advice.size|La 4K demande de plus grandes surfaces de rendu. Essayez le 1080p po
 advice.fg|La g\u00e9n\u00e9ration d\u2019images exige des tampons suppl\u00e9mentaires. La d\u00e9sactiver peut lib\u00e9rer de la m\u00e9moire vid\u00e9o.
 advice.cap|Cette limite active la g\u00e9n\u00e9ration d\u2019images. Choisissez 30 pour garder la cadence du jeu sans images ajout\u00e9es.
 advice.taa|La g\u00e9n\u00e9ration d\u2019images a priorit\u00e9 et maintient le TAA actif. Le r\u00e9glage par d\u00e9faut correspond au lancement.
+advice.busy|V\u00e9rifiez la limite d\u2019images par seconde avant de r\u00e9duire le niveau de d\u00e9tail du monde.
 advice.over|Plusieurs relev\u00e9s d\u00e9passent le budget de VRAM. Essayez Auto pour la m\u00e9moire de chargement ou r\u00e9duisez le d\u00e9tail des textures.
 advice.sample|Part maximale de VRAM observ\u00e9e sur le GPU de {0} Go   {1} Mio utilis\u00e9s / {2} Mio de budget
 opt.Focused|Centr\u00e9

@@ -11,6 +11,7 @@ advice.size|4K daha b\u00fcy\u00fck tamponlar gerektirir. Bellek kullan\u0131m\u
 advice.fg|Kare \u00fcretimi ek tamponlar gerektirir. Kapatmak video belle\u011finde yer a\u00e7abilir.
 advice.cap|Bu s\u0131n\u0131r kare \u00fcretimini etkinle\u015ftirir. Ek kareler olmadan oyun h\u0131z\u0131n\u0131 korumak i\u00e7in 30 se\u00e7in.
 advice.taa|Kare \u00fcretimi \u00f6nceliklidir ve TAA a\u00e7\u0131k kal\u0131r. Ba\u015flang\u0131\u00e7ta varsay\u0131lan ayar kullan\u0131l\u0131r.
+advice.busy|D\u00fcnya ayr\u0131nt\u0131s\u0131n\u0131 azaltmadan \u00f6nce kare h\u0131z\u0131 s\u0131n\u0131r\u0131n\u0131 kontrol edin.
 advice.over|Birden fazla \u00f6l\u00e7\u00fcmde VRAM b\u00fct\u00e7esi a\u015f\u0131ld\u0131. Ak\u0131\u015f belle\u011fi i\u00e7in Otomatik ayar\u0131n\u0131 deneyin veya doku ayr\u0131nt\u0131s\u0131n\u0131 azalt\u0131n.
 advice.sample|{0} GB GPU i\u00e7in kaydedilen en y\u00fcksek VRAM oran\u0131   {1} MiB kullan\u0131m / {2} MiB b\u00fct\u00e7e
 opt.Focused|Odakl\u0131
