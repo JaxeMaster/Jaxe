@@ -46,34 +46,65 @@ pub(crate) fn note(op: Op) {
 }
 
 static WORK: [AtomicU32; 3] = [const { AtomicU32::new(0) }; 3];
-pub(crate) struct Worker(usize);
+// One writer per compiler slot. Pack the worker-local job sequence
+// and phase together so a watchdog never needs to take the compiler lock.
+// No shader names or application data are kept in the snapshot.
+static JOBS: [AtomicU64; 32] = [const { AtomicU64::new(0) }; 32];
+
+pub(crate) struct Worker {
+    index: usize,
+    phase: usize,
+    sequence: u64,
+}
+
 impl Worker {
-    pub fn new() -> Self {
+    pub fn new(index: usize) -> Self {
         WORK[0].fetch_add(1, Relaxed);
-        Self(0)
+        Self { index, phase: 0, sequence: 0 }
     }
+
     pub fn set(&mut self, phase: usize) {
-        if self.0 == phase {
+        if self.phase == phase {
             return;
         }
-        WORK[self.0].fetch_sub(1, Relaxed);
-        self.0 = phase;
+        WORK[self.phase].fetch_sub(1, Relaxed);
+        if self.phase == 0 {
+            self.sequence = self.sequence.wrapping_add(1);
+        }
+        self.phase = phase;
+        if let Some(slot) = JOBS.get(self.index) {
+            slot.store((self.sequence << 2) | phase as u64, Relaxed);
+        }
         WORK[phase].fetch_add(1, Relaxed);
     }
 }
 impl Drop for Worker {
     fn drop(&mut self) {
-        WORK[self.0].fetch_sub(1, Relaxed);
+        if let Some(slot) = JOBS.get(self.index) {
+            slot.store(0, Relaxed);
+        }
+        WORK[self.phase].fetch_sub(1, Relaxed);
     }
 }
 pub(crate) fn snapshot() -> String {
+    use std::fmt::Write;
     let op = LAST.load(Relaxed);
     let [waiting, translation, creation] = std::array::from_fn(|i| WORK[i].load(Relaxed));
-    format!(
+    let mut report = format!(
         "last graphics operation {} thread {}. Compiler workers waiting {waiting}, translating {translation}, creating {creation}",
         OPS[(op as u32) as usize],
         op >> 32
-    )
+    );
+    for (index, slot) in JOBS.iter().enumerate() {
+        let job = slot.load(Relaxed);
+        let phase = match job & 3 {
+            1 => "translate",
+            2 => "create",
+            _ => continue,
+        };
+        let _ = write!(report, " worker={index}/{phase}/{}", job >> 2);
+    }
+    report
 }
 
 #[derive(Default)]
@@ -233,11 +264,16 @@ fn recommendations_require_sustained_fsr_frames_and_do_not_rewrite_settings() {
 #[test]
 #[ignore = "isolated process without pipeline workers"]
 fn watchdog_reports_operation_and_worker_transitions() {
-    let mut worker = Worker::new();
+    let mut worker = Worker::new(5);
     note(Op::Draw);
     assert!(snapshot().contains("draw thread"));
     worker.set(1);
     assert!(snapshot().contains("waiting 0, translating 1, creating 0"));
+    assert!(snapshot().contains("worker=5/translate/1"));
+    worker.set(0);
+    assert!(!snapshot().contains("worker=5/"));
+    worker.set(1);
+    assert!(snapshot().contains("worker=5/translate/2"));
     note(Op::Present);
     worker.set(2);
     assert!(snapshot().contains("present thread"));
