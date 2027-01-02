@@ -409,6 +409,25 @@ fn add_common_bytes(spans: &mut Vec<PageSpan>, common: &mut [Vec<u64>]) {
     }
 }
 
+/// Equal byte totals can describe different mappings, e.g. [A,B] and
+/// [B,A]. For the strict trial, a hole, a different first-byte offset or
+/// a mismatched physical page prevents *any* shared host storage.
+fn same_mapping(pages: &[(usize, [usize; 2])], a: usize, b: usize, bytes: usize) -> bool {
+    let offset = a % PAGE;
+    if bytes == 0 || offset != b % PAGE {
+        return false;
+    }
+    let count = bytes.saturating_add(offset).div_ceil(PAGE);
+    let slice = |start: usize| {
+        let first = pages.partition_point(|p| p.0 < start - offset);
+        pages.get(first..first.saturating_add(count))
+    };
+    let (Some(left), Some(right)) = (slice(a), slice(b)) else { return false };
+    left.iter().zip(right).enumerate().all(|(i, (x, y))| {
+        x.0 == a - offset + i * PAGE && y.0 == b - offset + i * PAGE && x.1 == y.1
+    })
+}
+
 /// Each resource may scale differently when allocated on D3D12. Round down
 /// on both sides so that neither exposes more than its shared fraction.
 fn host_overlap(common: u64, guest: u64, host: u64) -> u64 {
@@ -583,6 +602,24 @@ fn lay_out(
                 }
             }
         }
+    }
+    // Opt-in isolation for transient lighting corruption. Tighten the
+    // eligibility matrix before both greedy placement and layout search.
+    if std::env::var("JAXE_ALIAS_EXACT").as_deref() == Ok("1") {
+        let mut excluded = 0usize;
+        for (i, a) in ones.iter().enumerate() {
+            for (j, b) in ones[..i].iter().enumerate() {
+                if shares[i][j] && (a.desc != b.desc || a.size != b.size
+                    || a.console_bytes != b.console_bytes
+                    || !same_mapping(&pages, a.address, b.address, a.console_bytes as usize))
+                {
+                    shares[i][j] = false;
+                    shares[j][i] = false;
+                    excluded += 1;
+                }
+            }
+        }
+        tracing::info!(placement, excluded, "alias pool: exact mappings only");
     }
     let heaps_n = if one_heap { 1 } else { 3 };
     let items: Vec<PlacedItem> = ones
@@ -1296,6 +1333,40 @@ mod split_heap_tests {
     use super::*;
 
     const MIB: u64 = 1 << 20;
+
+    #[test]
+    fn exact_alias_rejects_reordered_and_incomplete_pages_in_both_packers() {
+        let p = PAGE;
+        let pages = [
+            (0, [1, 0]), (p, [2, 0]),
+            (2*p, [2, 0]), (3*p, [1, 0]),
+            (4*p, [1, 0]), (5*p, [2, 0]),
+            (6*p, [1, 0]), (8*p, [2, 0]),
+        ];
+        let bytes = 2 * p;
+        let members = [0, 2*p, 4*p].map(|start| (start, bytes as u64, bytes as u64));
+        let limits = overlap_limits(&pages, &members);
+        // A byte ceiling alone permits the complete reversed overlap.
+        assert_eq!(limits[1][0], bytes as u64);
+        assert!(!same_mapping(&pages, 0, 2*p, bytes));
+        assert!(!same_mapping(&pages, 0, 6*p, bytes));
+        assert!(!same_mapping(&pages, 1, 4*p, p));
+        assert!(same_mapping(&pages, 3, 4*p+3, bytes-3));
+        let items: Vec<_> = members.iter().map(|&(address, _, size)| PlacedItem {
+            address, size, kind: 0, alignment: p as u64,
+        }).collect();
+        let shares: Vec<Vec<bool>> = items.iter().map(|a| items.iter().map(|b| {
+            a.address != b.address && same_mapping(&pages, a.address, b.address, bytes)
+        }).collect()).collect();
+        let policy = Sharing { pages: &shares, limits: Some(&limits) };
+        let cap = 8 * p as u64;
+        let greedy = pack_placed(&items, 1, cap, |i,j,n| policy.allows(i,j,n));
+        let searched = improve_packing(&items, policy, cap, greedy.clone(), SEARCH_LIMIT);
+        for (offset, heap, ..) in [greedy, searched] {
+            assert_eq!((heap[0], offset[0]), (heap[2], offset[2]));
+            assert!(heap[0] != heap[1] || offset[0].abs_diff(offset[1]) >= bytes as u64);
+        }
+    }
 
     #[test]
     fn clipped_guest_pages_limit_both_host_sizes_without_double_counting() {
