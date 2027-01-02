@@ -313,7 +313,16 @@ impl Queries {
 
     /// Begins a segment for the open queries, if there are any.
     fn begin_segment(&mut self, list: &crate::host::HostList) {
-        if self.open.is_empty() {
+        if self.open.is_empty() || self.segment.is_some() {
+            return;
+        }
+        // Occlusion queries are graphics-only. A title query can cross
+        // a list handoff. Keep its logical lifetime, but use the existing
+        // unavailable answer if any segment cannot be counted.
+        if !can_count_occlusion(list.kind, self.used) {
+            for q in &mut self.open {
+                q.lost = true;
+            }
             return;
         }
         let slot = self.used;
@@ -347,6 +356,20 @@ impl Queries {
         };
         self.segment = Some(slot);
     }
+}
+
+fn can_count_occlusion(kind: usize, used: u32) -> bool {
+    kind == crate::allocators::DIRECT && used < u32::MAX
+}
+
+#[test]
+fn occlusion_requires_a_direct_list_and_a_representable_next_slot() {
+    use crate::allocators::{COMPUTE, COPY, DIRECT};
+    assert!(can_count_occlusion(DIRECT, 0));
+    assert!(can_count_occlusion(DIRECT, CHUNK));
+    assert!(!can_count_occlusion(COMPUTE, 0));
+    assert!(!can_count_occlusion(COPY, CHUNK));
+    assert!(!can_count_occlusion(DIRECT, u32::MAX));
 }
 
 /// Query `q`, no longer open on `list`, is answered: the old answer if the
