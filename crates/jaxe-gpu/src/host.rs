@@ -6267,6 +6267,10 @@ impl OwnedBatch {
 #[derive(Default)]
 struct Deferred {
     rt_scratch: Vec<(u64, ID3D12Resource)>,
+    // Position copies can record many ranges on a list. Keep the
+    // references directly, without boxing every one in the reusable
+    // deferred object vector. Give the backing storage back at reset.
+    rt_copy_ranges: Vec<Vec<(usize, std::sync::Arc<crate::rt::Range>)>>,
     /// Destination, source, bytes.
     copies: Vec<Step>,
     /// Indices into `copies` of `Step::GpuWrite` entries so `card_before`
@@ -6352,6 +6356,27 @@ struct Deferred {
     ends_at_write: bool,
 }
 
+#[test]
+fn position_copy_batch_retains_its_original_allocation_until_reset() {
+    use std::sync::Arc;
+    let a = Arc::new(0);
+    let weak = Arc::downgrade(&a);
+    let writes = vec![(3usize, a.clone()), (4usize, a)];
+    let original = writes.as_ptr();
+    let mut held = Vec::new();
+    hold_position_copies(&mut held, writes);
+    assert_eq!(held[0].as_ptr(), original);
+    assert_eq!(weak.strong_count(), 2);
+    drop(held);
+    assert!(weak.upgrade().is_none());
+}
+
+fn hold_position_copies<T>(held: &mut Vec<Vec<(usize, T)>>, writes: Vec<(usize, T)>) {
+    if !writes.is_empty() {
+        held.push(writes);
+    }
+}
+
 impl Deferred {
     fn untouched(&self) -> bool {
         self.copies.is_empty()
@@ -6359,6 +6384,7 @@ impl Deferred {
             && self.kept.is_empty()
             && self.padded_roots.is_empty()
             && self.copies_held.is_empty()
+            && self.rt_copy_ranges.is_empty()
             && self.held_batches.is_empty()
             && self.held.is_empty()
             && self.probes.is_empty()
@@ -6404,6 +6430,7 @@ impl Deferred {
     fn clear(&mut self) {
         let Deferred {
             rt_scratch,
+            rt_copy_ranges,
             copies,
             gpu_writes,
             uploads,
@@ -6450,6 +6477,7 @@ impl Deferred {
         copies_written.reuse();
         held_batches.reuse();
         held.reuse();
+        *rt_copy_ranges = Vec::new();
         probes.reuse();
         lighting_ops.reuse();
         *irradiance_pair = Default::default();
@@ -18186,6 +18214,10 @@ impl HostList {
     /// Transfer the scratch lease back to the pool only when the list is reset.
     pub(crate) fn hold_rt_scratch(&self, bytes: u64, resource: ID3D12Resource) {
         self.deferred().rt_scratch.push((bytes, resource));
+    }
+
+    pub(crate) fn hold_rt_copy_ranges(&self, writes: Vec<(usize, std::sync::Arc<crate::rt::Range>)>) {
+        hold_position_copies(&mut self.deferred().rt_copy_ranges, writes);
     }
 
     /// Notes what this recording left for the reset to empty (`dirty`'s bits): written at the

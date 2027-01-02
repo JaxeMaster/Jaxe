@@ -5366,6 +5366,8 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
     // The copies of the positions, from what the builds read.
     if !writes.is_empty() {
         write_copies(&ready.copies, l, &jobs, &writes);
+        // Keep the ranges in their original batch through all replays.
+        l.hold_rt_copy_ranges(writes);
         if guard {
             // SAFETY: the position dispatches and builds share this list.
             unsafe { l4.ResourceBarrier(&[uav_barrier()]) };
@@ -5971,7 +5973,6 @@ fn write_copies(copies: &Copies, l: &HostList, jobs: &[Job], writes: &[(usize, A
             }
             first += triangles;
         }
-        l.hold(Box::new(range.clone()));
         POS[X_WRITTEN].fetch_add(1, Ordering::Relaxed);
         POS[X_TRIANGLES].fetch_add(u64::from(first), Ordering::Relaxed);
     }
