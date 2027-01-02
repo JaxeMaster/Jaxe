@@ -3,6 +3,7 @@
 // SEH (`__try`/`__except`) does not meet C++ exception handling (`/EHsc`).
 // Ported from a GPL-3.0 fork of this layer.
 #include <stdint.h>
+#include <string.h>
 #include <windows.h>
 
 typedef struct JaxeSehFault {
@@ -61,6 +62,37 @@ int jaxe_seh_call(void (*fn)(void*), void* ctx, JaxeSehFault* fault) {
     (void)filter_seh;
     (void)fault;
     fn(ctx);
+    return 1;
+#endif
+}
+
+// A mapped cache hit can still fail when Windows pages in its contents.
+// Handle only read I/O errors within this view. Do not mask access violations,
+// destination faults, unrelated exceptions or any caller's Rust frames.
+#if defined(_MSC_VER)
+static int cache_read_error(PEXCEPTION_POINTERS ep, const void* src, size_t n, uint32_t* status) {
+    const EXCEPTION_RECORD* r = ep->ExceptionRecord;
+    if (r->ExceptionCode != EXCEPTION_IN_PAGE_ERROR || r->NumberParameters < 3 ||
+        r->ExceptionInformation[0] != 0 ||
+        r->ExceptionInformation[1] - (uintptr_t)src >= n) {
+        return EXCEPTION_CONTINUE_SEARCH;
+    }
+    *status = (uint32_t)r->ExceptionInformation[2];
+    return EXCEPTION_EXECUTE_HANDLER;
+}
+#endif
+
+int jaxe_cache_read(void* dest, const void* src, size_t n, uint32_t* status) {
+#if defined(_MSC_VER)
+    __try {
+        memcpy(dest, src, n);
+        return 1;
+    } __except (cache_read_error(GetExceptionInformation(), src, n, status)) {
+        return 0;
+    }
+#else
+    (void)status;
+    memcpy(dest, src, n);
     return 1;
 #endif
 }

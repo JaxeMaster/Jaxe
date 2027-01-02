@@ -65,11 +65,17 @@ pub fn use_shader_cache(dir: PathBuf) {
                 if !packing_enabled() {
                     return None;
                 }
-                let pack = packed::Pack::open(&dir);
-                if pack.is_none() {
-                    packed::start(&dir);
+                match packed::Pack::try_open(&dir) {
+                    Ok(Some(pack)) => Some(pack),
+                    Ok(None) => {
+                        packed::start(&dir);
+                        None
+                    }
+                    Err(e) => {
+                        tracing::warn!(error = %e, "shader pack unavailable, using loose entries");
+                        None
+                    }
                 }
-                pack
             });
             let _ = CACHE.set(cache);
         }
@@ -442,6 +448,7 @@ fn cached(
         .get()
         .and_then(Option::as_ref)
         .and_then(|p| p.get(key.bytes()))
+        .as_deref()
         .and_then(load)
     {
         HITS.fetch_add(1, Ordering::Relaxed);

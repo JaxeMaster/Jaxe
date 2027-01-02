@@ -20,6 +20,8 @@ The translation key combines the wire-format version with translator source iden
 
 Play and **Compile Shaders** build the first snapshot from the translations they read. It becomes readable on the next launch. Precompilation leaves an existing snapshot in place and saves new or repaired translations as individual files. Jaxe also reads these files if the snapshot is damaged.
 
+On Windows with MSVC, if the system cannot page in part of the mapped shader snapshot, Jaxe tries the loose cache and then normal translation. The log includes the I/O status. Repacking stops on an I/O failure to preserve the existing snapshot. A cache hit now copies the entry before decoding it.
+
 With the game closed, run `jaxe pack-shaders` to rebuild the snapshot from checksummed entries. Only this command scans the full translation cache. Cleanup of a translation cache should include the snapshot.
 
 For a deeper audit, set `JAXE_SHADER_AUDIT=1` for one run of `jaxe precompile`. It retranslates cache hits and compares encoded program bytes and interfaces. A comparison with no hits fails. This diagnostic intentionally adds work.
