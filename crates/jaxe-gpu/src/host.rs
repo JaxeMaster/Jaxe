@@ -1514,11 +1514,37 @@ pub(crate) fn copy_line(frames: f64) {
     );
 }
 
-/// A retired object, dropped on whatever thread finishes the submission.
-struct Retired(#[allow(dead_code)] Box<dyn std::any::Any>);
-// SAFETY: what is retired is D3D12 objects (free-threaded) and the
-// reference-counted wrappers holding them, dropped once.
+/// Own direct COM references in the retirement entry. They are
+/// released on the completing thread, in batch order. Other objects
+/// can still be handed off to the existing release worker.
+enum Retired {
+    Resource(#[allow(dead_code)] ID3D12Resource),
+    Other(#[allow(dead_code)] Box<dyn std::any::Any>),
+}
+
+impl Retired {
+    fn new<T: 'static>(object: T) -> Self {
+        let object: Box<dyn std::any::Any> = Box::new(object);
+        match object.downcast::<ID3D12Resource>() {
+            Ok(resource) => Self::Resource(*resource),
+            Err(other) => Self::Other(other),
+        }
+    }
+
+    fn worker_safe(&self) -> bool {
+        matches!(self, Self::Other(object) if !object.is::<Vec<ID3D12Resource>>())
+    }
+}
+
+// SAFETY: the queue holds free-threaded D3D12 objects and their
+// reference-counted owners, each transferred and dropped exactly once.
 unsafe impl Send for Retired {}
+
+#[test]
+fn resource_batches_stay_on_the_completion_path_and_other_owners_can_move() {
+    assert!(!Retired::new(Vec::<ID3D12Resource>::new()).worker_safe());
+    assert!(Retired::new(vec![1u32]).worker_safe());
+}
 
 /// Milliseconds since the first call.
 pub(crate) fn now_ms() -> u64 {
@@ -2195,11 +2221,15 @@ pub(crate) fn retire_or_return<T: 'static>(object: T) -> Option<T> {
         RETIREMENTS[0].fetch_add(1, Ordering::Relaxed);
         return Some(object);
     }
+    let mut queue = RETIRED.lock().unwrap_or_else(|e| e.into_inner());
+    // Completion may have drained the final submission while this
+    // thread waited for the queue. Never strand an object behind it.
+    if started <= FINISHED.load(Ordering::Acquire) {
+        RETIREMENTS[0].fetch_add(1, Ordering::Relaxed);
+        return Some(object);
+    }
     RETIREMENTS[1].fetch_add(1, Ordering::Relaxed);
-    RETIRED
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .push((started, Retired(Box::new(object))));
+    queue.push((started, Retired::new(object)));
     None
 }
 
@@ -2223,7 +2253,10 @@ fn bury(finished: u64) {
         *retired = keep;
         done
     };
-    if !done.is_empty() && crate::frame_work::enabled() {
+    if !done.is_empty()
+        && crate::frame_work::enabled()
+        && done.iter().all(|(_, item)| item.worker_safe())
+    {
         // Only completed flights enter the FIFO. Full/disconnected queues fall
         // back to release on this thread without waiting for the worker.
         type Batch = Vec<(u64, Retired)>;
