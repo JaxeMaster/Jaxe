@@ -1790,7 +1790,19 @@ function Set-LearnedFsrScale($e, $s, $hw, $res, $uq, $rate, $oldEngine, $Root) {
                     $next = [double]::Parse($Matches[1], [cultureinfo]::InvariantCulture)
                     $base = [double]::Parse($Matches[2], [cultureinfo]::InvariantCulture)
                     if ($next -ge 0.33 -and [math]::Abs($next - $base) -le 0.051) {
-                        $e.JAXE_UPSCALER_SCALE = $next.ToString('0.00',[cultureinfo]::InvariantCulture)
+                        # The previous launch may itself have used advice. Anchor
+                        # the downward limit to the selected preset, so repeated
+                        # recommendations cannot walk Quality down to 0.33.
+                        $minimum = switch ($uq) {
+                            'Ultra Quality'     { 0.72 }
+                            'Quality'           { 0.62 }
+                            'Balanced'          { 0.53 }
+                            'Performance'       { 0.45 }
+                            'Ultra Performance' { 0.33 }
+                            default             { return }
+                        }
+                        $scale = [math]::Max([double]$minimum, $next)
+                        $e.JAXE_UPSCALER_SCALE = $scale.ToString('0.00',[cultureinfo]::InvariantCulture)
                     }
                 }
             } catch { Write-Verbose "Ignoring unreadable FSR advice" }
