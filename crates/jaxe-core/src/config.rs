@@ -247,3 +247,13 @@ fn driving_trials_require_whole_names() {
     let trial = Driving::parse(Some("detail, reads"));
     assert!(trial.detail && trial.reads && !trial.trees);
 }
+
+/// Optional minimum address space reservation for the main title thread
+/// and title-created threads. This is not a request to commit the stack.
+pub fn title_stack_reserve() -> Option<usize> {
+    static FLOOR: std::sync::OnceLock<Option<usize>> = std::sync::OnceLock::new();
+    *FLOOR.get_or_init(|| {
+        let mib = std::env::var("JAXE_TITLE_STACK_MIB").ok()?.trim().parse::<usize>().ok()?;
+        (2..=16).contains(&mib).then(|| mib << 20)
+    })
+}

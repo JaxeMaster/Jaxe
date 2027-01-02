@@ -524,7 +524,7 @@ impl LoadedImage {
         }
         let stack = usize::try_from(self.info.stack_reserve)
             .unwrap_or(usize::MAX)
-            .max(1 << 20);
+            .max(jaxe_core::config::title_stack_reserve().unwrap_or(1 << 20));
         std::thread::Builder::new()
             .name("title-main".into())
             .stack_size(stack)
