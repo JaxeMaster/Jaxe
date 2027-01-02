@@ -109,14 +109,14 @@ impl MappedRegion {
 /// `VirtualProtect`/`VirtualAlloc` calls and stalls the update thread).
 /// Invalidated whenever the title's weather table or atmosphere manager root
 /// pointer changes or becomes null.
-struct MappedCache {
+pub(crate) struct MappedCache {
     entries: [MappedRegion; 16],
     len: usize,
     next: usize,
 }
 
 impl MappedCache {
-    const fn new() -> Self {
+    pub(crate) const fn new() -> Self {
         Self {
             entries: [MappedRegion::EMPTY; 16],
             len: 0,
@@ -145,7 +145,7 @@ impl MappedCache {
         }
     }
 
-    fn check(&mut self, addr: usize, len: usize, write: bool) -> bool {
+    pub(crate) fn check(&mut self, addr: usize, len: usize, write: bool) -> bool {
         let Some(end) = addr.checked_add(len) else {
             return false;
         };
