@@ -118,22 +118,67 @@ pub(crate) fn state(layout: u32, flags: u32) -> D3D12_RESOURCE_STATES {
     D3D12_RESOURCE_STATES(crate::host::legal_for(flags, bits) as i32)
 }
 
-fn subresources(sub: [u32; 6], [mips, slices, planes]: [u32; 3]) -> Vec<u32> {
+fn for_subresources(
+    sub: [u32; 6],
+    [mips, slices, planes]: [u32; 3],
+    mut emit: impl FnMut(u32),
+) {
     if sub[1] == 0 {
         if sub[0] == u32::MAX || sub[0] < mips.saturating_mul(slices).saturating_mul(planes) {
-            return vec![sub[0]];
+            emit(sub[0]);
         }
-        return Vec::new();
+        return;
     }
-    let mut indices = Vec::new();
     for plane in sub[4]..sub[4].saturating_add(sub[5]).min(planes) {
         for slice in sub[2]..sub[2].saturating_add(sub[3]).min(slices) {
             for mip in sub[0]..sub[0].saturating_add(sub[1]).min(mips) {
-                indices.push(mip + slice * mips + plane * mips * slices);
+                emit(mip + slice * mips + plane * mips * slices);
             }
         }
     }
-    indices
+}
+
+#[cfg(test)]
+fn subresources(sub: [u32; 6], shape: [u32; 3]) -> Vec<u32> {
+    let mut result = Vec::new();
+    for_subresources(sub, shape, |index| result.push(index));
+    result
+}
+
+// Plane zero exists for every texture. Only ask the driver for the
+// plane count when it can affect the range or flat-index validation.
+fn texture_shape(sub: [u32; 6], desc: &D3D12_RESOURCE_DESC, full: impl FnOnce() -> [u32; 3]) -> [u32; 3] {
+    let mips = u32::from(desc.MipLevels).max(1);
+    let slices = if desc.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE3D {
+        1
+    } else {
+        u32::from(desc.DepthOrArraySize).max(1)
+    };
+    let first = if sub[1] == 0 {
+        sub[0] == u32::MAX || sub[0] < mips * slices
+    } else {
+        sub[4] == 0 && sub[5] <= 1
+    };
+    if first { [mips, slices, 1] } else { full() }
+}
+
+#[test]
+fn first_plane_needs_no_driver_query_and_other_planes_keep_their_indices() {
+    let mut desc = D3D12_RESOURCE_DESC {
+        Dimension: D3D12_RESOURCE_DIMENSION_TEXTURE2D,
+        MipLevels: 4,
+        DepthOrArraySize: 3,
+        ..Default::default()
+    };
+    let first = [1, 2, 1, 2, 0, 1];
+    let shape = texture_shape(first, &desc, || panic!("unexpected plane query"));
+    assert_eq!(subresources(first, shape), [5, 6, 9, 10]);
+    let second = [1, 2, 1, 2, 1, 1];
+    let shape = texture_shape(second, &desc, || [4, 3, 2]);
+    assert_eq!(subresources(second, shape), [17, 18, 21, 22]);
+    desc.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE3D;
+    assert_eq!(texture_shape(first, &desc, || unreachable!()), [4, 1, 1]);
+    assert_eq!(texture_shape([4, 0, 0, 0, 0, 0], &desc, || [4, 1, 2]), [4, 1, 2]);
 }
 
 pub(crate) fn uav() -> D3D12_RESOURCE_BARRIER {
@@ -182,10 +227,21 @@ fn transition(
 }
 
 pub(super) fn record(list: &ID3D12GraphicsCommandList, globals: &[Global], textures: &[Texture]) {
-    if !globals.is_empty() {
-        unsafe {
-            list.ResourceBarrier(&[uav()]);
+    // The textures stay live for the call. Preserve barrier order,
+    // including aliasing and UAV barriers, across fixed-size batches.
+    let mut batch: [D3D12_RESOURCE_BARRIER; 32] = std::array::from_fn(|_| Default::default());
+    let mut used = 0;
+    let mut emit = |barrier| {
+        batch[used] = barrier;
+        used += 1;
+        if used == batch.len() {
+            // SAFETY: every entry is initialized and the list is recording.
+            unsafe { list.ResourceBarrier(&batch) };
+            used = 0;
         }
+    };
+    if !globals.is_empty() {
+        emit(uav());
     }
     for t in textures {
         let Some(resource) = (unsafe { ID3D12Resource::from_raw_borrowed(&t.resource) }) else {
@@ -195,30 +251,18 @@ pub(super) fn record(list: &ID3D12GraphicsCommandList, globals: &[Global], textu
         let from = state(t.layout[0], desc.Flags.0 as u32);
         let to = state(t.layout[1], desc.Flags.0 as u32);
         if t.layout[0] == LAYOUT_UNDEFINED || t.flags & 1 != 0 {
-            unsafe {
-                list.ResourceBarrier(&[alias(resource)]);
-            }
+            emit(alias(resource));
         }
         if from != to {
-            let indices = if t.sub[0] == u32::MAX && t.sub[1] == 0 {
-                vec![u32::MAX]
-            } else {
-                subresources(t.sub, crate::resource::shape_of(resource, &desc))
-            };
-            let barriers: Vec<_> = indices
-                .into_iter()
-                .map(|sub| transition(resource, from, to, sub))
-                .collect();
-            if !barriers.is_empty() {
-                unsafe {
-                    list.ResourceBarrier(&barriers);
-                }
-            }
+            let shape = texture_shape(t.sub, &desc, || crate::resource::shape_of(resource, &desc));
+            for_subresources(t.sub, shape, |sub| emit(transition(resource, from, to, sub)));
         } else if from == D3D12_RESOURCE_STATE_UNORDERED_ACCESS {
-            unsafe {
-                list.ResourceBarrier(&[uav()]);
-            }
+            emit(uav());
         }
+    }
+    if used != 0 {
+        // SAFETY: only submit the populated prefix on this open list.
+        unsafe { list.ResourceBarrier(&batch[..used]) };
     }
 }
 
