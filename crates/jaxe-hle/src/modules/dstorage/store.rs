@@ -37,7 +37,7 @@ use std::sync::atomic::{
     AtomicBool, AtomicU8, AtomicU64,
     Ordering::{Acquire, Relaxed, Release},
 };
-use std::sync::{Condvar, LazyLock, Mutex, OnceLock, RwLock};
+use std::sync::{Arc, Condvar, LazyLock, Mutex, OnceLock, RwLock};
 
 use super::{BCPACK, MEMORY_SOURCE, Request, ZLIB};
 
@@ -147,6 +147,54 @@ impl Budget {
     }
 }
 
+/// Keep recently verified records for repeated streaming bursts. The on-disk
+/// index is still authoritative. Each shard bounds both memory and lookup work.
+const RECENT_BYTES: usize = (64 << 20) / INDEX_SHARDS;
+const RECENT_COUNT: usize = 64;
+
+struct RecentRecord {
+    key: Key,
+    loc: Loc,
+    record: Arc<Vec<u8>>,
+}
+
+#[derive(Default)]
+struct Recent {
+    records: VecDeque<RecentRecord>,
+    used: usize,
+}
+
+impl Recent {
+    fn find(&self, wanted: &Wanted<'_>, loc: Loc) -> Option<Stored> {
+        let start = RECORD_HEAD + loc.path_len as usize;
+        let hit = self.records.iter().rev().find(|r| {
+            r.loc == loc
+                && r.key == wanted.key
+                && &r.record[RECORD_HEAD..start] == wanted.file.path.as_bytes()
+        })?;
+        Some(Stored {
+            record: Vec::new(),
+            shared: Some(hit.record.clone()),
+            start,
+            end: hit.record.len(),
+        })
+    }
+
+    fn insert(&mut self, key: Key, loc: Loc, record: Arc<Vec<u8>>) {
+        if record.capacity() > RECENT_BYTES
+            || self.records.iter().any(|r| r.loc == loc && r.key == key)
+        {
+            return;
+        }
+        while self.used + record.capacity() > RECENT_BYTES || self.records.len() >= RECENT_COUNT {
+            let Some(old) = self.records.pop_front() else { return };
+            self.used -= old.record.capacity();
+        }
+        self.used += record.capacity();
+        self.records.push_back(RecentRecord { key, loc, record });
+    }
+}
+
 struct Store {
     data: PathBuf,
     bcpack: Budget,
@@ -154,6 +202,7 @@ struct Store {
     free_floor: u64,
     /// By the exact 48-byte request key: where the entry's data record is.
     index: [RwLock<IndexMap>; INDEX_SHARDS],
+    recent: Option<Box<[Mutex<Recent>; INDEX_SHARDS]>>,
     queue: Mutex<VecDeque<Entry>>,
     wake: Condvar,
 }
@@ -172,6 +221,8 @@ impl Store {
             },
             free_floor: 4 << 30,
             index: std::array::from_fn(|_| RwLock::new(IndexMap::default())),
+            recent: (std::env::var("JAXE_DSTORAGE_RECENT").as_deref() == Ok("1") && !check())
+                .then(|| Box::new(std::array::from_fn(|_| Mutex::new(Recent::default())))),
             queue: Mutex::new(VecDeque::new()),
             wake: Condvar::new(),
         }
@@ -201,6 +252,11 @@ pub(super) fn reclaim() {
     READER.with(|r| r.borrow_mut().scratch = Vec::new());
     if let Some(store) = STORE.get() {
         store.discard_pending();
+        if let Some(recent) = &store.recent {
+            for shard in recent.iter() {
+                *shard.lock().unwrap_or_else(|e| e.into_inner()) = Recent::default();
+            }
+        }
     }
 }
 
@@ -799,13 +855,15 @@ thread_local! {
 /// drop, and the slice of decoded bytes inside it.
 pub(crate) struct Stored {
     record: Vec<u8>,
+    shared: Option<Arc<Vec<u8>>>,
     start: usize,
     end: usize,
 }
 
 impl Stored {
     pub(crate) fn bytes(&self) -> &[u8] {
-        &self.record[self.start..self.end]
+        let record = self.shared.as_deref().unwrap_or(&self.record);
+        &record[self.start..self.end]
     }
 }
 
@@ -892,7 +950,7 @@ impl Wanted<'_> {
             MISSES.fetch_add(1, Relaxed);
             return None;
         };
-        match self.read(store, loc) {
+        match self.read_recent(store, loc) {
             Ok(stored) => {
                 HITS.fetch_add(1, Relaxed);
                 HIT_BYTES.fetch_add(u64::from(loc.len), Relaxed);
@@ -915,6 +973,34 @@ impl Wanted<'_> {
                 None
             }
         }
+    }
+
+    fn read_recent(&self, store: &Store, loc: Loc) -> Result<Stored, Unread> {
+        let Some(shards) = &store.recent else {
+            return self.read(store, loc);
+        };
+        let need = loc.record_len() as usize;
+        if !(16 * 1024..=RECENT_BYTES).contains(&need) {
+            return self.read(store, loc);
+        }
+        let shard = &shards[self.key.shard()];
+        if let Ok(recent) = shard.try_lock()
+            && let Some(hit) = recent.find(self, loc)
+        {
+            return Ok(hit);
+        }
+        // Keep disk I/O, CRC and allocation outside the lock. Preserve the
+        // reusable reader buffer and fall back to it under memory pressure.
+        let stored = self.read(store, loc)?;
+        let mut copy = Vec::new();
+        if copy.try_reserve_exact(need).is_ok() {
+            copy.extend_from_slice(&stored.record[..need]);
+            let record = Arc::new(copy);
+            if let Ok(mut recent) = shard.try_lock() {
+                recent.insert(self.key, loc, record);
+            }
+        }
+        Ok(stored)
     }
 
     /// Reads and checks the record at `loc`, through this thread's own
@@ -951,6 +1037,7 @@ impl Wanted<'_> {
         if ok {
             Ok(Stored {
                 record,
+                shared: None,
                 start,
                 end: need,
             })
@@ -1385,6 +1472,28 @@ mod tests {
             w_large.get_from(&reloaded).expect("reloaded large").bytes(),
             large.as_slice()
         );
+    }
+
+    #[test]
+    fn recent_records_require_exact_path_and_location_and_survive_eviction_in_use() {
+        let file = fake_file("a");
+        let other = fake_file("b");
+        let key = Key([0; KEY]);
+        let loc = Loc { offset: 1, path_len: 1, len: 1, crc: 7 };
+        let wanted = Wanted { key, file: &file };
+        let mut recent = Recent::default();
+        let mut bytes = vec![0; RECORD_HEAD];
+        bytes.extend_from_slice(b"ax");
+        let record = Arc::new(bytes);
+        recent.insert(key, loc, record.clone());
+        let hit = recent.find(&wanted, loc).unwrap();
+        assert!(recent.find(&Wanted { key, file: &other }, loc).is_none());
+        assert!(recent.find(&wanted, Loc { crc: 8, ..loc }).is_none());
+        for i in 0..RECENT_COUNT {
+            recent.insert(key, Loc { offset: i as u64 + 2, ..loc }, record.clone());
+        }
+        assert!(recent.find(&wanted, loc).is_none());
+        assert_eq!(hit.bytes(), b"x");
     }
 
     #[test]
