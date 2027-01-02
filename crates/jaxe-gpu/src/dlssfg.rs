@@ -946,7 +946,9 @@ pub(crate) fn submitted(lists: &[This]) {
             while submitted.len() >= 3 {
                 if let Some(dropped) = submitted.pop_front() {
                     DROPPED.fetch_add(1, Relaxed);
-                    if dropped.reset
+                    // A missing frame breaks the motion-vector chain even if
+                    // the discarded input itself was not a camera cut.
+                    if (dropped.reset || (crate::xefg::active() && crate::xefg::continuity_guard()))
                         && let Some(front) = submitted.front_mut()
                     {
                         front.reset = true;
