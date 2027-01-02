@@ -382,6 +382,8 @@ tooldesc.Repair Pipelines|Isoliert nur defekte Dateien im Treibercache. \u00dcbe
 msg.repairBusy|Bitte zuerst Spiel und Shader-Compiler schlie\u00dfen.
 msg.repairError|Pr\u00fcfung fehlgeschlagen. Spieldateien und Cache-Ordner pr\u00fcfen.
 msg.repairDone|{0} Pipelines gepr\u00fcft. {1} Eintr\u00e4ge zum Neuaufbau isoliert. {2} \u00fcbersprungen.
+msg.breakRetry|Play hat an einem wiederholten Haltepunkt angehalten. Einmal ohne Mods, Mod-Men\u00fc und Frame-Generierung starten? Die Einstellungen bleiben erhalten. Nicht speichern, wenn der Spielstand Mods ben\u00f6tigt.
+msg.breakBusy|Schlie\u00dfe Programme, die Dateien des Mod-Men\u00fcs verwenden, bevor du ohne Mods startest.
 msg.winmmRetry|Play wurde mit winmm.dll im Aufrufstapel beendet. Einmal Standard-FSR ohne den verwalteten Proxy und ohne Frame-Generierung versuchen? Gespeicherte Einstellungen bleiben erhalten.
 msg.gpuRetry|Die GPU reagierte nicht mehr. Einmal mit 30 FPS ohne Frame-Generierung und Fahrtests starten? Gespeicherte Einstellungen bleiben erhalten.
 msg.playRecovery|Der letzte Start ist fehlgeschlagen. Nur diesmal die letzten funktionierenden Grafikeinstellungen verwenden? Die gespeicherten Einstellungen bleiben erhalten.

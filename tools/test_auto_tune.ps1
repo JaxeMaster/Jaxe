@@ -688,6 +688,20 @@ try {
         [IO.File]::WriteAllText("$Bin\winmm.dll",'manual')
         if ((Get-PlayRecovery $s $hw $hash).Retry) { throw 'Replacement DLL triggered proxy recovery' }
     }
+    $image = 'jaxe-image-0123456789abcdef.dll'
+    $bp = @("jaxe: unhandled exception 0x80000003 at $image+0x55aa57a",
+        "  #0  $image+0x55aa57a","  #1  $image+0x69dfa","  #2  $image+0x4fac3d7") -join [Environment]::NewLine
+    foreach ($other in $bp.Replace('unhandled','first chance'),$bp.Replace('0x69dfa','0x69dfb')) {
+        Complete-PlayRecovery $plan $other 1
+        if ((Get-PlayRecovery $s $hw $hash).Retry) { throw 'Unrelated break triggered clean Play' }
+    }
+    Complete-PlayRecovery $plan $bp 1
+    $clean = Start-Game $s $hw
+    if (!$clean.JaxeRecovery.CleanPlay -or $clean.JaxeRecovery.Retry.ModMenu -ne 'Off' -or
+        $env:JAXE_NO_MODS -ne '1' -or $env:JAXE_FRAME_GENERATION -or $env:JAXE_XESS_FG -or
+        $s.FrameGen -ne 'FSR 2x') { throw 'Breakpoint retry failed to isolate the session' }
+    Complete-PlayRecovery $clean.JaxeRecovery $bp 1
+    if ((Get-PlayRecovery $s $hw $hash).Retry) { throw 'Breakpoint retry loop' }
     $relay = '2026-12-19T15:00:10.000Z ERROR jaxe_gpu::host: relay: GetDeviceRemovedReason returned 0x887A0006 at submission 84'
     Complete-PlayRecovery $plan $relay 1
     if (!(Get-PlayRecovery $s $hw $hash).Retry) { throw 'Relay hang did not offer recovery' }

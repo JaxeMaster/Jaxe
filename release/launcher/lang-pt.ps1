@@ -367,6 +367,8 @@ tooldesc.Repair Pipelines|Isola s\u00f3 arquivos danificados do cache do driver.
 msg.repairBusy|Feche o jogo e o compilador de shaders.
 msg.repairError|N\u00e3o foi poss\u00edvel verificar o cache. Confira os arquivos do jogo e a pasta do cache.
 msg.repairDone|{0} pipelines verificados. {1} itens isolados para reconstru\u00e7\u00e3o. {2} ignorados.
+msg.breakRetry|O jogo parou em um ponto de interrup\u00e7\u00e3o recorrente. Tentar uma vez sem mods, menu de mods e gera\u00e7\u00e3o de quadros? Os ajustes ser\u00e3o mantidos. Evite salvar se o progresso depender de mods.
+msg.breakBusy|Feche os programas que usam os arquivos do menu de mods antes de iniciar sem mods.
 msg.winmmRetry|O jogo parou com winmm.dll na pilha. Tentar uma vez o FSR padr\u00e3o sem o proxy gerenciado e sem gera\u00e7\u00e3o de quadros? As configura\u00e7\u00f5es salvas ser\u00e3o mantidas.
 msg.gpuRetry|A GPU travou. Tentar uma vez a 30 FPS sem gera\u00e7\u00e3o de quadros nem testes de dire\u00e7\u00e3o? As configura\u00e7\u00f5es salvas ser\u00e3o mantidas.
 msg.playRecovery|A \u00faltima inicializa\u00e7\u00e3o falhou. Usar as \u00faltimas configura\u00e7\u00f5es gr\u00e1ficas funcionais s\u00f3 desta vez? As configura\u00e7\u00f5es salvas ser\u00e3o mantidas.
