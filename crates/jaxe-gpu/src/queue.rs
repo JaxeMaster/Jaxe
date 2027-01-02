@@ -165,10 +165,37 @@ fn flush_pending_why(this: This, why: FlushWhy) {
     if !merge_on() || this.is_null() {
         return;
     }
-    let pending = lock(&queue(this).pending).take();
-    let Some(p) = pending else { return };
-    lock(&PENDING_QUEUES).retain(|&q| q != this as usize);
-    flush_taken(p, why);
+    if let Some(p) = take_pending(&queue(this).pending, &PENDING_QUEUES, this as usize) {
+        flush_taken(p, why);
+    }
+}
+
+// submit_cut publishes a batch under pending, then the registry. Use that
+// same order here, and keep the slot locked until its old listing is gone.
+// Otherwise a replacement can inherit the old listing and then lose it.
+fn take_pending<T>(
+    slot: &std::sync::Mutex<Option<T>>,
+    registry: &std::sync::Mutex<Vec<usize>>,
+    address: usize,
+) -> Option<T> {
+    let mut slot = lock(slot);
+    let batch = slot.take()?;
+    lock(registry).retain(|&q| q != address);
+    Some(batch)
+}
+
+#[test]
+fn pending_flush_unlists_only_the_taken_batch() {
+    use std::sync::Mutex;
+    let slot = Mutex::new(Some(10));
+    let registry = Mutex::new(vec![1, 2]);
+    assert_eq!(take_pending(&slot, &registry, 1), Some(10));
+    assert_eq!(*lock(&registry), vec![2]);
+    assert_eq!(take_pending(&slot, &registry, 1), None);
+    *lock(&slot) = Some(20);
+    lock(&registry).push(1);
+    assert_eq!(take_pending(&slot, &registry, 1), Some(20));
+    assert_eq!(*lock(&registry), vec![2]);
 }
 
 /// Runs a pending submission already taken off its queue.
@@ -210,12 +237,12 @@ fn flush_all_pending() {
         // freed since the clone (release() unlists it under RELEASING) is skipped, never touched.
         let p = {
             let _one = releasing(Releaser::Present);
-            let mut pq = lock(&PENDING_QUEUES);
-            if !pq.contains(&q) {
+            // RELEASING keeps a listed queue alive through take_pending.
+            // Drop the registry guard before waiting for its pending slot.
+            if !lock(&PENDING_QUEUES).contains(&q) {
                 continue;
             }
-            pq.retain(|&x| x != q);
-            lock(&queue(q as This).pending).take()
+            take_pending(&queue(q as This).pending, &PENDING_QUEUES, q)
         };
         if let Some(p) = p {
             flush_taken(p, FlushWhy::Present);
