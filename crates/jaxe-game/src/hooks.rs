@@ -474,7 +474,8 @@ pub struct EntryTypes {
     /// Where the getter returns to in the readers that take the title's own
     /// "no type", 0xFF: the listing of a pack's entries goes on to the next
     /// one, four searches by name compare it with the type asked for, and
-    /// the search by text has a case for it.
+    /// the search by text has a case for it. The optional record reader
+    /// only selects a handler for 0x46 or 0x66.
     pub readers: &'static [usize],
     /// Where it returns to in the function that registers an entry by its
     /// type and makes "no handle" of "no type".
@@ -2344,6 +2345,7 @@ const HOOKS: &[Hooks] = &[Hooks {
         lookup: 0x28C_D220,
         readers: &[
             0x258_FC01, 0x56_ECF2, 0x56_ED49, 0x56_F212, 0x56_F234, 0x28C_D645,
+            0x3E5_BACB,
         ],
         registers: 0x258_E252,
         walks: &[0x1DE_F358, 0x1DE_F3D3],
