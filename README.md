@@ -672,7 +672,7 @@ The launcher defaults **Indirect mesh dispatch guard** to **Profile**. On RX 790
 
 ### Testing a missing red dot on AMD
 
-The current engine automatically tries the known red-dot sights on Windows when the active GPU is an AMD RX 6000, 7000 or 9000 running Wave64. Leave wave width and AMD crash protection on **Auto**. The older **RX 6000 build** does not include this change.
+The current engine automatically tries the known red-dot sights on Windows with both DX12 and experimental RADV when the active GPU is an AMD RX 6000, 7000 or 9000 running Wave64. Leave wave width and AMD crash protection on **Auto**. The older **RX 6000 build** does not include this change.
 
 If the dot is missing, choose **Newest**, reset both reticle overrides in **Fixes**, remove any custom `JAXE_AMD_LEAVE_OUT` list and restart. The legacy native fix disables automatic sights. In the log, check `RET-B: reticle relay selection` for `mode=Extended`. While aiming, look for `RET-B: bounded alternative reticle draw` with `recorded=true` for both Color and Mask on the same mesh.
 

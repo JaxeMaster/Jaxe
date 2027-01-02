@@ -3416,7 +3416,9 @@ fn ret_b_selected(key: &str) -> Option<usize> {
             requested,
             host.adapter_ids(),
             &host.adapter_name(),
-            jaxe_shader::emit::on_vkd3d(),
+            // Windows RADV also uses vkd3d. Its native mesh omission
+            // still needs a replacement, just as on the Windows driver.
+            crate::host::on_wine(),
             jaxe_shader::emit::host_uses_wave32(),
             jaxe_shader::emit::rdna1(),
         );
@@ -3678,6 +3680,18 @@ mod tests {
         check_reticle_device(true);
     }
 
+    #[test]
+    #[ignore = "isolated Windows RADV Wave64 host with copied lists in JAXE_TEST_RETICLE_CACHE"]
+    fn windows_radv_auto_builds_reticle_pairs_without_dispatching_native_meshes() {
+        assert!(std::env::var_os("JAXE_ASTRA_RETICLE_RELAY").is_none());
+        assert!(std::env::var_os("LARP_ASTRA_RETICLE_RELAY").is_none());
+        check_reticle_device(false);
+        let h = crate::host::host().expect("D3D12 host");
+        assert!(h.is_amd() && !crate::host::on_wine() && jaxe_shader::emit::on_vkd3d());
+        assert!(!jaxe_shader::emit::host_uses_wave32());
+        assert!(h.is_rdna4() || ret_b_older_rx(&h.adapter_name()));
+    }
+
     fn check_reticle_device(rdna1: bool) {
         use super::super::created;
         let dir = std::path::PathBuf::from(
@@ -3702,7 +3716,7 @@ mod tests {
             "" | "auto" | "0" | "1" | "extended" | "standard"
         ));
         let enabled =
-            relay != "0" && !jaxe_shader::emit::host_uses_wave32() && !jaxe_shader::emit::on_vkd3d();
+            relay != "0" && !jaxe_shader::emit::host_uses_wave32() && !crate::host::on_wine();
         let extended = enabled
             && relay != "standard"
             && (rdna1 || h.is_rdna4() || ret_b_older_rx(&h.adapter_name()));
