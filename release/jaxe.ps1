@@ -6074,6 +6074,23 @@ function Start-Game($s, $hw, [string]$TuneInput, [switch]$Review, [switch]$Repla
     # this launch. Otherwise Set-StreamPolicy sees stale values as overrides.
     Get-ChildItem env: | Where-Object Name -match '^JAXE_' | ForEach-Object { Remove-Item "env:$($_.Name)" -ErrorAction SilentlyContinue }
     $l = Get-Launch $hw $s -ForGame:(!$TuneInput -and !$s.Contains('_Bench')) -Menus @{ Vise = $viseDeployed; Kerosene = $keroInstalled }
+    # The separate RX 6000 executable predates the Series S fallback in #375.
+    # Auto can use its shader pack with the current executable, which is safe here.
+    if ($ExeRx6000 -and $Exe -eq $ExeRx6000 -and $l.Cmd[1] -eq 'series-s' -and
+        "$($l.Env.JAXE_UPSCALER)".Trim() -eq 'off' -and $l.Env.JAXE_ULTRAWIDE -eq 'off') {
+        $size = $l.Game.resolution
+        # The display reads a valid Advanced switch before the settings file.
+        $width = $height = [uint32]0
+        if ("$($l.Env.JAXE_RESOLUTION)" -match '^\s*(\+?[0-9]+)\s*x\s*(\+?[0-9]+)\s*$' -and
+            [uint32]::TryParse($Matches[1], [ref]$width) -and [uint32]::TryParse($Matches[2], [ref]$height) -and
+            $width -ge 320 -and $height -ge 200) { $size = "${width}x$height" }
+        if ($size -in '1664x936','2560x1440') {
+            $message = 'The RX 6000 engine can crash at this resolution on Series S with Jaxe upscaling off. Select 1080p or switch to the newest engine.'
+            if ($NoGui) { throw $message }
+            Show-Msg (TL 'msg.rx6000SeriesS' $message) 'OK' 'Warning' | Out-Null
+            return
+        }
+    }
     # Detached camera validation reads the viewport at the Jaxe upscaler dispatch.
     if ("$($l.Env.JAXE_DRIVE_BENCH)".Trim() -eq '1' -and "$($l.Env.JAXE_DRIVE_CAMERA)".Trim() -ne '0' -and
         "$($l.Env.JAXE_UPSCALER)".Trim() -eq 'off') {

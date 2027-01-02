@@ -600,6 +600,7 @@ msg.launchInfoCopied|Startinfos in die Zwischenablage kopiert!
 msg.image32|Jaxe erfordert ein unterst\u00fctztes 64-Bit-Spielabbild. Pr\u00fcfe den gew\u00e4hlten Spielordner. Die Datei ist eine 32-Bit-Datei.
 msg.cacheFull|Das Cache-Laufwerk ist voll (Windows-Fehler 112). Schaffe auf dem Laufwerk mit dem Jaxe-Cache Platz und versuche es erneut.
 msg.cacheDenied|Jaxe kann den Ordner {0} im Cache nicht anlegen (Windows-Fehler 5, Zugriff verweigert). Pr\u00fcfe die Schreibrechte f\u00fcr den Cache-Ordner oder w\u00e4hle mit {1} einen anderen und versuche es erneut.
+msg.rx6000SeriesS|Die RX 6000-Engine kann bei dieser Aufl\u00f6sung auf Series S ohne Jaxe-Upscaling abst\u00fcrzen. W\u00e4hle 1080p oder wechsle zur neuesten Engine.
 msg.rx6000Package|Das RX 6000-Paket ist unvollst\u00e4ndig. Jaxe nutzt die neueste Engine mit Standard-Shadern. Pr\u00fcfe die Verbindung und den freien Speicherplatz. Beim n\u00e4chsten Start des Spiels wird der Download erneut versucht.
 lbl.Kerosene|Kerosene-Men\xfc
 help.Kerosene|Erfordert Mods. Die Jaxe-Version \xf6ffnet das Men\xfc mit F12. Danach kannst du mit dem Controller navigieren. Andere Versionen k\xf6nnen andere Tasten verwenden.

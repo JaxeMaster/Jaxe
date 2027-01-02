@@ -1225,6 +1225,7 @@ pkg.sdkFailed|DirectX 12 Agility SDK {0} indirilemedi veya y\u00fcklenemedi. Ba\
 msg.image32|Jaxe desteklenen bir 64 bit oyun g\u00f6r\u00fcnt\u00fcs\u00fc gerektirir. Se\u00e7ilen oyun klas\u00f6r\u00fcn\u00fc kontrol edin. Dosya 32 bit.
 msg.cacheFull|\u00d6nbellek diski dolu (Windows hatas\u0131 112). Jaxe \u00f6nbelle\u011finin bulundu\u011fu diskte yer a\u00e7\u0131p tekrar deneyin.
 msg.cacheDenied|Jaxe \u00f6nbellekte {0} klas\u00f6r\u00fcn\u00fc olu\u015fturam\u0131yor (Windows hatas\u0131 5, eri\u015fim engellendi). \u00d6nbellek klas\u00f6r\u00fcne yazma iznini denetleyin veya {1} ile ba\u015fka bir klas\u00f6r se\u00e7ip tekrar deneyin.
+msg.rx6000SeriesS|Series S ile Jaxe y\u00fckseltme \u00f6zelli\u011fi kapal\u0131yken RX 6000 motoru bu \u00e7\u00f6z\u00fcn\u00fcrl\u00fckte \u00e7\u00f6kebilir. 1080p se\u00e7in veya en yeni motora ge\u00e7in.
 msg.rx6000Package|RX 6000 paketi eksik. Jaxe en yeni motoru standart g\u00f6lgelendiricilerle kullanacak. Ba\u011flant\u0131y\u0131 ve bo\u015f disk alan\u0131n\u0131 kontrol edin. Oyun tekrar ba\u015flat\u0131ld\u0131\u011f\u0131nda indirme yeniden denenecek.
 lbl.Kerosene|Kerosene men\xfcs\xfc
 help.Kerosene|Modlar a\xe7\u0131k olmal\u0131. Jaxe s\xfcr\xfcm\xfcnde F12 ile a\xe7\u0131l\u0131r, kumandayla gezinilir. Orijinal s\xfcr\xfcmde tu\u015flar de\u011fi\u015febilir.
