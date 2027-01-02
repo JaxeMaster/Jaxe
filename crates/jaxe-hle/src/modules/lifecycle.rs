@@ -519,13 +519,13 @@ pub(crate) fn end_title(why: &'static str, then: Box<dyn FnOnce() + Send>) {
     // Whoever comes first (the routines or the deadline) runs `then`; the
     // other waits for it, so the process never ends halfway through.
     let then = std::sync::Arc::new(Mutex::new(Some(then)));
-    let finish = move |how: &str| {
+    let finish = move |how: &str, suspended: bool| {
         let mut then = then.lock().unwrap_or_else(|e| e.into_inner());
         tracing::info!("title: ending ({how})");
         if let Some(then) = then.take() {
             then();
         }
-        end();
+        end(suspended);
     };
     let late = finish.clone();
     // Not on the calling thread: titles hand the suspend to their window
@@ -536,11 +536,11 @@ pub(crate) fn end_title(why: &'static str, then: Box<dyn FnOnce() + Send>) {
         for (_, routine, context) in suspend {
             routine(1, context as *mut c_void);
         }
-        finish("suspended");
+        finish("suspended", true);
     });
     std::thread::spawn(move || {
         std::thread::sleep(SUSPEND_DEADLINE);
-        late("did not finish suspending in time");
+        late("did not finish suspending in time", false);
     });
 }
 
@@ -600,12 +600,15 @@ pub fn wait_for_previous() {
     }
 }
 
-fn end() {
+fn end(suspended: bool) {
     jaxe_gpu::session::finish();
     super::gameinput::shutdown();
     super::xgamesave::written();
     // Compiled host pipelines kept for the next run.
     jaxe_gpu::pipeline::save_pipeline_cache();
+    if suspended {
+        jaxe_gpu::session::drain_on_exit();
+    }
     // TerminateProcess skips LLVM's CRT exit callback. Only the instrumented
     // build links the profiling runtime. Flush after title suspension.
     #[cfg(jaxe_train)]

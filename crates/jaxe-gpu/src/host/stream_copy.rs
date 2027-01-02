@@ -10,8 +10,15 @@ struct Timeline {
     last: AtomicU64,
 }
 
+static QUEUE: OnceLock<Option<Timeline>> = OnceLock::new();
+
+/// Snapshot only. Never initialize a copy queue during shutdown.
+pub(super) fn exit_fence() -> Option<(&'static ID3D12Fence, u64)> {
+    let t = QUEUE.get()?.as_ref()?;
+    Some((&t.fence, t.last.load(Ordering::Acquire)))
+}
+
 fn timeline() -> Option<&'static Timeline> {
-    static QUEUE: OnceLock<Option<Timeline>> = OnceLock::new();
     QUEUE
         .get_or_init(|| {
             if !jaxe_core::config::frame_feature("JAXE_TEXTURE_QUEUE") {

@@ -3391,8 +3391,24 @@ pub fn require_gameplay_device() -> Result<(), &'static str> {
     Ok(())
 }
 
+static HOST: OnceLock<Result<Host, String>> = OnceLock::new();
+
+/// Take only published targets. Closing a window must never start the
+/// device, create a queue or wait for the submission lock.
+pub(crate) fn exit_fences() -> Option<[Option<(&'static ID3D12Fence, u64)>; 4]> {
+    let h = HOST.get()?.as_ref().ok()?;
+    if !jaxe_shader::emit::host_is_amd_vendor() || on_wine() || !jaxe_shader::emit::on_vkd3d() {
+        return None;
+    }
+    Some([
+        Some((&h.fences[0], h.signalled[0].load(Ordering::Acquire))),
+        Some((&h.fences[1], h.signalled[1].load(Ordering::Acquire))),
+        Some((&h.copy_fence, h.copy_sent.load(Ordering::Acquire))),
+        stream_copy::exit_fence(),
+    ])
+}
+
 fn host_result() -> Result<&'static Host, &'static str> {
-    static HOST: OnceLock<Result<Host, String>> = OnceLock::new();
     initialize_host(&HOST, create)
 }
 

@@ -420,6 +420,9 @@ pub fn run(
     crate::script_fixes::report();
     jaxe_gpu::session::finish();
     let code = result.map_err(|_| anyhow::anyhow!("title main thread panicked"))??;
+    if code == 0 {
+        jaxe_gpu::session::drain_on_exit();
+    }
     println!("title exited with {code}");
     Ok(())
 }
