@@ -5665,7 +5665,7 @@ function Get-PlayRecovery($settings, $hw, $engineHash) {
             }
             if ($null -ne $prior.VisePlugin) {
                 if (!$plan.ViseOn -or $prior.VisePlugin -isnot [string] -or
-                    $prior.VisePlugin -ne 'Custom Radio') { return $plan }
+                    $prior.VisePlugin -notin 'Custom Radio','mgv_voice.asi') { return $plan }
                 $message = TL 'msg.viseRetry' 'Play stopped with {0} on the stack. Start once without VISE and its plugins? Settings stay saved. Avoid saving if your progress depends on these mods.'
                 if ((Show-Msg ($message -f $prior.VisePlugin) 'YesNo' 'Warning') -eq 'Yes') {
                     $copy = @{}
@@ -5792,9 +5792,13 @@ function Complete-PlayRecovery($plan, [string]$text, $code) {
         $radio = '(?im)^jaxe: unhandled exception 0xc0000005 at d3d11\.dll\+0xf94b \(read 0x0: [^\r\n]*\)\r?\n' +
             '(?: [^\r\n]*\r?\n){0,8} +#0 +d3d11\.dll\+0xf94b\r?\n +#1 +d3d11\.dll\+0xea51\r?\n +#2 +d3d11\.dll\+0xd899\r?\n' +
             '(?: +#\d+ +d3d11\.dll\+0x[0-9a-f]+\r?\n){0,12} +#\d+ +d3d11\.dll\+0x819be\r?\n +#\d+ +gta6-custom-radio\.asi\+0x10930b\r?$'
-        if ($text -match $radio) {
+        $voice = '(?im)^jaxe: unhandled exception 0xc0000005 at mgv_voice\.asi\+0x11fb \(read 0x[0-9a-f]+: [^\r\n]*\)\r?\n' +
+            '(?: [^\r\n]*\r?\n){0,8} +#0 +mgv_voice\.asi\+0x11fb\r?\n +#1 +mgv_voice\.asi\+0x1560\r?$'
+        $failedPlugin = if ($text -match $radio) { 'Custom Radio' }
+                        elseif ($text -match $voice) { 'mgv_voice.asi' }
+        if ($failedPlugin) {
             if ($plan.GpuRetry -and $plan.ViseOn) {
-                Save-PlayRecovery $plan $plan.Picks ([DateTimeOffset]::UtcNow.ToUnixTimeSeconds()) -VisePlugin 'Custom Radio'
+                Save-PlayRecovery $plan $plan.Picks ([DateTimeOffset]::UtcNow.ToUnixTimeSeconds()) -VisePlugin $failedPlugin
             }
             return
         }

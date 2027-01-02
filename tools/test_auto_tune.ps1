@@ -700,6 +700,18 @@ try {
             Complete-PlayRecovery $probe $other 1
             if ((Get-PlayRecovery $withMenu $hw $hash).Retry) { throw 'Unrelated stack triggered VISE recovery' }
         }
+        $voice = @('jaxe: unhandled exception 0xc0000005 at mgv_voice.asi+0x11fb (read 0x8: unmapped)',
+            '  #0  mgv_voice.asi+0x11fb','  #1  mgv_voice.asi+0x1560') -join [Environment]::NewLine
+        foreach ($other in $voice.Replace('unhandled','first chance'),$voice.Replace('0x1560','0x1561')) {
+            Complete-PlayRecovery $probe $other 1
+            if ((Get-PlayRecovery $withMenu $hw $hash).Retry) { throw 'Unrelated voice stack triggered recovery' }
+        }
+        Complete-PlayRecovery $probe $voice 1
+        $voiceRetry = Get-PlayRecovery $withMenu $hw $hash
+        if (!$voiceRetry.CleanPlay -or $voiceRetry.Retry.ModMenu -ne 'Off' -or
+            $withMenu.ModMenu -ne 'On' -or (Get-PlayRecovery $withMenu $hw $hash).Retry) {
+            throw 'Voice retry should skip managed VISE once'
+        }
         Complete-PlayRecovery $probe $radio 1
         $retry = Get-PlayRecovery $withMenu $hw $hash
         if (!$retry.CleanPlay -or $retry.Retry.ModMenu -ne 'Off' -or $withMenu.ModMenu -ne 'On' -or
