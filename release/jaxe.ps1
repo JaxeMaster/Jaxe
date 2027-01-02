@@ -8366,6 +8366,10 @@ function Get-LaunchDiagnosis([string]$tail, [string]$commitPrefix = '', [ref]$re
         $hint = TL 'msg.cacheDenied' 'Jaxe cannot create the {0} folder in its cache (Windows error 5, access denied). Check write access to the cache folder or choose another one with {1}, then try again.'
         $diagnosis = $hint -f $folder, (TL 'tool.Shader Cache Folder' 'Shader Cache Folder')
         if ($reportSummary) { $reportSummary.Value = "Cache folder $folder could not be created (Windows error 5)" }
+    } elseif ($tail -match '(?im)^Error: precompile incomplete after ([1-9][0-9]{0,19}) driver or memory failures[ \t]*\r?$') {
+        $failures = $Matches[1]
+        $hint = TL 'msg.shaderFailures' 'Driver or memory failures ({0}). Use {1} to save the logs before retrying with {2}.'
+        $diagnosis = $hint -f $failures, (TL 'tool.Save Logs' 'Save Logs'), (TL 'tool.Compile Shaders' 'Compile Shaders')
     } elseif ($tail -match '(?im)^Error: precompile stalled during [^\r\n]* after 60s without progress\b') {
         $hint = TL 'msg.shaderStall' 'No progress for 60 seconds. Use {0} to retry. If it stalls again, use {1} to save the compiler logs.'
         $diagnosis = $hint -f (TL 'tool.Compile Shaders' 'Compile Shaders'), (TL 'tool.Save Logs' 'Save Logs')

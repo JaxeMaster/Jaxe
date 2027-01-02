@@ -385,6 +385,7 @@ msg.playRecovery|Der letzte Start ist fehlgeschlagen. Nur diesmal die letzten fu
 tooldesc.Fix Shaders|Verschiebt bei Grafikfehlern oder Abst\u00fcrzen beim Laden den gesamten Cache in einen Sicherungsordner. Der Neuaufbau kann zus\u00e4tzlichen Speicherplatz belegen.
 msg.shaderReady|Shader-Cache vorbereitet. Das Spiel l\u00e4dt beim Start gespeicherte Pipelines und kann beim Spielen neue kompilieren.
 msg.shaderEmpty|Noch nichts vorzubereiten. Beim Spielen werden die verwendeten Shader erfasst.
+msg.shaderFailures|Fehler durch Treiber oder Speichermangel \u2014 {0}. Speichere die Protokolle mit \u201e{1}\u201c, bevor du es mit \u201e{2}\u201c erneut versuchst.
 msg.shaderStall|Seit 60 Sekunden kein Fortschritt. Mit \u201e{0}\u201c erneut versuchen. Bei erneutem Stillstand mit \u201e{1}\u201c die Compilerprotokolle speichern.
 msg.waitGpuUpdate|Warte, bis die GPU-Pr\u00fcfung abgeschlossen ist, und versuche es erneut, um die Engine zu aktualisieren.
 msg.benchCamera|Die freie Kamerafahrt kann die Kamera ohne Jaxe-Upscaling nicht pr\u00fcfen. W\u00e4hle FSR und die Standardeinstellung f\u00fcr TAA.

@@ -393,6 +393,7 @@ msg.playRecovery|Son ba\u015flatma ba\u015far\u0131s\u0131z oldu. Son \u00e7al\u
 tooldesc.Fix Shaders|G\u00f6r\u00fcnt\u00fc bozulursa veya oyun y\u00fcklenirken \u00e7\u00f6kerse t\u00fcm \u00f6nbelle\u011fi yedek klas\u00f6r\u00fcne ta\u015f\u0131r. Yeniden olu\u015fturmak daha fazla disk alan\u0131 gerektirebilir.
 msg.shaderReady|Shader \u00f6nbelle\u011fi haz\u0131r. Oyun a\u00e7\u0131l\u0131\u015fta \u00f6nbelle\u011fe al\u0131nm\u0131\u015f i\u015flem hatlar\u0131n\u0131 y\u00fckler ve oynarken yenilerini derleyebilir.
 msg.shaderEmpty|Hen\u00fcz haz\u0131rlanacak bir \u015fey yok. Kullan\u0131lan shader\u2019lar\u0131n kaydedilmesi i\u00e7in oyunu oynay\u0131n.
+msg.shaderFailures|S\u00fcr\u00fcc\u00fc veya bellek hatas\u0131 say\u0131s\u0131 \u2014 {0}. {2} ile yeniden denemeden \u00f6nce {1} ile g\u00fcnl\u00fckleri kaydedin.
 msg.shaderStall|60 saniyedir ilerleme yok. Yeniden denemek i\u00e7in {0} se\u00e7ene\u011fini kullan\u0131n. Tekrar tak\u0131l\u0131rsa {1} ile derleyici g\u00fcnl\u00fcklerini kaydedin.
 msg.waitGpuUpdate|GPU denetiminin bitmesini bekleyin ve motoru g\u00fcncellemek i\u00e7in yeniden deneyin.
 msg.benchCamera|Jaxe \u00f6l\u00e7eklendirmesi kapal\u0131yken serbest kamera s\u00fcr\u00fc\u015f\u00fcnde kamera do\u011frulanamaz. FSR se\u00e7in ve varsay\u0131lan TAA ayar\u0131n\u0131 kullan\u0131n.

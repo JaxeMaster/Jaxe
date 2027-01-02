@@ -370,6 +370,7 @@ msg.playRecovery|Le dernier d\u00e9marrage a \u00e9chou\u00e9. Utiliser les dern
 tooldesc.Fix Shaders|En cas de d\u00e9fauts graphiques ou de plantage au chargement, met tout le cache de c\u00f4t\u00e9. Sa reconstruction peut prendre plus de place.
 msg.shaderReady|Cache de shaders pr\u00eat. Le jeu charge les pipelines en cache au d\u00e9marrage et peut en compiler de nouveaux en cours de partie.
 msg.shaderEmpty|Rien \u00e0 pr\u00e9parer pour le moment. Jouez pour enregistrer les shaders utilis\u00e9s par le jeu.
+msg.shaderFailures|Erreurs de pilote ou de m\u00e9moire \u2014 {0}. Enregistrez les journaux avec {1} avant de r\u00e9essayer avec {2}.
 msg.shaderStall|Aucune progression depuis 60 secondes. Utilisez {0} pour r\u00e9essayer. Si le blocage se reproduit, utilisez {1} pour enregistrer les journaux du compilateur.
 msg.waitGpuUpdate|Attendez la fin de la v\u00e9rification du GPU, puis r\u00e9essayez pour mettre \u00e0 jour le moteur.
 msg.benchCamera|Le parcours en cam\u00e9ra libre ne peut pas v\u00e9rifier la cam\u00e9ra sans mise \u00e0 l\u2019\u00e9chelle Jaxe. S\u00e9lectionnez FSR et le r\u00e9glage TAA par d\u00e9faut.
