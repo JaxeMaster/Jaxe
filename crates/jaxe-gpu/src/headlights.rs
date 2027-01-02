@@ -21,11 +21,51 @@ fn night(hour: Option<i32>) -> bool {
     matches!(hour, Some(20..=23 | 0..=5))
 }
 
+fn requested() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("JAXE_STEADY_HEADLIGHTS").is_none_or(|v| v == "1"))
+}
+
+// The host device lives for the process. Recreating the upscaler must not
+// restart shader compilation or wait for the worker on a recording thread.
+static PREPARED: OnceLock<Pass> = OnceLock::new();
+
+pub(crate) fn prepare() {
+    static START: Once = Once::new();
+    if !requested()
+        || barriers::legacy::enabled()
+        || !(crate::queues::hw_compute() || crate::queues::one())
+    {
+        return;
+    }
+    let Some(h) = host() else { return };
+    START.call_once(|| {
+        let device = h.device.clone();
+        let worker = std::thread::Builder::new()
+            .name("jaxe-night-glow".into())
+            .spawn(move || {
+                // SAFETY: the worker owns a reference to the host device.
+                if unsafe { device.GetDeviceRemovedReason() }.is_err() {
+                    return;
+                }
+                match Pass::new(&device) {
+                    Ok(pass) => {
+                        let _ = PREPARED.set(pass);
+                        tracing::info!("headlight glow ready");
+                    }
+                    Err(e) => tracing::warn!(error = %e, "headlight filter unavailable"),
+                }
+            });
+        if let Err(e) = worker {
+            tracing::warn!(error = %e, "headlight preparation could not start");
+        }
+    });
+}
+
 /// Publish only the validated hour from the title's weather tick. Never
 /// dereference title memory from the GPU submission threads.
 pub fn set_headlight_hour(hour: Option<i32>) {
-    static ON: OnceLock<bool> = OnceLock::new();
-    if *ON.get_or_init(|| std::env::var_os("JAXE_STEADY_HEADLIGHTS").is_none_or(|v| v == "1")) {
+    if requested() {
         let frame = if night(hour) {
             crate::frame::current()
         } else {
@@ -36,7 +76,20 @@ pub fn set_headlight_hour(hour: Option<i32>) {
 }
 
 pub(crate) fn enabled() -> bool {
-    NIGHT_FRAME.load(Ordering::Relaxed) != u64::MAX
+    ready_at(NIGHT_FRAME.load(Ordering::Relaxed), &PREPARED)
+}
+
+fn ready_at<T>(night_frame: u64, pass: &OnceLock<T>) -> bool {
+    night_frame != u64::MAX && pass.get().is_some()
+}
+
+#[test]
+fn night_glow_skips_unprepared_frames_and_stays_off_in_daylight() {
+    let pass = OnceLock::new();
+    assert!(!ready_at(1, &pass));
+    assert!(pass.set(()).is_ok());
+    assert!(ready_at(2, &pass));
+    assert!(!ready_at(u64::MAX, &pass));
 }
 
 fn recent(last: u64, now: u64) -> bool {
@@ -204,13 +257,7 @@ pub(crate) fn after(
         };
         v.clone()
     };
-    static PASS: OnceLock<Option<Pass>> = OnceLock::new();
-    let Some(h) = host() else { return false };
-    let Some(pass) = PASS.get_or_init(|| {
-        Pass::new(&h.device)
-            .inspect_err(|e| tracing::warn!(error=%e,"headlight filter unavailable"))
-            .ok()
-    }) else {
+    let Some(pass) = PREPARED.get() else {
         return false;
     };
     if !pass.record(list, input, output, d, &vectors) {
