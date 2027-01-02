@@ -49,7 +49,9 @@ class ReleaseZip(unittest.TestCase):
                 target.write_bytes(name.encode())
                 pins[name] = hashlib.sha256(name.encode()).hexdigest()
             drivers = {Path(k).name: v for k, v in pins.items() if k.endswith(".dll")}
-            self.assertEqual(len(drivers), 7)
+            self.assertEqual(len(drivers), 8)
+            self.assertTrue({"dxgi.dll", "d3d11.dll"} <= drivers.keys())
+            self.assertTrue({"dxgi.dll", "d3d11.dll"} <= stage_radv.EXTERNAL)
             with patch.multiple(stage_radv, PINS=pins, DRIVERS=drivers, BUNDLED=inputs):
                 stage_radv.stage(inputs, root)
                 stage_radv.stage(inputs, root)
@@ -58,6 +60,10 @@ class ReleaseZip(unittest.TestCase):
                 stage_radv.check_radv(root, names, sources)
                 with self.assertRaisesRegex(ValueError, "missing RADV"):
                     stage_radv.check_radv(root, names, root / stage_radv.SOURCES)
+                with self.assertRaisesRegex(ValueError, "missing RADV"):
+                    stage_radv.check_radv(root, [n for n in names if n != "bin/radv/d3d11.dll"], sources)
+                with self.assertRaisesRegex(ValueError, "native directory"):
+                    stage_radv.check_radv(root, names + ["bin/d3d11.dll"], sources)
                 manifest = root / stage_radv.MANIFEST
                 manifest.write_text("{}")
                 with self.assertRaisesRegex(ValueError, "manifest"):
