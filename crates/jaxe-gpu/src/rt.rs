@@ -3199,6 +3199,53 @@ pub(crate) fn rehydrated(list: usize, count: u32, descs: *const u8, cpu: *const 
     record(list, jobs, true, &[]);
 }
 
+// A recorded copy can outlive both source and destination map entries.
+// A resource reference alone does not reserve a byte range in a shared slab.
+fn keep_copy_inputs(
+    list: &HostList,
+    lease: Option<&Arc<Lease>>,
+    holds: Option<&Arc<Holds>>,
+    ranges: Option<&Arc<Vec<Arc<Range>>>>,
+) {
+    if let Some(lease) = lease {
+        list.hold(Box::new(lease.clone()));
+    }
+    if let Some(holds) = holds {
+        keep_holds(list, holds);
+    }
+    if let Some(ranges) = ranges {
+        list.hold(Box::new(ranges.clone()));
+    }
+}
+
+#[test]
+#[ignore = "isolated D3D12 ray tracing adapter"]
+fn recorded_copy_pins_its_source_slab_and_instance_dependencies() {
+    let host = host().unwrap();
+    let list = host.new_list().unwrap();
+    let lease = Arc::new(Lease::take(4096).unwrap());
+    let holds = Arc::new(Holds {
+        buffers: vec![],
+        leases: vec![],
+        spans: vec![],
+    });
+    let ranges = Arc::new(Vec::new());
+    let source = Arc::downgrade(&lease);
+    let inputs = Arc::downgrade(&holds);
+    let copies = Arc::downgrade(&ranges);
+    keep_copy_inputs(&list, Some(&lease), None, None);
+    keep_copy_inputs(&list, None, Some(&holds), Some(&ranges));
+    list.close();
+    drop((lease, holds, ranges));
+    assert!(source.upgrade().is_some());
+    assert!(inputs.upgrade().is_some());
+    assert!(copies.upgrade().is_some());
+    drop(list);
+    assert!(source.upgrade().is_none());
+    assert!(inputs.upgrade().is_none());
+    assert!(copies.upgrade().is_none());
+}
+
 /// In place of the DLL's `CopyRaytracingAccelerationStructure(list, dest, source, mode)`: a
 /// copy in the compacting mode (D3D12's, 1) of a source built with `ALLOW_COMPACTION` whose
 /// compacted size the card has written compacts the host structure to that size; any other
@@ -3267,11 +3314,6 @@ pub(crate) fn copied(list: usize, dest: u64, source: u64, mode: u32) {
             gone(m, dest);
             return;
         };
-        // A prebuilt source may move once its compact copy has completed.
-        // Keep its exact range, not just the containing slab.
-        if crate::cardmem::radeon::tuning().compact_rt && let Some(lease) = &from.lease {
-            l.hold(Box::new(lease.clone()));
-        }
         let (from_gpu, top, holds) = (from.gpu, from.top, from.holds.clone());
         // A compacted structure takes updates as its source did (D3D12 keeps in it what an
         // update needs while ALLOW_UPDATE is set, and an update's output needs its input's
@@ -3326,6 +3368,9 @@ pub(crate) fn copied(list: usize, dest: u64, source: u64, mode: u32) {
         } else {
             D3D12_RAYTRACING_ACCELERATION_STRUCTURE_COPY_MODE_CLONE
         };
+        // A clone needs the same protection as a compact copy, including
+        // when automatic compaction and submission tracking are disabled.
+        keep_copy_inputs(l, from.lease.as_ref(), holds.as_ref(), ranges.as_ref());
         l.note_gpu_work();
         // SAFETY: an open list; both structures live while the list holds them.
         unsafe {
