@@ -164,6 +164,8 @@ struct Control {
     stalled: u8,
     backoff: u8,
     since_restore: Option<u8>,
+    recover_middle: bool,
+    steady: u8,
 }
 impl Control {
     // A real paging wait with little room starts reclamation immediately.
@@ -177,6 +179,7 @@ impl Control {
             self.level = 1;
         }
         self.cool = 0;
+        self.steady = 0;
         true
     }
 
@@ -192,6 +195,7 @@ impl Control {
             self.cool = 0;
             self.starved = 0;
             self.stalled = 0;
+            self.steady = 0;
             return;
         };
         let over = s.used > s.budget;
@@ -223,6 +227,18 @@ impl Control {
         if let Some(age) = self.since_restore.as_mut() {
             *age = age.saturating_add(1);
         }
+        // At level 3 a little host pressure permits easing to level 2,
+        // but once it clears the full recovery margin can block that same
+        // step indefinitely. Allow just this step after a longer quiet spell.
+        let middle = self.recover_middle
+            && (7..=9).contains(&size)
+            && self.level == 3
+            && self.backoff < 2
+            && limit == 0
+            && s.refused == 0
+            && s.stalls == 0
+            && s.target.saturating_sub(s.used) >= 256 * MIB;
+        self.steady = if middle { self.steady + 1 } else { 0 };
         if self.level < limit {
             self.cool = 0;
             self.hot = self.hot.saturating_add(1);
@@ -249,13 +265,14 @@ impl Control {
             let ease = self.level > limit && (self.level == 4 || (limit != 0 && s.refused == 0));
             if self.level > 0 && (calm || ease) {
                 self.cool += 1;
-                if self.cool >= 8 << self.backoff {
-                    self.level -= 1;
-                    self.cool = 0;
-                    self.since_restore = Some(0);
-                }
             } else {
                 self.cool = 0;
+            }
+            if self.cool >= 8 << self.backoff || self.steady >= 16 << self.backoff {
+                self.level -= 1;
+                self.cool = 0;
+                self.steady = 0;
+                self.since_restore = Some(0);
             }
             if self.level == 0 && calm && self.since_restore.is_some_and(|age| age > 32) {
                 self.backoff = 0;
@@ -309,7 +326,12 @@ pub(crate) fn tick(now: u64) {
     if size == 0 {
         return;
     }
-    static STATE: std::sync::LazyLock<Mutex<Control>> = std::sync::LazyLock::new(Default::default);
+    static STATE: std::sync::LazyLock<Mutex<Control>> = std::sync::LazyLock::new(|| {
+        Mutex::new(Control {
+            recover_middle: std::env::var("JAXE_MEMORY_MIDDLE_RECOVERY").as_deref() == Ok("1"),
+            ..Default::default()
+        })
+    });
     let regular = due(&LAST, now);
     // VODKA-RDNA v1.4.2 (cardmem + residency) inspired the separate paging
     // signal. Never consume a second's counters or advance recovery on a fast tick.
@@ -646,6 +668,47 @@ mod tests {
             .block_growth()
         );
     }
+    #[test]
+    fn middle_detail_recovers_only_after_sustained_room_without_new_pressure() {
+        let steady = Signals {
+            budget: 7200 * MIB,
+            target: 6336 * MIB,
+            used: 6080 * MIB,
+            ..Default::default()
+        };
+        let start = || Control { level: 3, recover_middle: true, ..Default::default() };
+        for interruption in [
+            None,
+            Some(Signals { refused: 1, ..steady }),
+            Some(Signals { stalls: 1, ..steady }),
+            Some(Signals { used: steady.used + 1, ..steady }),
+        ] {
+            let mut c = start();
+            for _ in 0..15 {
+                c.sample(8, Some(steady));
+            }
+            c.sample(8, interruption);
+            for _ in 0..15 {
+                c.sample(8, Some(steady));
+            }
+            assert_eq!(drop_for(8, c.level, 2, 0), 1);
+            c.sample(8, Some(steady));
+            assert_eq!(drop_for(8, c.level, 2, 0), 0);
+            assert_eq!(drop_for(8, c.level, 2, 1), 1);
+            for _ in 0..64 {
+                c.sample(8, Some(steady));
+            }
+            assert_eq!(c.level, 2);
+        }
+        for (size, enabled, backoff) in [(6, true, 0), (10, true, 0), (8, false, 0), (8, true, 2)] {
+            let mut c = Control { recover_middle: enabled, backoff, ..start() };
+            for _ in 0..64 {
+                c.sample(size, Some(steady));
+            }
+            assert_eq!(c.level, 3);
+        }
+    }
+
     #[test]
     fn partial_recovery_and_unrelated_waits() {
         let mut c = Control {

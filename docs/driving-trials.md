@@ -28,6 +28,10 @@ After the recurring breakpoint tracked in #621, Play can offer a single start wi
 
 This only affects the next start. It cannot restore unsaved progress. To disable both groups and restart with the previous behavior, set `JAXE_DRIVING_TRIALS=0;JAXE_GPU_RECOVERY=0` in Extra switches.
 
+## Texture detail after a memory spike
+
+If the automatic memory profile stays at Critical on a 7–9 GiB card, try `JAXE_MEMORY_MIDDLE_RECOVERY=1` in Advanced switches and restart. After 16 quiet one-second samples with at least 256 MiB below the target, Jaxe can restore middle-distance detail while retaining the far-distance reduction. A quick relapse doubles the wait. Two quick relapses suspend this shortcut until normal recovery. Manual detail reductions still apply. Restoring detail may increase memory use and stutter. Remove the switch and restart to revert.
+
 ## Checking the shaders
 
 Build the app and point `JAXE_TEST_SHADER_PACK` at the directory containing `shader-replace`. Run `cargo test --locked -p jaxe-gpu indirect_gathers_need_both_bundled_shaders -- --ignored` to verify the two matching pairs and fallback on altered input. With the D3D12 fixture built as described in `tools/test_rt_off_indirect.cpp`, pass the original DXIL, its matching `gather-single` DXIL and `--same` to compare all six output planes. Use both shader files from both packs. A fixture match still needs a moving-scene check.
