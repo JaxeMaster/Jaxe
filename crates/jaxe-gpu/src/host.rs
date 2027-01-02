@@ -3931,7 +3931,7 @@ fn fallback_checks_the_device_luid_and_rejects_warp() -> windows::core::Result<(
 /// Selects the first high-performance hardware D3D12 adapter that supports
 /// enhanced barriers (`#852`), so hybrid-GPU laptops do not stall on an iGPU
 /// that lacks `D3D12_OPTIONS12.EnhancedBarriersSupported`. Falls back to the
-/// default adapter if `IDXGIFactory6` enumeration yields none.
+/// first physical adapter in standard DXGI order if preference enumeration yields none.
 pub(crate) unsafe fn create_host_device() -> windows::core::Result<(ID3D12Device, bool)> {
     unsafe { select_host_device() }.map(|(device, bias, _, _)| (device, bias))
 }
@@ -4136,6 +4136,27 @@ fn polaris_auto_excludes_newer_and_non_amd_cards() {
     }
 }
 
+// The default D3D12 path can re-enter DXGI without an adapter. Use
+// explicit standard enumeration when preference enumeration is absent
+// or did not yield a compatible device. Never retry with a null adapter.
+fn first_physical<T, E>(mut next: impl FnMut(u32) -> Result<(T, bool), E>) -> Result<T, E> {
+    let mut index = 0;
+    loop {
+        let (adapter, software) = next(index)?;
+        if !software {
+            return Ok(adapter);
+        }
+        index += 1;
+    }
+}
+
+#[test]
+fn fallback_chooses_physical_adapter_and_propagates_exhaustion() {
+    let adapters = [(1, true), (2, false), (3, false)];
+    assert_eq!(first_physical(|i| adapters.get(i as usize).copied().ok_or(())), Ok(2));
+    assert_eq!(first_physical(|i| if i == 0 { Ok((1, true)) } else { Err(7) }), Err(7));
+}
+
 // Probe and Play share preference order. Only Play publishes the chosen backend.
 unsafe fn select_host_device() -> windows::core::Result<(ID3D12Device, bool, bool, Option<rdna1::Profile>)> {
     let mut fallback = None;
@@ -4167,7 +4188,7 @@ unsafe fn select_host_device() -> windows::core::Result<(ID3D12Device, bool, boo
                     "host device: enumerated adapter"
                 );
                 if software {
-                    // If the default-device call also fails, retain the
+                    // If standard enumeration also fails, retain the
                     // hardware error when there was a physical candidate.
                     last_err.get_or_insert_with(|| {
                         windows::core::Error::new(DXGI_ERROR_UNSUPPORTED, SOFTWARE_ONLY)
@@ -4252,8 +4273,20 @@ unsafe fn select_host_device() -> windows::core::Result<(ID3D12Device, bool, boo
     if let Some((device, profile)) = fallback {
         return Ok((device, false, true, profile));
     }
+    // SAFETY: the factory and chosen hardware adapter stay alive
+    // through creation. Keep an earlier hardware error if this fails.
+    let adapter = unsafe {
+        CreateDXGIFactory2::<IDXGIFactory4>(DXGI_CREATE_FACTORY_FLAGS(0)).and_then(|factory| {
+            first_physical(|index| {
+                let adapter = factory.EnumAdapters1(index)?;
+                let desc = adapter.GetDesc1()?;
+                Ok((adapter, software_adapter(&desc)))
+            })
+        })
+    }
+    .map_err(|e| last_err.clone().unwrap_or(e))?;
     let mut device: Option<ID3D12Device> = None;
-    unsafe { D3D12CreateDevice(None, D3D_FEATURE_LEVEL_12_0, &mut device) }
+    unsafe { D3D12CreateDevice(&adapter, D3D_FEATURE_LEVEL_12_0, &mut device) }
         .map_err(|e| last_err.clone().unwrap_or(e))?;
     let device =
         device.ok_or_else(|| last_err.clone().unwrap_or_else(windows::core::Error::empty))?;
