@@ -156,6 +156,7 @@ impl Signals {
 
 #[derive(Default)]
 struct Control {
+    budget_latched: bool,
     level: u8,
     hot: u8,
     cool: u8,
@@ -271,6 +272,35 @@ fn due(last: &AtomicU64, now: u64) -> bool {
             .is_ok()
 }
 
+/// Request one early sweep per excursion. Rearm only after at least
+/// 2% headroom so a noisy budget cannot trigger a sweep every sample.
+fn budget_crossing(latched: &mut bool, sample: Option<Signals>) -> bool {
+    let Some(s) = sample.filter(|s| s.budget > 0 && s.target > 0) else {
+        return false;
+    };
+    if s.used <= s.budget - s.budget / 50 {
+        *latched = false;
+    }
+    if !*latched && s.used > s.budget && s.used >= s.target {
+        *latched = true;
+        return true;
+    }
+    false
+}
+
+#[test]
+fn budget_crossing_sweeps_once_and_requires_headroom_to_rearm() {
+    let mut latched = false;
+    let sample = |used| Some(Signals { used, budget: 1000, target: 920, ..Default::default() });
+    assert!(!budget_crossing(&mut latched, sample(1000)));
+    assert!(budget_crossing(&mut latched, sample(1010)));
+    assert!(!budget_crossing(&mut latched, None));
+    assert!(!budget_crossing(&mut latched, sample(990)));
+    assert!(!budget_crossing(&mut latched, sample(1020)));
+    assert!(!budget_crossing(&mut latched, sample(980)));
+    assert!(budget_crossing(&mut latched, sample(1001)));
+}
+
 /// No GPU objects are touched here. In-flight submissions can defer the
 /// separate resource sweep for many seconds.
 pub(crate) fn tick(now: u64) {
@@ -329,6 +359,14 @@ pub(crate) fn tick(now: u64) {
     };
     let signal = signal.map(|s| s.with_refusals(room, budget, growing));
     let mut state = STATE.lock().unwrap_or_else(|e| e.into_inner());
+    static EARLY_TRIM: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| {
+        std::env::var("JAXE_BUDGET_CROSSING_TRIM").as_deref() == Ok("1")
+    });
+    if *EARLY_TRIM && budget_crossing(&mut state.budget_latched, signal) {
+        // The normal trim site rechecks current pressure and releases only
+        // empty card heaps. Do not advance texture loss or reset its timer.
+        URGENT_TRIM.store(true, Relaxed);
+    }
     state.sample(size, signal);
     BLOCK_POOL_GROWTH.store(signal.is_none_or(Signals::block_growth), Relaxed);
     let level = state.level;
