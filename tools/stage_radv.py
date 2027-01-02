@@ -8,7 +8,7 @@ from pathlib import Path
 
 PINS = json.loads(Path(__file__).with_name("radv-windows").joinpath("package.json").read_text())
 BUNDLED = Path(__file__).resolve().parents[1] / "release/radv"
-EXTERNAL = {"dxgi.dll", "d3d12.dll", "d3d12core.dll"}
+EXTERNAL = {"dxgi.dll", "d3d11.dll", "d3d12.dll", "d3d12core.dll"}
 SOURCES = "radv-sources.zip"
 DRIVERS = {Path(key).name: digest for key, digest in PINS.items() if key.startswith("bin/radv/")}
 MANIFEST = "bin/radv/sha256.json"

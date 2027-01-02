@@ -13,6 +13,9 @@ On an AMD GPU, select **Graphics → Picture → Graphics driver → RADV (Exper
 - To switch back, choose **DX12 (Default)** and relaunch. Your previous engine preference still applies.
   Keep the driver DLLs in `bin\radv`. Moving them up to `bin` can override DX12.
 
+Overlays and plugins that use D3D11 need the matching DXVK D3D11 and DXGI libraries in the RADV folder.
+Keep the pair together when updating an older installation.
+
 Performance and memory use vary. Bin-local mod and upscaler proxies may not work in the isolated
 folder. Anti-Lag 2 can disable itself during loading. See [#827](https://github.com/JaxeMaster/Jaxe/issues/827).
 
@@ -20,18 +23,18 @@ folder. Anti-Lag 2 can disable itself during loading. See [#827](https://github.
 
 The [local runtime](../../release/radv) contains the patched Mesa driver, zlib, two Jaxe shims
 and notices. The x64 build uses Clang 19.1.5 and Meson 1.10.1 with the patches below. Prepare a
-separate INPUTS folder with four files. This is a maintainer step only.
+separate INPUTS folder with five files. This is a maintainer step only.
 
 1. Extract `x64/d3d12.dll` and `x64/d3d12core.dll` from the [vkd3d-proton 3.2 release](https://github.com/HansKristian-Work/vkd3d-proton/releases/tag/v3.2)
-   and `x64/dxgi.dll` from [DXVK 3.2.1](https://github.com/doitsujin/dxvk/releases/tag/v3.2.1) directly into INPUTS.
+   and both `x64/dxgi.dll` and `x64/d3d11.dll` from [DXVK 3.2.1](https://github.com/doitsujin/dxvk/releases/tag/v3.2.1) directly into INPUTS.
 2. Run `python -B tools/radv-windows/prepare_sources.py INPUTS` to download the matching source
-   archives from GitHub and assemble the pinned `radv-sources.zip`. You can also reuse the three
+   archives from GitHub and assemble the pinned `radv-sources.zip`. You can also reuse the four
    DLLs and source ZIP from a matching Jaxe release.
 
 Start with a clean staging directory containing `bin\jaxe.exe` and the standard Agility SDK.
 From the repository root run `python -B tools/stage_radv.py INPUTS STAGE` before zipping the contents
 of STAGE. The tool reads only the pinned files in [package.json](package.json) from the repository and INPUTS.
-It writes the seven DLLs and a generated SHA-256 manifest under `bin/radv`, the notices under
+It writes the eight DLLs and a generated SHA-256 manifest under `bin/radv`, the notices under
 `licenses/radv` and `radv-sources.zip` beside STAGE. A conflicting file stops staging. Use a fresh
 directory for changed inputs. Never stage from an active install.
 
@@ -159,8 +162,8 @@ tested.
    Without flex and bison Meson leaves the driver out and says nothing. On Khronos `glslang 16.7.0`, rename or copy
    `glslang.exe` to `glslangValidator.exe` if the build expects the old binary name.
 4. Add `d3d12.dll` and `d3d12core.dll` of [vkd3d-proton](https://github.com/HansKristian-Work/vkd3d-proton) 3.2 (x64)
-   and `dxgi.dll` of [DXVK](https://github.com/doitsujin/dxvk) 3.2.1 (x64) to the output folder.
-5. For a local build place the seven DLLs in `bin\radv` and refresh any existing `sha256.json`. Keep the release Agility SDK in
+   and both `dxgi.dll` and `d3d11.dll` of [DXVK](https://github.com/doitsujin/dxvk) 3.2.1 (x64) to the output folder.
+5. For a local build place the eight DLLs in `bin\radv` and refresh any existing `sha256.json`. Keep the release Agility SDK in
    `bin\D3D12`. The launcher places a copy of `D3D12Core.dll` in `bin\radv\D3D12` for presentation.
 
 For FSR 4 the launcher looks for a signed `amdxcffx64.dll` in the selected AMD adapter's Windows

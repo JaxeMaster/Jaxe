@@ -562,7 +562,7 @@ try {
         [void][IO.Directory]::CreateDirectory("$Bin\D3D12")
         [IO.File]::WriteAllText("$Bin\D3D12\D3D12Core.dll", 'sdk')
         $hashes = @{}
-        foreach ($dll in 'd3d12.dll','d3d12core.dll','dxgi.dll','amdxc64.dll','vulkan-1.dll','vulkan_radeon.dll','z-1.dll') {
+        foreach ($dll in 'd3d12.dll','d3d12core.dll','dxgi.dll','d3d11.dll','amdxc64.dll','vulkan-1.dll','vulkan_radeon.dll','z-1.dll') {
             [IO.File]::WriteAllText("$folder\$dll", $dll)
             $hashes[$dll] = Get-Sha256 "$folder\$dll"
         }
@@ -595,6 +595,11 @@ try {
         $radv.Multiplayer = 'Off'
         $radv.ModMenu = 'Off'
         Write-Output 'PASS RADV shares the verified VISE installation and respects the menu setting, deployment failure and multiplayer'
+        [IO.File]::WriteAllText("$folder\d3d11.dll", 'corrupt')
+        $script:lastEngine = $null
+        [void](Start-Game $radv $hw)
+        if ($script:lastEngine -or $script:messages[-1] -notmatch 'd3d11.dll') { throw 'Corrupt RADV D3D11 accepted' }
+        [IO.File]::WriteAllText("$folder\d3d11.dll", 'd3d11.dll')
         [IO.File]::WriteAllText("$folder\dxgi.dll", 'corrupt')
         $script:lastEngine = $null
         [void](Start-Game $radv $hw)

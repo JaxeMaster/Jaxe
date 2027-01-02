@@ -168,7 +168,7 @@ function Initialize-DriverEngine($settings, $engine, $adapter) {
     $selected = Get-DriverEngine $settings $engine
     if ($selected -eq $engine) {
         if ([IO.File]::Exists("$Bin\vulkan_radeon.dll") -and [IO.File]::Exists("$Bin\d3d12.dll")) {
-            throw 'A manual RADV install is overriding DX12. Move the seven RADV driver files from bin to bin\radv and retry.'
+            throw 'A manual RADV install is overriding DX12. Move the RADV driver files from bin to bin\radv and retry.'
         }
         return $engine
     }
@@ -188,7 +188,7 @@ function Initialize-DriverEngine($settings, $engine, $adapter) {
         $hashes = [IO.File]::ReadAllText($manifest) | ConvertFrom-Json -ErrorAction Stop
         if (!$hashes) { throw $missing }
     }
-    foreach ($dll in 'd3d12.dll','d3d12core.dll','dxgi.dll','amdxc64.dll','vulkan-1.dll','vulkan_radeon.dll','z-1.dll') {
+    foreach ($dll in 'd3d12.dll','d3d12core.dll','dxgi.dll','d3d11.dll','amdxc64.dll','vulkan-1.dll','vulkan_radeon.dll','z-1.dll') {
         $path = Join-Path $folder $dll
         if (![IO.File]::Exists($path) -or ([IO.File]::GetAttributes($path) -band [IO.FileAttributes]::ReparsePoint) -or
             ![IO.FileInfo]::new($path).Length -or ($hashes -and (!$hashes.$dll -or (Get-Sha256 $path) -ne $hashes.$dll))) { throw "$missing ($dll)" }
