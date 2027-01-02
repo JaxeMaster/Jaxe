@@ -3211,6 +3211,29 @@ fn count_draw() {
     crate::framewaits::happened(crate::framewaits::Then::Draw);
 }
 
+// Validate against the supplied resource before address-based shadow
+// lookup. A neighboring allocation must never supply the missing bytes.
+fn indirect_address(buffer: (*mut u8, u64), offset: u64, bytes: u64) -> Option<u64> {
+    let (ptr, width) = buffer;
+    if ptr.is_null() || offset % 4 != 0 || bytes == 0 || offset.checked_add(bytes)? > width {
+        return None;
+    }
+    let address = (ptr as u64).checked_add(offset)?;
+    address.checked_add(bytes)?;
+    Some(address)
+}
+
+#[test]
+fn indirect_range_stays_in_the_supplied_resource_even_at_a_shared_boundary() {
+    let buf = (0x1000 as *mut u8, 24);
+    assert_eq!(indirect_address(buf, 0, 24), Some(0x1000));
+    assert_eq!(indirect_address(buf, 20, 4), Some(0x1014));
+    assert_eq!(indirect_address(buf, 24, 4), None);
+    assert_eq!(indirect_address(buf, 2, 4), None);
+    assert_eq!(indirect_address(buf, u64::MAX - 3, 8), None);
+    assert_eq!(indirect_address((usize::MAX as *mut u8, 8), 0, 4), None);
+}
+
 /// `ExecuteIndirect(signature, max count, arguments, offset, count buffer,
 /// offset)`. The title's signatures (title+0x2479466)
 /// hold one argument each: draw (stride 16), indexed draw (20), dispatch
@@ -3235,8 +3258,14 @@ extern "system" fn execute_indirect(
     let Some((stride, args)) = crate::signature::layout(signature) else {
         return;
     };
-    let address = crate::resource::buffer_bytes(arguments).map(|(p, _)| p as u64 + offset);
-    let counter = crate::resource::buffer_bytes(count).map(|(p, _)| p as u64 + count_offset);
+    if max == 0 {
+        return;
+    }
+    let bytes = u64::from(stride) * u64::from(max);
+    let address = crate::resource::buffer_bytes(arguments)
+        .and_then(|b| indirect_address(b, offset, bytes));
+    let counter = crate::resource::buffer_bytes(count)
+        .and_then(|b| indirect_address(b, count_offset, 4));
     let mut result = Err("no host command list");
     if let ([[kind, ..]], Some(address)) = (args, address)
         && (count.is_null() || counter.is_some())
