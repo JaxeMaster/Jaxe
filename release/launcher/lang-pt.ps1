@@ -370,6 +370,7 @@ msg.playRecovery|A \u00faltima inicializa\u00e7\u00e3o falhou. Usar as \u00falti
 tooldesc.Fix Shaders|Em caso de falhas gr\u00e1ficas ou travamento ao carregar, faz uma c\u00f3pia de seguran\u00e7a de todo o cache. Recri\u00e1-lo pode ocupar mais espa\u00e7o.
 msg.shaderReady|Cache de shaders pronto. O jogo carrega os pipelines em cache ao iniciar e pode compilar novos durante a partida.
 msg.shaderEmpty|Ainda n\u00e3o h\u00e1 nada para preparar. Jogue para registrar os shaders usados pelo jogo.
+msg.shaderFailures|Erros de driver ou mem\u00f3ria \u2014 {0}. Salve os registros com {1} antes de tentar novamente com {2}.
 msg.shaderStall|Nenhum progresso por 60 segundos. Use {0} para tentar de novo. Se travar novamente, use {1} para salvar os logs do compilador.
 msg.waitGpuUpdate|Aguarde a conclus\u00e3o da verifica\u00e7\u00e3o da GPU e tente novamente para atualizar o motor.
 msg.benchCamera|O percurso com c\u00e2mera livre n\u00e3o pode verificar a c\u00e2mera sem o upscaling do Jaxe. Selecione FSR e use a configura\u00e7\u00e3o padr\u00e3o de TAA.

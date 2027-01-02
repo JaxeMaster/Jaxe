@@ -370,6 +370,7 @@ msg.playRecovery|Fall\u00f3 el \u00faltimo inicio. \u00bfUsar los \u00faltimos a
 tooldesc.Fix Shaders|Si hay fallos gr\u00e1ficos o el juego se cierra al cargar, guarda toda la cach\u00e9 en una copia de seguridad. Reconstruirla puede ocupar m\u00e1s espacio.
 msg.shaderReady|Cach\u00e9 de shaders preparada. El juego carga los pipelines guardados al arrancar y puede compilar otros nuevos mientras juegas.
 msg.shaderEmpty|A\u00fan no hay nada que preparar. Juega para registrar los shaders que usa el juego.
+msg.shaderFailures|Errores de controlador o memoria \u2014 {0}. Guarda los registros con {1} antes de volver a intentarlo con {2}.
 msg.shaderStall|Sin progreso durante 60 segundos. Usa {0} para reintentar. Si vuelve a bloquearse, usa {1} para guardar los registros del compilador.
 msg.waitGpuUpdate|Espera a que termine la comprobaci\u00f3n de la GPU y vuelve a intentarlo para actualizar el motor.
 msg.benchCamera|El recorrido con c\u00e1mara libre no puede verificar la c\u00e1mara sin el reescalado de Jaxe. Selecciona FSR y el ajuste predeterminado de TAA.
