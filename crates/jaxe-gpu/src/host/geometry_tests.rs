@@ -18,12 +18,35 @@ fn geometry_growth_without_direct_uses_only_copies() {
     check_geometry_growth(0);
 }
 
+thread_local! {
+    static GEOMETRY_LIMIT: std::cell::Cell<u64> = const { std::cell::Cell::new(u64::MAX) };
+}
+
+pub(super) fn refuse_geometry(pool: Pool, bytes: u64) -> bool {
+    pool == Pool::Geometry && bytes > GEOMETRY_LIMIT.get()
+}
+
+#[test]
+#[ignore = "isolated RDNA4 debug device with direct geometry disabled"]
+fn legacy_geometry_uploads_survive_large_buffer_oom() {
+    jaxe_core::logging::init();
+    let gpu = host().unwrap();
+    crate::barriers::legacy::enable(&gpu.device);
+    GEOMETRY_LIMIT.set(64 << 20);
+    check_geometry_growth(0);
+}
+
 fn check_geometry_growth(direct_blocks: usize) {
     use crate::queues::GRAPHICS;
     const SIZE: u64 = 256;
     let gpu = host().unwrap();
     assert!(gpu.messages.is_some() && gpu.is_rdna4());
     let resources = crate::pieces::test_geometry_growth(direct_blocks);
+    for resource in &resources {
+        // SAFETY: each resource lives through the final readback.
+        let bytes = unsafe { resource.GetDesc() }.Width;
+        assert_eq!(bytes, crate::pieces::LARGE.min(GEOMETRY_LIMIT.get()));
+    }
     let copies = crate::pieces::take();
     assert_eq!(copies.len(), resources.len() - direct_blocks);
     let bytes = SIZE * resources.len() as u64;

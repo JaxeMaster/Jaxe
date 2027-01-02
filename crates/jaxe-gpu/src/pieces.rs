@@ -30,7 +30,8 @@
 //!   bytes (one raw-view section, `crate::memory`), which shaders may write
 //!   (the compute graph's constants are written by programs). RDNA 4 can
 //!   prepare direct buffers at [`open`]. Other buffers grow on demand.
-//!   Pieces take their first [`LARGE`] - [`TAIL`] bytes, so a
+//!   If legacy committed geometry runs out of memory, a smaller buffer can
+//!   occupy the same slot. Pieces leave [`TAIL`] bytes unused, so a
 //!   read rounded up past a piece at the end (a constant view's size to
 //!   256, the packed indices' estimate) stays inside the buffer. A piece
 //!   over half of one gets a committed buffer of its own, of its size and
@@ -133,8 +134,6 @@ pub(crate) const LARGE: u64 = 256 << 20;
 const TAIL: u64 = 1 << 20;
 /// A piece's alignment and unit.
 const UNIT: u64 = 256;
-/// The units of a large buffer pieces may take.
-const UNITS: u32 = ((LARGE - TAIL) / UNIT) as u32;
 /// A piece over this many bytes gets a buffer of its own.
 const OWN: u64 = LARGE / 2;
 /// The bytes of a large buffer that get their memory together: large enough
@@ -747,8 +746,9 @@ impl State {
     }
 
     /// A buffer of `slots` slots, `size` bytes, its host copy over its
-    /// slots' addresses; `large` with all its units free.
-    fn new_buffer(&mut self, slots: u32, size: u64, large: bool) -> Option<u32> {
+    /// slots' addresses. A shared buffer must fit its first piece and the tail.
+    fn new_buffer(&mut self, slots: u32, mut size: u64, first_piece: Option<u64>) -> Option<u32> {
+        let large = first_piece.is_some();
         if self.taken.is_empty() {
             self.taken = vec![false; (RANGE[1].load(Relaxed) / LARGE) as usize];
         }
@@ -795,7 +795,23 @@ impl State {
                 );
                 Some(s.resource().clone())
             }
-            (None, None) => host.uav_buffer(crate::hostmem::Pool::Geometry, size),
+            (None, None) => {
+                let allocate = |bytes| host.try_uav_buffer(crate::hostmem::Pool::Geometry, bytes);
+                match allocate(size) {
+                    Ok(buffer) => Some(buffer),
+                    Err(error) => first_piece.and_then(|len| {
+                        let (buffer, bytes) = retry_geometry(
+                            error,
+                            len,
+                            crate::barriers::legacy::enabled(),
+                            allocate,
+                        )?;
+                        tracing::info!(size, bytes, "pieces: using smaller committed geometry buffer");
+                        size = bytes;
+                        Some(buffer)
+                    }),
+                }
+            }
         };
         let mapped = mapped.map(|(_, p)| p);
         let Some(resource) = resource else {
@@ -824,7 +840,7 @@ impl State {
             }
             crate::descriptor::stage::changed(start, start + u64::from(slots) * LARGE);
         }
-        let free = large.then(|| BTreeMap::from([(0, UNITS)]));
+        let free = large.then(|| BTreeMap::from([(0, ((size - TAIL) / UNIT) as u32)]));
         self.buffers.insert(
             slot,
             Buffer {
@@ -851,7 +867,7 @@ impl State {
     fn room(&mut self, len: u64) -> Option<(u32, u64, Option<crate::sparse::Span>)> {
         if len > OWN {
             let size = (len + TAIL).next_multiple_of(1 << 16);
-            let slot = self.new_buffer(size.div_ceil(LARGE) as u32, size, false)?;
+            let slot = self.new_buffer(size.div_ceil(LARGE) as u32, size, None)?;
             return Some((slot, 0, None));
         }
         let n = (len / UNIT) as u32;
@@ -868,7 +884,7 @@ impl State {
         let (slot, first) = match found {
             Some(found) => found,
             None => {
-                let slot = self.new_buffer(1, LARGE, true)?;
+                let slot = self.new_buffer(1, LARGE, Some(len))?;
                 let free = self.buffers.get_mut(&slot)?.free.as_mut()?;
                 (slot, take_units(free, n)?)
             }
@@ -1022,6 +1038,52 @@ fn upload(len: u64) -> Option<Cut> {
     drop(g);
     drop(spare);
     Some(cut)
+}
+
+// Only shared committed geometry can shrink. Keep its virtual slot and
+// reserve the full read-ahead tail even when the first piece is large.
+#[cold]
+fn retry_geometry<T>(
+    mut error: windows::core::Error,
+    first_piece: u64,
+    legacy: bool,
+    mut allocate: impl FnMut(u64) -> windows::core::Result<T>,
+) -> Option<(T, u64)> {
+    let floor = (first_piece + TAIL).next_multiple_of(1 << 16).max(32 << 20);
+    let mut bytes = LARGE;
+    while legacy && error.code() == windows::Win32::Foundation::E_OUTOFMEMORY && bytes > floor {
+        bytes = (bytes / 2).max(floor);
+        match allocate(bytes) {
+            Ok(buffer) => return Some((buffer, bytes)),
+            Err(e) => error = e,
+        }
+    }
+    None
+}
+
+#[test]
+fn legacy_geometry_retries_only_oom_and_keeps_space_for_the_first_piece() {
+    use windows::Win32::Foundation::E_OUTOFMEMORY;
+    use windows::Win32::Graphics::Dxgi::DXGI_ERROR_DEVICE_REMOVED;
+    let mut attempts = Vec::new();
+    let result = retry_geometry(E_OUTOFMEMORY.into(), UNIT, true, |bytes| {
+        attempts.push(bytes >> 20);
+        Err::<(), _>(E_OUTOFMEMORY.into())
+    });
+    assert!(result.is_none());
+    assert_eq!(attempts, [128, 64, 32]);
+    let result = retry_geometry(E_OUTOFMEMORY.into(), OWN, true, Ok);
+    assert_eq!(result, Some((OWN + TAIL, OWN + TAIL)));
+    for (error, legacy) in [(E_OUTOFMEMORY, false), (DXGI_ERROR_DEVICE_REMOVED, true)] {
+        assert!(retry_geometry::<()>(error.into(), UNIT, legacy, |_| panic!()).is_none());
+    }
+    let mut calls = 0;
+    let result = retry_geometry::<()>(E_OUTOFMEMORY.into(), UNIT, true, |_| {
+        calls += 1;
+        Err(DXGI_ERROR_DEVICE_REMOVED.into())
+    });
+    assert!(result.is_none());
+    assert_eq!(calls, 1);
 }
 
 /// `n` units from the first free run that has them.
@@ -1636,6 +1698,7 @@ pub(crate) fn test_geometry_growth(direct_blocks: usize) -> Vec<ID3D12Resource> 
         let address = base as u64 + i * LARGE;
         let id = i + 1;
         test_static_piece(address, id, None);
+        let bytes;
         {
             let mut guard = state();
             let s = guard.as_mut().unwrap();
@@ -1652,9 +1715,25 @@ pub(crate) fn test_geometry_growth(direct_blocks: usize) -> Vec<ID3D12Resource> 
             p.slot = slot;
             p.span = span;
             let buffer = s.buffers.get_mut(&slot).unwrap();
-            buffer.free.as_mut().unwrap().clear();
+            // SAFETY: the registry holds the resource throughout this check.
+            bytes = unsafe { buffer.resource.GetDesc() }.Width;
+            let shadow = SHADOWS.read()[slot as usize].clone().unwrap();
+            assert_eq!(shadow.span(), (address, bytes));
+            let free = buffer.free.as_mut().unwrap();
+            let remaining = ((bytes - TAIL - UNIT) / UNIT) as u32;
+            assert_eq!(take_units(free, remaining + 1), None);
+            assert_eq!(take_units(free, remaining), Some(1));
+            assert!(free.is_empty());
             assert_eq!(buffer.mapped.is_some(), (i as usize) < direct_blocks, "block {i}");
             resources.push(buffer.resource.clone());
+        }
+        let last = address + bytes - 1;
+        assert!(crate::shadow::find(last, 1).is_some());
+        assert!(crate::shadow::find(last, 2).is_none());
+        // Past the entire arena the title can have unrelated memory.
+        if bytes < LARGE {
+            assert!(crate::shadow::find(last + 1, 1).is_none());
+            assert!(crate::shadow::find(address + LARGE - 1, 1).is_none());
         }
         let pattern = [id as u8; UNIT as usize];
         assert!(go_up(address, id, 0, pattern.len(), 0, true, Some(&pattern)));
@@ -1767,15 +1846,16 @@ pub(crate) fn released(system: usize, len: usize) {
     }
 }
 
-/// The host copy object of the buffer that holds `address`, a piece's
-/// address (`crate::shadow` `found`, before anything else); None outside the
-/// range or in a slot with no buffer.
+/// The host copy for a piece lookup in `crate::shadow::found`. The caller
+/// checks that the exclusive end is greater than the address.
 #[track_caller]
-pub(crate) fn answer(address: u64) -> Option<Arc<Shadow>> {
+pub(crate) fn answer(address: u64, end: u64) -> Option<Arc<Shadow>> {
     if !holds(address, 1) {
         return None;
     }
-    let shadow = SHADOWS.read().get(slot_of(address) as usize)?.clone();
+    // A committed buffer may occupy only part of its last virtual slot.
+    let shadow = SHADOWS.read().get(slot_of(address) as usize)?.clone()?;
+    shadow.offset_in(end - 1)?;
     #[cfg(feature = "diagnostics")]
     {
         ANSWERED.note(std::panic::Location::caller(), 1);
@@ -1786,7 +1866,7 @@ pub(crate) fn answer(address: u64) -> Option<Arc<Shadow>> {
             p.bound = true;
         }
     }
-    shadow
+    Some(shadow)
 }
 
 /// Diagnostics: an address of the arena reached the card with no piece
