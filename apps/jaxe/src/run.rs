@@ -18,6 +18,7 @@ pub fn run(
     use jaxe_loader::{BindReport, UnimplementedPolicy, WithTitleDlls};
     use std::sync::Arc;
 
+    let pending_mods = execute.then(crate::mods::load_mods).flatten();
     // A title that relaunched itself: the old process must be gone first.
     jaxe_hle::modules::lifecycle::wait_for_previous();
     let cfg = jaxe_core::Config::load()?;
@@ -80,6 +81,9 @@ pub fn run(
     jaxe_hle::runtime::set_main_image(image.base());
     jaxe_hle::runtime::set_image_size(image.base(), image.info().size_of_image as usize);
     jaxe_hle::runtime::set_image_path(image.base(), exe);
+    if let Some(mods) = pending_mods {
+        mods.after_mapping();
+    }
     let external_ultrawide = load_ultrawide_mod();
     jaxe_gpu_close_hook();
     jaxe_hle::settings::reset_test_thread();

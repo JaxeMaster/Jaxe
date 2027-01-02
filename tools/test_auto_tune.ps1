@@ -713,9 +713,19 @@ try {
         }
         Complete-PlayRecovery $probe $voice 1
         $voiceRetry = Get-PlayRecovery $withMenu $hw $hash
-        if (!$voiceRetry.CleanPlay -or $voiceRetry.Retry.ModMenu -ne 'Off' -or
+        if (!$voiceRetry.CleanPlay -or $voiceRetry.Retry.ModMenu -ne 'Off' -or $voiceRetry.Retry.Mods -ne 'Off' -or
             $withMenu.ModMenu -ne 'On' -or (Get-PlayRecovery $withMenu $hw $hash).Retry) {
-            throw 'Voice retry should skip managed VISE once'
+            throw 'Voice retry should skip direct mods and managed VISE once'
+        }
+        $direct = $withMenu.Clone()
+        $direct.ModMenu = 'Off'
+        $direct.Mods = 'On'
+        $directPlan = Get-PlayRecovery $direct $hw $hash
+        Complete-PlayRecovery $directPlan $voice 1
+        $directRetry = Get-PlayRecovery $direct $hw $hash
+        if (!$directRetry.CleanPlay -or $directRetry.Retry.Mods -ne 'Off' -or $direct.Mods -ne 'On' -or
+            $directRetry.Retry.FrameGen -ne $direct.FrameGen -or (Get-PlayRecovery $direct $hw $hash).Retry) {
+            throw 'Direct voice retry should work without VISE and leave frame generation alone'
         }
         $radvMenu = $withMenu.Clone()
         $radvMenu.GraphicsDriver = 'RADV (Experimental)'
