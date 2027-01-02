@@ -367,6 +367,7 @@ tooldesc.Repair Pipelines|Isole les fichiers endommag\u00e9s du cache du pilote 
 msg.repairBusy|Fermez le jeu et le compilateur de shaders.
 msg.repairError|V\u00e9rification impossible. V\u00e9rifiez les fichiers du jeu et le dossier du cache.
 msg.repairDone|{0} pipelines v\u00e9rifi\u00e9s. {1} entr\u00e9es isol\u00e9es pour reconstruction. {2} ignor\u00e9es.
+msg.winmmRetry|Play a \u00e9chou\u00e9 avec winmm.dll dans la pile. Essayer une fois FSR standard sans le proxy g\u00e9r\u00e9 ni g\u00e9n\u00e9ration d\u2019images ? Les r\u00e9glages enregistr\u00e9s restent inchang\u00e9s.
 msg.gpuRetry|Le GPU a cess\u00e9 de r\u00e9pondre. Essayer une fois \u00e0 30 FPS sans g\u00e9n\u00e9ration d\u2019images ni essais de conduite ? Les r\u00e9glages enregistr\u00e9s seront conserv\u00e9s.
 msg.playRecovery|Le dernier d\u00e9marrage a \u00e9chou\u00e9. Utiliser les derniers r\u00e9glages graphiques fonctionnels pour cette session seulement ? Vos r\u00e9glages seront conserv\u00e9s.
 tooldesc.Fix Shaders|En cas de d\u00e9fauts graphiques ou de plantage au chargement, met tout le cache de c\u00f4t\u00e9. Sa reconstruction peut prendre plus de place.

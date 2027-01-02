@@ -367,6 +367,7 @@ tooldesc.Repair Pipelines|Isola s\u00f3 arquivos danificados do cache do driver.
 msg.repairBusy|Feche o jogo e o compilador de shaders.
 msg.repairError|N\u00e3o foi poss\u00edvel verificar o cache. Confira os arquivos do jogo e a pasta do cache.
 msg.repairDone|{0} pipelines verificados. {1} itens isolados para reconstru\u00e7\u00e3o. {2} ignorados.
+msg.winmmRetry|O jogo parou com winmm.dll na pilha. Tentar uma vez o FSR padr\u00e3o sem o proxy gerenciado e sem gera\u00e7\u00e3o de quadros? As configura\u00e7\u00f5es salvas ser\u00e3o mantidas.
 msg.gpuRetry|A GPU travou. Tentar uma vez a 30 FPS sem gera\u00e7\u00e3o de quadros nem testes de dire\u00e7\u00e3o? As configura\u00e7\u00f5es salvas ser\u00e3o mantidas.
 msg.playRecovery|A \u00faltima inicializa\u00e7\u00e3o falhou. Usar as \u00faltimas configura\u00e7\u00f5es gr\u00e1ficas funcionais s\u00f3 desta vez? As configura\u00e7\u00f5es salvas ser\u00e3o mantidas.
 tooldesc.Fix Shaders|Em caso de falhas gr\u00e1ficas ou travamento ao carregar, faz uma c\u00f3pia de seguran\u00e7a de todo o cache. Recri\u00e1-lo pode ocupar mais espa\u00e7o.
