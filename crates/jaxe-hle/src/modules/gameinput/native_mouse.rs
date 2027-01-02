@@ -3842,6 +3842,31 @@ mod tests {
     }
 
     #[test]
+    fn driving_stick_prompts_match_arm_motion_without_moving_the_vehicle() {
+        use jaxe_game::prompts::PadControl as C;
+
+        let b = mnk::Bindings::default();
+        let caps = mnk::prompt_keys_driving_for(&b);
+        let first = |control| caps.iter().find(|c| c.0 == control).unwrap().1[0];
+        let press = |virtual_key| {
+            let key = KeyState { virtual_key, ..Default::default() };
+            fallback_with_bindings(&b, &[key], VehicleSeat::Driver, false, false, None)
+        };
+        for (stick, modifier, trigger, pedal, sign) in [
+            (C::LeftStickUp, 0x10, C::RightTrigger, b'W', 1.0),
+            (C::LeftStickDown, 0x11, C::LeftTrigger, b'S', -1.0),
+        ] {
+            assert_eq!(first(stick), modifier);
+            let arm = press(modifier);
+            assert_eq!((arm.left_y, arm.left_trigger, arm.right_trigger), (sign, 0.0, 0.0));
+            assert_eq!(first(trigger), pedal);
+            let drive = press(pedal);
+            assert_eq!(drive.left_y, 0.0);
+            assert_eq!(drive.right_trigger - drive.left_trigger, sign);
+        }
+    }
+
+    #[test]
     fn driving_stick_click_label_matches_the_key_that_sends_the_click() {
         use jaxe_game::prompts::PadControl;
         for (bindings, click) in [
