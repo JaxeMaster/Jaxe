@@ -449,6 +449,9 @@ pub(crate) fn create(desc: *const u8) -> (Context, u32) {
         "FSR: the title's upscaler context made"
     );
     let fsr4 = running.as_deref().is_some_and(|v| v.starts_with("4."));
+    if title.flags & (MV_JITTERED | DISPLAY_RESOLUTION_MV) == 0 {
+        crate::headlights::prepare();
+    }
     let highlights = highlights::Pass::for_provider(running.as_deref(), title.flags);
     *RUNNING.lock().unwrap_or_else(|e| e.into_inner()) = running;
     (
