@@ -369,7 +369,7 @@ impl RetBHost {
             return None;
         }
         let h = host()?;
-        if !h.is_amd() || jaxe_shader::emit::on_vkd3d() {
+        if !h.is_amd() || crate::host::on_wine() {
             return None;
         }
         // Never request ms.translated(), and never feed the omitted MS to the graphics API.
